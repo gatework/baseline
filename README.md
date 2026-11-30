@@ -58,3 +58,9 @@ baseline explain ntp.servers --device LAB1-10-SW01
 - `make fuzz`：提取器模糊测试。
 
 独立构建使用 `go.mod` 锁定的 netops 版本。跨模块联调可以用本地 `go.work`。
+
+## 工具设置
+
+`baseline settings show --json` 显示配置来源和路径。用 `baseline settings validate FILE` 检查 YAML 字段及类型。
+
+`baseline settings import FILE --dry-run` 预览默认位置；去掉 `--dry-run` 后，命令在 `~/.gatework/baseline.yml` 建立指向源文件的符号链接。源文件须保留在原处，重复导入同一文件可直接成功，替换已有配置需要 `--replace`。

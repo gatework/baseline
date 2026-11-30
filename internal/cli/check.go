@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline/report"
 )
@@ -41,6 +42,10 @@ func (a *app) checkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			counts := app.Source.Counts()
+			if format != "json" && (counts.Missing+counts.Invalid+counts.Conflicts) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "备份来源：选中 %d，可读 %d，缺失 %d，无效 %d，冲突 %d\n", counts.Selected, counts.Available, counts.Missing, counts.Invalid, counts.Conflicts)
+			}
 			out := cmd.OutOrStdout()
 			switch format {
 			case "table":
@@ -48,7 +53,10 @@ func (a *app) checkCmd() *cobra.Command {
 			case "json":
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
-				if err := enc.Encode(rep); err != nil {
+				if err := enc.Encode(struct {
+					report.Report
+					Source backup.Counts `json:"source"`
+				}{rep, counts}); err != nil {
 					return err
 				}
 			case "matrix":

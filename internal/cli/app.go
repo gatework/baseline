@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"time"
 
+	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cli/settings"
+
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/device"
@@ -24,7 +27,7 @@ const (
 )
 
 // Version is the release of the command.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 var (
 	errFindings   = errors.New("cli: findings at or above the threshold")
@@ -43,12 +46,13 @@ type Env struct {
 }
 
 type app struct {
-	env     Env
-	config  string
-	source  string
-	policy  string
-	selects []string
-	workers int
+	noSettings bool
+	env        Env
+	config     string
+	source     string
+	policy     string
+	selects    []string
+	workers    int
 }
 
 // Run executes the command line args and returns the exit code.
@@ -81,11 +85,16 @@ func (a *app) root() *cobra.Command {
 		SilenceUsage: true, SilenceErrors: true,
 	}
 	f := root.PersistentFlags()
+	f.StringVar(&a.config, "settings", "", "工具运行设置 YAML 文件")
+	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
 	f.StringVarP(&a.config, "config", "c", "", flagConfig)
 	f.StringVarP(&a.source, "source", "s", "", flagSource)
 	f.StringVarP(&a.policy, "policy", "p", "", flagPolicy)
 	f.StringArrayVar(&a.selects, "select", nil, flagSelect)
 	f.IntVar(&a.workers, "workers", 0, flagWorkers)
+	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
+	root.MarkFlagsMutuallyExclusive("config", "no-settings")
+	root.AddCommand(settings.Command(nboot.Env{App: "baseline", Environ: a.env.Environ, Home: a.env.Home}, settings.Schema[bootstrap.Config]))
 	root.AddCommand(a.checkCmd(), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	localize(root)
 	return root
@@ -94,7 +103,7 @@ func (a *app) root() *cobra.Command {
 // load reads the discovered or named baseline.yml and applies the flag
 // overrides.
 func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
-	c, err := bootstrap.Load(ctx, bootstrap.Discover(a.config, a.env.Environ, a.env.Home), a.env.Home)
+	c, err := bootstrap.LoadSettings(ctx, a.config, a.env.Environ, a.env.Home, a.noSettings)
 	if err != nil {
 		return c, err
 	}

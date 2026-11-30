@@ -89,14 +89,24 @@ func Discover(explicit string, environ map[string]string, home string) string {
 // Load reads the configuration at path; "" yields the defaults. A
 // discovered file must exist; an explicit one is reported when missing.
 func Load(ctx context.Context, path, home string) (Config, error) {
-	var c Config
 	if path == "" {
-		return c, nil
+		return Config{}, nil
 	}
-	if _, err := nbootstrap.ReadYAML(ctx, path, false, &c); err != nil {
-		return c, err
+	return LoadSettings(ctx, path, nil, home, false)
+}
+
+// LoadSettings reads the selected document and resolves its file references.
+func LoadSettings(ctx context.Context, explicit string, environ map[string]string, home string, disabled bool) (Config, error) {
+	env := nbootstrap.Env{App: Name, Home: home, Environ: environ}
+	document, err := env.ReadSettings(ctx, explicit, disabled)
+	if err != nil || document.Path == "" {
+		return Config{}, err
 	}
-	dir := filepath.Dir(path)
+	var c Config
+	if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
+		return Config{}, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
+	}
+	dir := filepath.Dir(document.Path)
 	c.Source = nbootstrap.ResolvePath(c.Source, dir, home)
 	c.Policy.Path = nbootstrap.ResolvePath(c.Policy.Path, dir, home)
 	return c, nil
@@ -104,6 +114,7 @@ func Load(ctx context.Context, path, home string) (Config, error) {
 
 // App is the wired application.
 type App struct {
+	Source  *source.Dir
 	Runner  *workflow.Runner
 	Catalog *assess.Catalog[*baseline.Posture]
 	Policy  *policy.Policy
@@ -128,13 +139,14 @@ func Build(c Config, logger *slog.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	runner, err := workflow.New(source.NewDir(c.Source), vendors.New(c.Vendors), pol, catalog, workflow.Options{
+	src := source.NewDir(c.Source)
+	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &App{Runner: runner, Catalog: catalog, Policy: pol, Naming: naming}, nil
+	return &App{Source: src, Runner: runner, Catalog: catalog, Policy: pol, Naming: naming}, nil
 }
 
 // LoadPolicy reads the policy: inline, from its path, or the empty policy.
