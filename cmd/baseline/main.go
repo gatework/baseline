@@ -6,9 +6,9 @@ import (
 	"context"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
+	"github.com/gatework/netops/bootstrap"
 	nterm "github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/internal/cli"
@@ -24,17 +24,7 @@ func main() {
 func run(ctx context.Context) int {
 	home, _ := os.UserHomeDir()
 	return cli.Run(ctx, os.Args[1:], cli.Env{
-		Stdout: os.Stdout, Stderr: os.Stderr, Environ: environ(), Home: home,
+		Stdout: os.Stdout, Stderr: os.Stderr, Environ: bootstrap.Environ(os.Environ()), Home: home,
 		WriteFile: func(path string, data []byte) error { return os.WriteFile(path, data, 0o600) },
 	})
-}
-
-func environ() map[string]string {
-	out := map[string]string{}
-	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			out[k] = v
-		}
-	}
-	return out
 }

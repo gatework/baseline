@@ -25,7 +25,7 @@ baseline explain ntp.servers --device LAB1-10-SW01
 
 数据源是配置备份目录：`plan.json`（含 host/name/vendor/backup_filename）加 `<名称>-<IP>.txt`；没有 `plan.json` 时按文件名扫描并按内容识别厂商。
 
-退出码：0 通过；1 存在不低于 `--fail-on` 的未豁免问题；2 错误；3 有设备无法检查。
+退出码：0 通过；1 存在不低于 `--fail-on` 的未豁免问题；2 错误；3 有设备无法检查；130 用户中断。
 
 ## 厂商覆盖
 

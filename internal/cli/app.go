@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 )
@@ -27,7 +28,7 @@ const (
 )
 
 // Version is the release of the command.
-const Version = "0.2.1"
+const Version = "0.2.2"
 
 var (
 	errFindings   = errors.New("cli: findings at or above the threshold")
@@ -69,6 +70,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 	switch {
 	case err == nil:
 		return ExitOK
+	case errors.Is(ctx.Err(), context.Canceled):
+		return term.ExitInterrupted
 	case errors.Is(err, errFindings):
 		return ExitFindings
 	case errors.Is(err, errIncomplete):
