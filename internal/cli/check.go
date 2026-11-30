@@ -43,7 +43,8 @@ func (a *app) checkCmd() *cobra.Command {
 				return err
 			}
 			counts := app.Source.Counts()
-			if format != "json" && (counts.Missing+counts.Invalid+counts.Conflicts) > 0 {
+			sourceIncomplete := counts.Available < counts.Selected
+			if format != "json" && sourceIncomplete {
 				fmt.Fprintf(cmd.ErrOrStderr(), "备份来源：选中 %d，可读 %d，缺失 %d，无效 %d，冲突 %d\n", counts.Selected, counts.Available, counts.Missing, counts.Invalid, counts.Conflicts)
 			}
 			out := cmd.OutOrStdout()
@@ -65,7 +66,7 @@ func (a *app) checkCmd() *cobra.Command {
 				return fmt.Errorf(errFormat, format)
 			}
 			switch {
-			case len(rep.Failed()) > 0:
+			case len(rep.Failed()) > 0 || (sourceIncomplete && len(a.selects) == 0):
 				return errIncomplete
 			case threshold != assess.SeverityUnset && rep.Highest() >= threshold:
 				return errFindings

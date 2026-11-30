@@ -26,7 +26,7 @@ func run(t *testing.T, args ...string) (int, string) {
 
 func TestRun_check(t *testing.T) {
 	t.Parallel()
-	code, out := run(t, "check", "-c", "", "-s", fixtures, "--fail-on", "high")
+	code, out := run(t, "check", "-c", "", "-s", fixtures, "--select", "LAB1-*", "--fail-on", "high")
 	if code != cli.ExitFindings {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -69,7 +69,7 @@ waivers:
 	if err := os.WriteFile(pol, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out := run(t, "check", "-c", "", "-s", fixtures, "-p", pol, "--fail-on", "low")
+	code, out := run(t, "check", "-c", "", "-s", fixtures, "--select", "LAB1-*", "-p", pol, "--fail-on", "low")
 	if code != cli.ExitOK || !strings.Contains(out, "已豁免 1 项") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -81,7 +81,7 @@ func TestRun_surveyAndCoverage(t *testing.T) {
 	if code, out := run(t, "survey", "-c", "", "-s", fixtures, "--draft", draft); code != cli.ExitOK {
 		t.Fatalf("survey exit %d\n%s", code, out)
 	}
-	if code, out := run(t, "check", "-c", "", "-s", fixtures, "-p", draft); code != cli.ExitOK {
+	if code, out := run(t, "check", "-c", "", "-s", fixtures, "-p", draft); code != cli.ExitIncomplete {
 		t.Fatalf("draft policy rejected: %d\n%s", code, out)
 	}
 	code, out := run(t, "coverage", "-c", "", "-s", fixtures)
