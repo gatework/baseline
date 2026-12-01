@@ -43,7 +43,7 @@ func (*Extractor) Facets() []evidence.Dimension { return mgmt.Facets() }
 // Dialect returns the StoneOS dialect: blocks end in "exit", "#" starts a
 // comment.
 func (*Extractor) Dialect() config.Dialect {
-	d := config.Cisco()
+	d := mgmt.CiscoDialect()
 	d.Name = Name
 	d.Comments = []string{"!", "#"}
 	d.Terminators = []string{"exit", "End", "end"}

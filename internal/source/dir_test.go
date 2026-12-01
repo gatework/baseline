@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline/internal/source"
@@ -28,6 +29,31 @@ func TestDir(t *testing.T) {
 	text, src, err := devices[0].Read(t.Context())
 	if err != nil || src.CapturedAt.IsZero() || !strings.Contains(text, "sysname LAB1-10-SW01") {
 		t.Fatalf("config: %v", err)
+	}
+}
+
+func TestDirScopedConflictingRows(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	manifest := `{"selected":[
+		{"host":"192.0.2.4","name":"first","backup_filename":"a.txt"},
+		{"host":"192.0.2.4","name":"second","backup_filename":"b.txt"},
+		{"host":"invalid","name":"bad","backup_filename":"c.txt"},
+		{"host":"invalid","name":"bad","backup_filename":"d.txt"}
+	]}`
+	if err := os.WriteFile(filepath.Join(dir, "plan.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := source.NewDir(dir, nil)
+	rows, err := d.Scan(t.Context())
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("inventory: %d, %v", len(rows), err)
+	}
+	selected := []device.Device{rows[1].Device, rows[3].Device}
+	obs, err := d.VerifiedObservations(t.Context(), selected)
+	if err != nil || len(obs.Records) != 2 || obs.Counts != (backup.Counts{Selected: 2, Conflicts: 1, Invalid: 1}) ||
+		obs.Records[0].File != "b.txt" || obs.Records[1].File != "d.txt" {
+		t.Fatalf("selected records: %+v, %v", obs, err)
 	}
 }
 

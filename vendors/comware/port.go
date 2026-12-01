@@ -163,13 +163,14 @@ func (x *extraction) securityMode(i *baseline.Interface, c *parse.Node) {
 	if (i.Kind == baseline.InterfacePhysical || i.Kind == baseline.InterfaceAggregate) && i.Mode != baseline.PortRouted {
 		x.securityDot1x = x.securityDot1x || i.Dot1x
 		x.securityMAC = x.securityMAC || i.MACAuth
+		x.securityUnknown = x.securityUnknown || i.Control == baseline.ControlUnknown
 	}
 }
 
 func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, undo bool) {
 	switch {
 	case w.Prefix("shutdown"):
-		i.Shutdown = !undo
+		i.Shutdown, i.ShutdownLine = !undo, c.Line.Number
 	case w.Prefix("description"):
 		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
 		if undo {
@@ -243,11 +244,13 @@ func (x *extraction) finishWired() {
 	p.NAC.Wired = baseline.WiredOther
 	wireless := p.Device.Vendor == "h3c_wireless" || p.Device.Platform == "h3c_wireless" || p.Device.Role == "wlc" ||
 		len(p.Config.Sections("wlan ap")) > 0 || len(p.Config.Sections("wlan ap-group")) > 0
+	hasPhysical := false
 	for j := range p.Interfaces {
 		i := &p.Interfaces[j]
 		if i.Kind != baseline.InterfacePhysical {
 			continue
 		}
+		hasPhysical = true
 		if line := x.irfPorts[iface.Key(i.Name)]; line != 0 {
 			i.Link = baseline.PortLink{Kind: baseline.LinkIRF, Line: line}
 		}
@@ -255,8 +258,12 @@ func (x *extraction) finishWired() {
 			p.NAC.Wired = baseline.WiredSwitch
 		}
 	}
+	if !hasPhysical && !wireless && p.Device.Role != "router" {
+		p.NAC.Wired = baseline.WiredUnknown
+	}
 	if x.securityLine != 0 {
 		p.NAC.Dot1x, p.NAC.MACAuth = x.securityDot1x, x.securityMAC
+		p.NAC.Dot1xUnknown = x.securityUnknown && !x.securityDot1x
 		p.NAC.Dot1xLine, p.NAC.Line = x.securityLine, x.securityLine
 	}
 	version := strings.ToLower(cmp.Or(p.Version, p.Device.Version))

@@ -30,11 +30,12 @@ const (
 
 // Interface is the configuration of one interface.
 type Interface struct {
-	Name        string        `json:"name"`
-	Kind        InterfaceKind `json:"kind"`
-	Mode        PortMode      `json:"mode,omitempty"`
-	Shutdown    bool          `json:"shutdown,omitempty"`
-	Description string        `json:"description,omitempty"`
+	Name         string        `json:"name"`
+	Kind         InterfaceKind `json:"kind"`
+	Mode         PortMode      `json:"mode,omitempty"`
+	Shutdown     bool          `json:"shutdown,omitempty"`
+	ShutdownLine int           `json:"shutdown_line,omitempty"`
+	Description  string        `json:"description,omitempty"`
 	// AccessVLAN is the configured or default access VLAN, 0 when unknown.
 	AccessVLAN     int  `json:"access_vlan,omitempty"`
 	AccessVLANLine int  `json:"access_vlan_line,omitempty"` // zero for the platform default
@@ -67,11 +68,12 @@ func (i Interface) EndHost() bool {
 // NAC is the network access control (802.1X and MAC authentication)
 // configuration.
 type NAC struct {
-	Wired       WiredRole     `json:"wired,omitempty"`
-	Aggregation AggregateAuth `json:"aggregation,omitempty"`
-	Dot1xLine   int           `json:"dot1x_line,omitempty"`
-	Dot1x       bool          `json:"dot1x"`    // enabled globally
-	MACAuth     bool          `json:"mac_auth"` // enabled globally
+	Wired        WiredRole     `json:"wired,omitempty"`
+	Aggregation  AggregateAuth `json:"aggregation,omitempty"`
+	Dot1xLine    int           `json:"dot1x_line,omitempty"`
+	Dot1x        bool          `json:"dot1x"`                   // enabled globally
+	Dot1xUnknown bool          `json:"dot1x_unknown,omitempty"` // effective global state depends on an unresolved port mode
+	MACAuth      bool          `json:"mac_auth"`                // enabled globally
 	// Bindings are the active authentication domains resolved by the
 	// extractor. Disabled ports and unbound WLAN templates are excluded.
 	Bindings []NACDomain `json:"bindings,omitempty"`

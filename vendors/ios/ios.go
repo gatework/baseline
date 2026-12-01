@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/netops/secret"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/mgmt"
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/baseline/internal/tz"
 )
@@ -49,7 +50,7 @@ func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
 
 // Dialect returns the Cisco dialect with block keys masked.
 func (*Extractor) Dialect() config.Dialect {
-	d := config.Cisco()
+	d := mgmt.CiscoDialect()
 	d.Name = Name
 	d.Sensitive = append(d.Sensitive, blockKey)
 	d.Volatile = append(d.Volatile, echo)
@@ -764,7 +765,7 @@ func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node,
 func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, no bool) {
 	switch {
 	case w.At(0) == "shutdown":
-		i.Shutdown = !no
+		i.Shutdown, i.ShutdownLine = !no, c.Line.Number
 	case w.At(0) == "description":
 		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
 		if no {

@@ -23,7 +23,7 @@ func (a *app) coverageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "coverage", Short: shortCoverage, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			xs, selected, err := a.extract(cmd.Context())
+			xs, selected, err := a.extract(cmd)
 			if err != nil {
 				return err
 			}
@@ -36,7 +36,7 @@ func (a *app) coverageCmd() *cobra.Command {
 			facets := baseline.Facets()
 			rows := rep.Coverage(facets)
 			if err := a.writeObserved(cmd, struct {
-				inventory
+				selectedInventory
 				Rows []report.CoverageRow `json:"rows"`
 			}{selected, rows}, selected.Targets); err != nil {
 				return err

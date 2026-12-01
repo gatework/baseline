@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"time"
 
@@ -19,8 +18,7 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
-// Inventory is the provenance of this command's selected scope.
-type inventory struct {
+type selectedInventory struct {
 	Source  backup.Counts `json:"source"`
 	Targets []receipt     `json:"targets"`
 }
@@ -86,17 +84,17 @@ func (a *app) writeObserved(cmd *cobra.Command, value any, targets []receipt) er
 	return nil
 }
 
-func (a *app) extract(ctx context.Context) ([]workflow.Extracted, inventory, error) {
-	app, err := a.build(ctx)
+func (a *app) extract(cmd *cobra.Command) ([]workflow.Extracted, selectedInventory, error) {
+	app, err := a.build(cmd.Context())
 	if err != nil {
-		return nil, inventory{}, err
+		return nil, selectedInventory{}, err
 	}
-	sel, err := a.selector()
+	sel, err := ncli.DeviceSelector(cmd)
 	if err != nil {
-		return nil, inventory{}, err
+		return nil, selectedInventory{}, err
 	}
-	xs, err := app.Runner.Extract(ctx, sel)
-	var selected inventory
+	xs, err := app.Runner.Extract(cmd.Context(), sel)
+	var selected selectedInventory
 	for _, x := range xs {
 		selected.Source.Add(x.Source.Status)
 		selected.Targets = append(selected.Targets, receipt{x.Device, x.Vendor, x.Source, x.Error})

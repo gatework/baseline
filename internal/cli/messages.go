@@ -1,66 +1,70 @@
 package cli
 
+import "github.com/gatework/netops/term"
+
 // Operator-facing CLI text (STANDARD NAM-10).
 const (
-	shortRoot      = "多厂商网络设备配置基线检查"
-	longRoot       = "从配置备份提取厂商无关的管理面模型，按可分层、可例外的策略检查 3A、syslog、NTP、SNMP、VTY/Console、SSH ACL、本地账户、802.1X、接口与厂商最佳实践。"
-	shortCheck     = "按策略检查设备基线"
-	shortCoverage  = "输出各厂商对基线维度的覆盖能力"
-	shortSurvey    = "分析现网配置分布并生成草案策略（自举）"
-	shortExplain   = "说明检查项及其对某设备的生效参数"
-	shortChecks    = "列出全部检查项"
-	textDevice     = "设备"
-	textSubject    = "资源"
-	textDetail     = "说明"
-	textID         = "检查项"
-	textTitle      = "标题"
-	textDimensions = "依赖维度"
-	textSeverity   = "严重级"
-	textExpired    = "过期豁免"
+	shortRoot     = "多厂商网络设备配置基线检查"
+	longRoot      = "使用 check --collect 采集并备份设备运行配置，或使用 check --source 分析已有备份。\n从配置中提取厂商无关的管理面模型，按可分层、可例外的策略检查 3A、syslog、NTP、SNMP、VTY/Console、SSH ACL、本地账户、802.1X、接口与厂商最佳实践。\n\n默认采集目录：~/.local/share/gatework/baseline/latest\n配置文件：~/.gatework/baseline.yml（可选）"
+	shortCheck    = "检查设备合规与检查项通过率"
+	shortCoverage = "输出各厂商对基线维度的覆盖能力"
+	shortSurvey   = "分析现网配置分布并生成草案策略（自举）"
+	shortExplain  = "说明检查项及其对某设备的生效参数"
+	shortChecks   = "列出全部检查项"
 
+	flagConfig    = "配置文件（默认 $BASELINE_CONFIG、./baseline.yml、~/.gatework/baseline.yml）"
+	flagSource    = "配置备份目录（含 plan.json 或 <名称>-<IP>.txt）"
+	flagPolicy    = "基线策略文件"
+	flagSelect    = "选择纳入范围的设备，可重复"
+	flagFormat    = "输出格式"
+	flagFailOn    = "存在不低于该严重级的未豁免问题时以退出码 3 结束"
+	flagWorkers   = "并发设备数"
+	flagQuorum    = "形成共识所需的设备占比"
+	flagDraft     = "草案策略输出文件（- 为标准输出）"
+	flagTopic     = "仅执行指定专项，可重复或用逗号分隔（用 baseline checks --topics 查看）"
+	checkExamples = `  baseline check --collect
+  baseline check --topic snmp
+  baseline check --select hostname=LAB1-10-SW01 --topic aaa
+  baseline check --check service.ssh_acl --details
+  baseline check --export 基线检查.xlsx`
 	flagNoSettings = "跳过自动发现的设置文件"
 	flagJSON       = "输出版本化 JSON"
-	flagReport     = "读取已保存的 check JSON 报告"
-	flagConfig     = "配置文件（默认 $BASELINE_CONFIG、./baseline.yml、~/.gatework/baseline.yml）"
-	flagSource     = "固定读取配置备份目录或按设备保存的运行快照"
-	flagPolicy     = "基线策略文件"
-	flagSelect     = "设备选择器，可重复：名称通配、IP、网段、region=、site=、role=、vendor=、label:键=值"
-	flagFormat     = "输出格式"
-	flagFailOn     = "存在不低于该严重级的未豁免问题时以退出码 3 结束"
-	flagWorkers    = "并发设备数"
-	flagQuorum     = "形成共识所需的设备占比"
-	flagDraft      = "草案策略输出文件（- 为标准输出）"
-	flagDevice     = "设备名称或 IP"
-	flagInterface  = "按完整接口名或缩写查看 nac.ports 逐口判定，需要 --device"
-	flagLimit      = "最多列出的问题数（0 不限）"
 
-	textSummary         = "选中 %d 台，合规 %d 台，有违规 %d 台，检查不完整 %d 台。最高严重级 %s\n"
-	textByCheck         = "\n检查项\t严重级\t不合规\t豁免\t合规\t不支持\t停用\t不适用\t不完整\t错误\t标题\n"
-	textFindings        = "\n未豁免问题（按严重级）：\n"
-	textWaivedCount     = "\n已豁免 %d 项；过期豁免：%s\n"
-	textFailed          = "\n无法检查的设备：\n"
-	textFailedRow       = "  %s\t%s\n"
-	textVendor          = "厂商"
-	textIssues          = "\n%s 未识别的管理语句（按出现次数）：\n"
-	textIssueRow        = "  %6d  %s\n"
-	textDistTitle       = "\n%s（%s） 适用 %d，有配置 %d（其中混合 %d），未配置 %d，未知 %d，不支持 %d，共识 %s（%.0f%%）\n"
-	textDistRow         = "  %5d  %s  例：%s\n"
-	textInspectedAt     = "巡检时间"
-	textIssue           = "证据问题"
-	textTied            = "并列，无共识"
-	textObserved        = "实际配置"
-	textNoConsensus     = "无"
-	textDraftSaved      = "\n草案策略已写入 %s\n"
-	textMore            = "… 另有 %d 项，使用 --limit 0 或 --format json 查看全部\n"
-	textCheckMeta       = "%s\n  标题：%s\n  默认严重级：%s  类别：%s\n  依赖维度：%s\n"
-	textParam           = "  参数 %s（%s）\n"
-	textResolved        = "\n设备 %s 生效：启用=%t 严重级=%s 层=%s\n"
-	textBuiltinPolicy   = "内置基线"
-	textParams          = "参数"
-	textDefaultVLAN     = "VLAN 来源"
-	textPlatformDefault = "平台默认值"
-	textNone            = "无"
+	textCoverage    = "厂商\t设备\t%s\n"
+	textIssues      = "\n%s 未识别的管理语句（按出现次数）：\n"
+	textIssueRow    = "  %6d  %s\n"
+	textDistTitle   = "\n%s（%s） 适用 %d，有配置 %d（其中混合 %d），未配置 %d，未知 %d，不支持 %d，共识 %s（%.0f%%）\n"
+	textDistRow     = "  %5d  %s  例：%s\n"
+	textNoConsensus = "无"
+	textDraftSaved  = "\n草案策略已写入 %s\n"
+	textCheckMeta   = "%s\n  标题：%s\n  默认严重级：%s  类别：%s\n  依赖维度：%s\n"
+	textParam       = "  参数 %s（%s）\n"
+	textResolved    = "\n设备 %s 生效：启用=%t 严重级=%s 层=%s\n  参数：%s\n"
 
+	errPrefix       = "错误："
+	errUsageHint    = "（运行 baseline --help 查看用法）"
+	errUnknownCheck = "未知检查项 %s"
+	errFormat       = "未知输出格式 %q"
+	errSeverity     = "--fail-on %q 不是 info、low、medium、high、critical 之一"
+)
+
+const (
+	textDevice              = "设备"
+	textSubject             = "资源"
+	textExpired             = "过期豁免"
+	flagReport              = "读取已保存的 check JSON 报告"
+	flagDevice              = "设备名称或 IP"
+	flagInterface           = "按完整接口名或缩写查看 nac.ports 逐口判定，需要 --device"
+	textVendor              = "厂商"
+	textInspectedAt         = "巡检时间"
+	textIssue               = "证据问题"
+	textTied                = "并列，无共识"
+	textObserved            = "实际配置"
+	textBuiltinPolicy       = "内置基线"
+	textParams              = "参数"
+	textDefaultVLAN         = "VLAN 来源"
+	textPlatformDefault     = "平台默认值"
+	textNone                = "无"
 	textReadFailure         = "设备 %s 已取得配置，本次采集部分失败（%s）\n"
 	textFallback            = "设备 %s 使用 %s 的历史配置，刷新失败（%s）\n"
 	errReportLive           = "--report 与 --live 不能同时使用"
@@ -78,7 +82,17 @@ const (
 	textPortMode            = "链路模式"
 	textAuth                = "认证配置"
 	textPortAuth            = "802.1X=%t  MAC=%t  shutdown=%t"
-	textWiredDeployment     = "  已配置有线 802.1X 的接口 %d 个，首个 %s（行 %d），全局启用=%t\n"
+	textWiredStates         = "有线 802.1X 设备部署　全局与接口均已配置 %d，仅全局 %d，仅接口 %d，均未配置 %d，待核实 %d，不适用 %d，无法检查 %d\n"
+	textWiredReady          = "  全局开启且至少一个物理口具备本地认证条件的设备 %d 台，确认具备条件的物理口 %d 个\n"
+	textWiredGlobal         = "  全局有线 802.1X　%s（%s）\n"
+	textWiredOn             = "开启"
+	textWiredPolicy         = "  设备部署期望　%s（%s）\n"
+	textWiredOff            = "关闭"
+	textWiredUnknown        = "待核实"
+	textConfigLine          = "配置第 %d 行"
+	textWiredObserved       = "  已确认二层物理口 %d 个，声明认证的物理或聚合接口 %d 个，本地具备认证条件的物理口 %d 个\n"
+	textWiredTrigger        = "  首个接口认证声明　%s（配置第 %d 行）\n"
+	textWiredPartial        = "  部分配置待核实，以上数量仅计入已确认的接口\n"
 	textPortControl         = "端口授权模式"
 	textEnableLayer         = "决定本项启停的策略层"
 	textPortEnforcement     = "聚合认证生效位置"
@@ -88,26 +102,20 @@ const (
 	textPortBoth            = "  同时配置 802.1X 和 MAC 认证 %d 个\n"
 	textPortReason          = "端口判定"
 	textVerificationPartial = "  本项检查含待核实的证据\n"
-	errInterfaceContext     = "--interface 需要 nac.ports 检查项、--device 和完整接口名或缩写"
+	errInterfaceContext     = "--interface 需要 nac.ports 检查项及完整接口名或缩写"
 	errUnknownInterface     = "设备 %s 的逐口判定中未找到接口 %s"
 	errDuplicateInterface   = "设备 %s 的多个接口匹配 %s"
-	errReport               = "报告格式或版本无效，需要 baseline.check.v1"
-	errNeedDevice           = "--report 需要 --device 指定设备"
+	errReport               = "报告格式或版本无效，需要 baseline.check.v1 或 baseline.report.v1"
+	errNeedDevice           = "请使用 --select 或 --device 指定一台设备"
 	errDuplicateDevice      = "多条记录匹配 %s，请核对清单中的设备身份"
-	errQuorumDraft          = "--draft - 与 JSON 输出不能同时使用"
-	errNoTargets            = "所选范围没有匹配的设备"
-	errLimit                = "--limit 必须大于或等于 0"
-	errPrefix               = "错误："
-	errUsageHint            = "（运行 baseline --help 查看用法）"
-	errUnknownCheck         = "未知检查项 %s"
 	errUnknownDevice        = "未找到设备 %s"
-	errFormat               = "未知输出格式 %q"
-	errSeverity             = "--fail-on %q 不是 info、low、medium、high、critical 之一"
+	textInspectedPolicy     = "\n设备 %s 生效：启用=%t 严重级=%s 层=%s\n"
 )
 
 // portReasons describes the rules' stable reason codes to an operator.
 var portReasons = map[string]string{
 	"global_disabled":         "全局有线 802.1X 已关闭",
+	"deployment_expected_off": "设备策略要求关闭有线 802.1X，逐口部署检查不适用",
 	"no_dot1x_interface":      "备份中没有已配置有线 802.1X 认证的二层接口",
 	"not_switch":              "设备不承担有线交换",
 	"platform_unknown":        "平台的有线准入能力待核实",
@@ -136,4 +144,22 @@ var portReasons = map[string]string{
 	"no_required_ports":       "全部可见端口已排除",
 	"interface_unobserved":    "备份证据不完整，未见此接口判定",
 	"port_detail_unavailable": "报告未记录逐口判定",
+}
+
+var sourceMessages = term.Messages{
+	"rule_error": "规则执行出错", "rule_panic": "规则内部错误", "invalid_finding": "规则返回的问题无效", "undeclared_param": "规则使用了未声明的参数",
+
+	"read_failed": "读取备份失败", "unsupported_vendor": "无法识别厂商", "parse_failed": "配置解析失败",
+	"extract_failed": "提取配置失败", "policy_failed": "策略解析失败", "check_failed": "规则执行失败",
+	"file_missing": "备份文件缺失", "integrity_mismatch": "备份完整性校验失败", "not_collected": "未取得备份",
+	"file_unreadable": "备份文件不可读", "invalid_file": "备份文件无效", "receipt_missing": "缺少采集回执",
+	"duplicate_receipt": "回执重复", "receipt_identity": "回执与设备身份冲突", "invalid_receipt": "采集回执无效",
+	"invalid_summary": "采集摘要无效", "collection_skipped": "采集已跳过", "collection_failed": "采集失败",
+}
+
+var topicNames = map[string]string{
+	"aaa": "管理登录、授权与计费", "account": "本地账户", "clock": "时区",
+	"iface": "接口", "line": "VTY 与 Console", "logging": "Syslog",
+	"nac": "802.1X 与 MAC 认证", "ntp": "时间同步", "service": "管理服务与 SSH ACL",
+	"snmp": "SNMP 管理", "text.comware": "Comware 最佳实践", "text.nxos": "NX-OS 最佳实践",
 }

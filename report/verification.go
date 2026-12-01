@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"time"
@@ -96,10 +97,8 @@ func (d Device) outcome(o assess.RuleOutcome) Status {
 	case assess.RuleFailed:
 		return StatusError
 	case assess.RuleSkipped:
-		for _, dim := range o.Missing {
-			if d.Coverage.Status(dim) == evidence.StatusUnsupported {
-				return StatusUnsupported
-			}
+		if d.RuleReason(o) == "unsupported" {
+			return StatusUnsupported
 		}
 		return StatusIncomplete
 	}
@@ -156,4 +155,39 @@ func (c Check) Effective(d Device) (enabled bool, severity assess.Severity, para
 		severity = rp.Severity
 	}
 	return rp.Enabled == nil || *rp.Enabled, severity, params
+}
+
+// Observations summarizes the configuration bytes already inspected on each device.
+func Observations(path string, checked []Device) backup.Observations {
+	out := backup.Observations{Path: path, Records: []backup.Record{}}
+	for _, d := range checked {
+		src := d.Source
+		record := backup.Record{
+			Entry:  backup.Entry{Host: d.Device.Mgmt, Name: d.Device.Name, Vendor: cmp.Or(d.Device.Vendor, d.Device.Platform), File: src.File},
+			Status: src.Status, Reason: src.Reason, CapturedAt: src.CapturedAt, Digest: string(src.Digest), Bytes: src.Bytes,
+			Source: cache.SourceUnavailable,
+		}
+		if src.Status == backup.StatusAvailable {
+			record.Source = cache.SourceCollected
+			if src.File != "" {
+				record.Source = cache.SourceStored
+			}
+			if src.Origin != "" {
+				record.Source = src.Origin
+			} else if src.Cached {
+				record.Source = cache.SourceStored
+			}
+			if at := src.CapturedAt; !at.IsZero() {
+				if out.Oldest.IsZero() || at.Before(out.Oldest) {
+					out.Oldest = at
+				}
+				if at.After(out.Newest) {
+					out.Newest = at
+				}
+			}
+		}
+		out.Counts.Add(record.Status)
+		out.Records = append(out.Records, record)
+	}
+	return out
 }

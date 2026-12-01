@@ -54,8 +54,9 @@ func textFindings(p *baseline.Posture, r textrule.Rule) []assess.Finding {
 		}
 		var f assess.Finding
 		if v.Kind == drift.KindMissing {
-			f = found(p, sub, v.Line, fixInterface, textMissing, v.Pattern)
-			f.Expected = v.Pattern
+			pattern := p.Config.Dialect().Mask(v.Pattern)
+			f = found(p, sub, v.Line, fixInterface, textMissing, pattern)
+			f.Expected = pattern
 		} else {
 			f = found(p, sub, v.Line, fixInterface, textForbidden)
 			f.Actual = v.Text

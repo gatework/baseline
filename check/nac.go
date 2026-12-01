@@ -15,7 +15,8 @@ import (
 func nacRules() []Rule {
 	f := facets(baseline.FacetNAC)
 	return []Rule{
-		assess.Check(meta("nac.dot1x", titleNACDot1x, assess.SeverityMedium, assess.CategorySecurity, facets(baseline.FacetWiredPorts)),
+		assess.Check(meta("nac.dot1x", titleNACDot1x, assess.SeverityMedium, assess.CategorySecurity,
+			facets(baseline.FacetWiredPorts), assess.Text("deployment", deploymentConsistent)),
 			globalDot1x),
 		assess.Check(meta("nac.ports", titleNACPorts, assess.SeverityMedium, assess.CategorySecurity,
 			facets(baseline.FacetWiredPorts), assess.List("exempt_interfaces"), assess.List("exempt_descriptions"),
@@ -58,27 +59,59 @@ func interfaceRules() []Rule {
 	}
 }
 
+const (
+	deploymentConsistent = "consistent"
+	deploymentRequired   = "required"
+	deploymentOff        = "off"
+)
+
 func globalDot1x(in Input) []assess.Finding {
 	p := in.Model
-	if p.NAC.Dot1x {
+	a := p.PortAccess
+	if a == nil {
+		a = assessPorts(p, portExceptions{}, nil, false)
+	}
+	d, want := a.Deployment, in.Params.Text("deployment")
+	reason, detail := deploymentMismatch(d, want)
+	if reason == "" {
 		return nil
 	}
-	var deployment baseline.WiredDeployment
-	if p.PortAccess == nil {
-		deployment = indexInterfaces(p.Interfaces).deployment(p)
-	} else {
-		deployment = p.PortAccess.Deployment
-	}
-	if len(deployment.Interfaces) == 0 {
-		return nil
-	}
-	f := found(p, device(p).Child("nac", "dot1x"), p.NAC.Dot1xLine, fixNAC, detailDisabled, "802.1X")
-	for _, i := range deployment.Interfaces {
+	f := found(p, device(p).Child("nac", "dot1x"), d.GlobalLine, fixDeployment, "%s", detail)
+	f.Expected, f.Actual = want, string(d.Configuration)
+	f.Fields = append(f.Fields, evidence.Field{Key: "reason", Value: reason})
+	f.Evidence = appendLines(f.Evidence, p, d.InventoryLine)
+	for _, i := range d.Interfaces {
 		f.Fields = append(f.Fields, evidence.Field{Key: "interface", Value: i.Name})
 		f.Evidence = appendLines(f.Evidence, p, i.Line)
+		if reason == "no_ready_ports" {
+			f.Evidence = appendLines(f.Evidence, p, i.ShutdownLine, i.ControlLine)
+		}
 	}
-	f.Detail = fmt.Sprintf(detailStagedPorts, len(f.Fields))
 	return []assess.Finding{f}
+}
+
+func deploymentMismatch(d baseline.WiredDeployment, want string) (reason, detail string) {
+	if want == deploymentOff {
+		if len(d.Interfaces) > 0 || (d.GlobalEnabled != nil && *d.GlobalEnabled) {
+			return "unexpected_dot1x", detailUnexpectedDot1x
+		}
+		return "", ""
+	}
+	if d.GlobalEnabled == nil {
+		return "", ""
+	}
+	global := *d.GlobalEnabled
+	switch {
+	case d.Configuration == baseline.WiredInterfacesOnly:
+		return "global_disabled", fmt.Sprintf(detailStagedPorts, len(d.Interfaces))
+	case want == deploymentRequired && !global && (d.Configuration != baseline.WiredIndeterminate || d.GlobalLine > 0):
+		return "deployment_required", detailRequireDot1x
+	case d.Configuration == baseline.WiredGlobalOnly:
+		return "no_dot1x_interface", fmt.Sprintf(detailGlobalOnly, d.VisiblePorts)
+	case d.Configuration == baseline.WiredConfigured && d.LocalReadyPorts == 0 && !d.Partial:
+		return "no_ready_ports", detailNoReadyPorts
+	}
+	return "", ""
 }
 
 func nacPorts(in Input) []assess.Finding {

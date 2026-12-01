@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/iface"
@@ -19,13 +20,13 @@ import (
 
 // checkTargets evaluates a configuration as soon as its named peers are known.
 // Only devices still awaiting reciprocal evidence retain their parsed configuration.
-func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, policies []applied) ([]report.Device, error) {
+func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, policies []applied, checks []report.Check, scope ruleScope, events batch.Events[report.Device]) ([]report.Device, error) {
 	index := newLinkIndex(all)
 	var mu sync.Mutex
 	seen := make(map[string]bool)
 	needed := make(map[string]bool)
 	pending := make([]*Extracted, len(selected))
-	results, err := runTargets(ctx, selected, r.o, func(ctx context.Context, i int) report.Device {
+	results, err := runTargets(ctx, selected, r.o, events, func(ctx context.Context, i int) report.Device {
 		x := r.extract(ctx, selected[i])
 		peers := make(map[string]bool)
 		mu.Lock()
@@ -44,9 +45,9 @@ func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, polic
 		if pending[i] != nil {
 			return report.Device{}
 		}
-		return r.evaluate(ctx, x, policies[i])
+		return r.evaluate(ctx, x, policies[i], checks, scope)
 	}, func(i int, code string) report.Device {
-		return r.evaluate(ctx, r.unavailable(selected[i], code), policies[i])
+		return r.evaluate(ctx, r.unavailable(selected[i], code), policies[i], checks, scope)
 	})
 	if err == nil {
 		var peers []Target
@@ -56,7 +57,7 @@ func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, polic
 			}
 		}
 		if len(peers) != 0 {
-			_, err = runTargets(ctx, peers, r.o, func(ctx context.Context, i int) struct{} {
+			_, err = runTargets(ctx, peers, r.o, batch.Events[struct{}]{}, func(ctx context.Context, i int) struct{} {
 				x := r.extract(ctx, peers[i])
 				mu.Lock()
 				index.observe(x, nil)
@@ -70,11 +71,11 @@ func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, polic
 			continue
 		}
 		if ctx.Err() != nil {
-			results[i] = r.evaluate(ctx, r.unavailable(selected[i], CodeCancelled), policies[i])
+			results[i] = r.evaluate(ctx, r.unavailable(selected[i], CodeCancelled), policies[i], checks, scope)
 			continue
 		}
 		index.resolve(x.Extraction.Posture)
-		results[i] = r.evaluate(ctx, *x, policies[i])
+		results[i] = r.evaluate(ctx, *x, policies[i], checks, scope)
 	}
 	return results, err
 }

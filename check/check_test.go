@@ -176,6 +176,79 @@ func TestRules_unsupportedFacetSkips(t *testing.T) {
 	}
 }
 
+func TestCommunityFindingsRedactNames(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.SNMP.Communities = []baseline.Community{
+		{Name: secret.New("PuBliC"), ACL: "2000", Line: 17},
+		{Name: secret.New("Private"), ACL: "2000", Line: 18},
+		{Name: secret.New("Lab-Only-Example"), Write: true, Line: 19},
+	}
+	a := run(t, p, full(t), "rules: {snmp.default_community: {params: {forbidden: [public, private, lab-only-example]}}}")
+	body, err := json.Marshal(a.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"public", "private", "lab-only-example"} {
+		if strings.Contains(strings.ToLower(string(body)), name) {
+			t.Errorf("credential appears in serialized findings")
+		}
+	}
+	subjects := map[assess.RuleID][]string{}
+	for _, f := range a.Findings {
+		subjects[f.Rule] = append(subjects[f.Rule], f.Subject.Key())
+		if len(f.Evidence) != 1 || f.Evidence[0].Line < 17 || f.Evidence[0].Line > 19 {
+			t.Errorf("%s missing source line", f.Rule)
+		}
+	}
+	for rule, want := range map[assess.RuleID][]string{
+		"snmp.default_community": {"line-17", "line-18", "line-19"},
+		"snmp.community_acl":     {"line-19"},
+		"snmp.write_community":   {"write"},
+	} {
+		if got := subjects[rule]; !slices.Equal(got, want) {
+			t.Errorf("%s subjects differ from expected safe identifiers", rule)
+		}
+	}
+}
+
+func TestCommunityWaiverIdentityWithoutUniqueLines(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.SNMP.Communities = []baseline.Community{
+		{Name: secret.New("One"), ACL: "2000"},
+		{Name: secret.New("Two"), ACL: "2000", Line: 8},
+		{Name: secret.New("Three"), ACL: "2000", Line: 8},
+	}
+	a := run(t, p, full(t), "rules: {snmp.default_community: {params: {forbidden: [one, two, three]}}}")
+	cat, _ := check.New()
+	r, _ := cat.Lookup("snmp.default_community")
+	migrate, ok := r.(interface {
+		PreviousWaiverSubject(p *baseline.Posture, f assess.Finding) (kind string, path secret.Secret)
+	})
+	if !ok {
+		t.Fatal("missing waiver migration")
+	}
+	prefix := "device:" + p.Device.Label() + "/"
+	want := map[string]string{
+		"snmp-community-ref:entry-1": "snmp-community:one",
+		"snmp-community-ref:line-8":  "snmp-community:two",
+		"snmp-community-ref:entry-3": "snmp-community:three",
+	}
+	for _, f := range a.Findings {
+		sub := strings.TrimPrefix(f.Subject.String(), prefix)
+		old, exists := want[sub]
+		kind, path := migrate.PreviousWaiverSubject(p, f)
+		if !exists || kind != "snmp-community" || path.Reveal() != prefix+old {
+			t.Fatal("incorrect waiver mapping for a community")
+		}
+		delete(want, sub)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing expected community findings")
+	}
+}
+
 func TestText(t *testing.T) {
 	t.Parallel()
 	rules, err := check.Text("comware", nil)
@@ -282,6 +355,7 @@ func TestPolicyParameterSemantics(t *testing.T) {
 		{"ntp.servers", "order", "typo"},
 		{"logging.hosts", "min", -1},
 		{"clock.timezone", "offset", "UTC"},
+		{"nac.dot1x", "deployment", "typo"},
 		{"nac.ports", "exempt_vlans", []any{"5000"}},
 		{"nac.ports", "exempt_interfaces", []any{"Gi1/0/["}},
 		{"account.forbidden", "names", []string{"["}},
@@ -355,8 +429,13 @@ func TestAggregateAuthentication(t *testing.T) {
 	groupOnly := *p
 	groupOnly.Interfaces = p.Interfaces[:2]
 	if a := check.WiredPorts(&groupOnly, assess.RulePolicy{}, nil); len(a.Deployment.Interfaces) != 1 ||
-		a.Deployment.Interfaces[0].Name != "Bridge-Aggregation1" || len(a.Ports) != 1 || a.Ports[0].State != baseline.PortPass {
+		a.Deployment.Interfaces[0].Name != "Bridge-Aggregation1" || a.Deployment.LocalReadyPorts != 1 || len(a.Ports) != 1 || a.Ports[0].State != baseline.PortPass {
 		t.Fatalf("aggregate as the only deployment trigger: %+v", a)
+	}
+	groupOnly.Interfaces = slices.Clone(groupOnly.Interfaces)
+	groupOnly.Interfaces[0].Shutdown = true
+	if a := check.WiredPorts(&groupOnly, assess.RulePolicy{}, nil); a.Deployment.LocalReadyPorts != 0 || a.Ports[0].State != baseline.PortPass {
+		t.Fatalf("shutdown bundle has no ready member: %+v", a)
 	}
 	p.Interfaces[1].Aggregation = baseline.AuthOnMember
 	verify(baseline.PortFail, "dot1x_missing")
@@ -365,7 +444,7 @@ func TestAggregateAuthentication(t *testing.T) {
 	rp := assess.RulePolicy{Params: map[string]any{"exempt_interfaces": []string{"BAGG1", "Gi1/0/2"}}}
 	a := check.WiredPorts(p, rp, map[string]string{"exempt_interfaces": "lab"})
 	d := a.Ports[0]
-	if a.Reason != "no_required_ports" || d.State != baseline.PortExcluded || d.Layer != "lab" || d.Match != "BAGG1" {
+	if a.Reason != "no_required_ports" || d.State != baseline.PortExcluded || d.Enforcement != "" || d.Layer != "lab" || d.Match != "BAGG1" {
 		t.Fatalf("group exclusion: %+v", a)
 	}
 	p.Interfaces = append(p.Interfaces, baseline.Interface{Name: "BAGG1", Kind: baseline.InterfaceAggregate, Mode: baseline.PortRouted, Line: 7})

@@ -33,6 +33,12 @@ func ValidateParams(id string, params map[string]any) error {
 func paramConstraint(name string, value any) string {
 	s, _ := value.(string)
 	switch name {
+	case "deployment":
+		switch s {
+		case deploymentConsistent, deploymentRequired, deploymentOff:
+		default:
+			return paramDeployment
+		}
 	case "order":
 		if !Order(s).Valid() {
 			return paramOrder

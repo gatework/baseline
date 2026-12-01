@@ -2,219 +2,214 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
-	"io"
-	"slices"
-	"strconv"
+	"io/fs"
+	"path/filepath"
 	"strings"
+
+	ncli "github.com/gatework/netops/cli"
 
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/assess"
-	nreport "github.com/gatework/netops/report"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/batch"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store/backup"
 
+	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/internal/workbook"
+	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
 )
 
-func (a *app) checkCmd() *cobra.Command {
-	var format, failOn string
-	var limit int
+type checkOptions struct {
+	onlineOptions
+	collect, details      bool
+	format, failOn, excel string
+	limit                 int
+	topics, checks        []string
+}
+
+func (a *app) checkCmd(name string) *cobra.Command {
+	var o checkOptions
 	cmd := &cobra.Command{
-		Use: "check", Short: shortCheck, Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if limit < 0 {
-				return errors.New(errLimit)
-			}
-			if format != "text" && format != "table" && format != "matrix" && format != "json" {
-				return fmt.Errorf(errFormat, format)
-			}
-			threshold := assess.SeverityUnset
-			if failOn != "" {
-				v, err := assess.ParseSeverity(failOn)
-				if err != nil {
-					return fmt.Errorf(errSeverity, failOn)
-				}
-				threshold = v
-			}
-			app, err := a.build(cmd.Context())
-			if err != nil {
-				return err
-			}
-			sel, err := a.selector()
-			if err != nil {
-				return err
-			}
-			rep, err := app.Runner.Check(cmd.Context(), sel)
-			if err != nil && len(rep.Devices) == 0 {
-				return runError(err)
-			}
-			if writeErr := a.writeCheck(cmd, rep, format, limit); writeErr != nil {
-				return writeErr
-			}
-			if err != nil {
-				return runError(err)
-			}
-			switch {
-			case rep.Incomplete() > 0:
-				return errIncomplete
-			case threshold != assess.SeverityUnset && rep.Highest() >= threshold:
-				return errFindings
-			}
-			return nil
-		},
+		Use: name, Short: shortCheck, Args: cobra.NoArgs, Example: checkExamples,
+		RunE: func(cmd *cobra.Command, _ []string) error { return a.check(cmd, o) },
 	}
-	cmd.Flags().StringVarP(&format, "format", "f", "text", flagFormat+"（text、json、matrix）")
-	cmd.Flags().StringVar(&failOn, "fail-on", "", flagFailOn+"（info|low|medium|high|critical）")
-	cmd.Flags().IntVar(&limit, "limit", 50, flagLimit)
+	if name == "report" {
+		cmd.Short = "生成设备或专项合规报表"
+		cmd.Example = "  baseline report --topic snmp --export SNMP合规.xlsx"
+	}
+	o.flags(cmd)
+	f := cmd.Flags()
+	ncli.CollectionFlags(f, &o.collect, &o.maxAge)
+	f.StringVarP(&o.format, "format", "f", "table", flagFormat+"（text/table、json、matrix）")
+	f.StringVar(&o.failOn, "fail-on", "", flagFailOn+"（info|low|medium|high|critical）")
+	f.BoolVar(&o.details, "details", false, "列出逐项统计、问题明细及无法检查的设备")
+	f.IntVar(&o.limit, "limit", 50, "显示问题明细的条数（0 为全部，显式指定会展开明细）")
+	f.StringSliceVar(&o.topics, "topic", nil, flagTopic)
+	f.StringSliceVar(&o.checks, "check", nil, "仅执行指定检查项 ID，可重复或用逗号分隔")
+	f.StringVar(&o.excel, "export", "", "将本次范围内的完整结果导出到 .xlsx 文件")
 	return cmd
 }
 
-func (a *app) writeCheck(cmd *cobra.Command, rep report.Report, format string, limit int) error {
-	targets := make([]receipt, 0, len(rep.Devices))
-	for _, d := range rep.Devices {
-		targets = append(targets, receipt{d.Device, d.Vendor, d.Source, d.Error})
+func (o checkOptions) validate(cmd *cobra.Command) (assess.Severity, error) {
+	if err := ncli.ValidateCollection(o.collect, o.maxAge); err != nil {
+		return 0, err
 	}
-	if err := a.writeObserved(cmd, rep, targets); err != nil || a.json {
+	switch {
+	case o.format != "table" && o.format != "json" && o.format != "matrix":
+		return 0, fmt.Errorf(errFormat, o.format)
+	case o.limit < 0:
+		return 0, errors.New("--limit 必须大于或等于 0")
+	case cmd.Flags().Changed("export") && !strings.EqualFold(filepath.Ext(o.excel), ".xlsx"):
+		return 0, errors.New("--export 需要 .xlsx 文件路径")
+	case cmd.Flags().Changed("topic") && len(o.topics) == 0, cmd.Flags().Changed("check") && len(o.checks) == 0:
+		return 0, errors.New("--topic 和 --check 需要指定名称")
+	}
+	if o.failOn == "" {
+		return assess.SeverityUnset, nil
+	}
+	s, err := assess.ParseSeverity(o.failOn)
+	if err != nil {
+		return 0, fmt.Errorf(errSeverity, o.failOn)
+	}
+	return s, nil
+}
+
+type checkResult struct {
+	report.Report
+	Collection *bootstrap.Collection `json:"collection,omitempty"`
+	Evidence   backup.Observations   `json:"evidence"`
+	Summary    report.Summary        `json:"summary"`
+}
+
+func (a *app) check(cmd *cobra.Command, o checkOptions) error {
+	if a.json {
+		o.format = "json"
+	}
+	if o.format == "text" {
+		o.format = "table"
+	}
+	o.details = o.details || cmd.Flags().Changed("limit")
+	threshold, err := o.validate(cmd)
+	if err != nil {
 		return err
 	}
+	filter, err := ncli.DeviceSelector(cmd)
+	if err != nil {
+		return err
+	}
+	ids, err := a.checkIDs(cmd.Context(), o)
+	if err != nil {
+		return err
+	}
+	r, err := a.runCheck(cmd, o, filter, ids)
+	if r.Collection != nil && r.Collection.Path != "" && o.format != "json" && cmd.Context().Err() == nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "采集目录：%s\n", sanitize(cmp.Or(r.Collection.Latest, r.Collection.Path)))
+	}
+	if err != nil {
+		return err
+	}
+	r.Summary = r.Report.Summary()
+	if o.excel != "" {
+		if err := workbook.Write(cmd.Context(), o.excel, r.Report); err != nil {
+			return fmt.Errorf("%w：写入 Excel %q 失败：%w", errRuntime, o.excel, err)
+		}
+		if !a.quiet {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Excel 报告已保存到 %s\n", sanitize(o.excel))
+		}
+	}
+	targets := make([]receipt, 0, len(r.Devices))
+	for _, d := range r.Devices {
+		targets = append(targets, receipt{d.Device, d.Vendor, d.Source, d.Error})
+	}
+	if err := a.writeObserved(cmd, r, targets); err != nil {
+		return err
+	}
+	if !a.json {
+		if err := r.render(cmd, o); err != nil {
+			return err
+		}
+	}
+	switch {
+	case r.Incomplete() > 0 || r.Summary.Checks.Errors > 0 || r.Summary.Checks.MissingEvidence > 0 || r.Source.Available < r.Source.Selected:
+		return errIncomplete
+	case threshold != assess.SeverityUnset && r.Highest() >= threshold:
+		return errFindings
+	}
+	return nil
+}
+
+func (a *app) checkIDs(ctx context.Context, o checkOptions) ([]assess.RuleID, error) {
+	if len(o.topics)+len(o.checks) == 0 {
+		return nil, nil
+	}
+	cat, err := loadCatalog(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	return workflow.SelectChecks(cat.Metas(), o.topics, o.checks)
+}
+
+func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, ids []assess.RuleID) (checkResult, error) {
+	var progress *onlineProgress
+	if o.collect {
+		progress = newOnlineProgress(cmd.Context(), a.progressOutput(cmd), a.env.Environ["TERM"] == "dumb")
+		defer progress.Close()
+	}
+	app, collected, err := a.checkSource(cmd, o.onlineOptions, sel, progress)
+	result := checkResult{Collection: collected}
+	if err != nil {
+		return result, err
+	}
+	selection, err := app.Runner.Select(cmd.Context(), sel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return result, fmt.Errorf("%w：没有可读的配置备份，请使用 baseline collect 或 check --source DIR", errRuntime)
+	}
+	if err != nil {
+		return result, fmt.Errorf("%w：%w", errRuntime, err)
+	}
+	targets := selection.Devices()
+	var included []device.Device
+	if !sel.Empty() {
+		included = targets
+	}
+	var events batch.Events[report.Device]
+	if progress != nil {
+		events = progress.checkEvents(len(targets))
+	}
+	result.Report, err = app.Runner.CheckSelection(cmd.Context(), selection, ids, events)
+	if err != nil {
+		return result, err
+	}
+	result.Evidence, err = app.Observations(cmd.Context(), included, result.Devices)
+	result.Source = result.Evidence.Counts
+	return result, err
+}
+
+func (r checkResult) render(cmd *cobra.Command, o checkOptions) error {
 	out := cmd.OutOrStdout()
-	if format == "matrix" {
-		return runError(renderMatrix(out, rep))
+	if o.format != "json" && r.Source.Selected > len(r.Devices) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "备份清单 %d 条，可识别设备 %d 台（无效 %d，冲突 %d）\n",
+			r.Source.Selected, len(r.Devices), r.Source.Invalid, r.Source.Conflicts)
 	}
-	b := bufio.NewWriter(out)
-	renderSummary(b, rep, limit)
-	return runError(b.Flush())
-}
-
-func renderSummary(out io.Writer, rep report.Report, limit int) {
-	failed := len(rep.Failed())
-	violations := 0
-	for _, d := range rep.Devices {
-		if d.Verification.Compliance == report.Noncompliant {
-			violations++
+	switch o.format {
+	case "json":
+		return writeResult(cmd, r)
+	case "matrix":
+		return runError(renderMatrix(out, r.Report))
+	default:
+		b := bufio.NewWriter(out)
+		if !r.Evidence.Newest.IsZero() {
+			fmt.Fprintf(b, "配置观测时间 %s 至 %s\n", r.Evidence.Oldest.Local().Format("2006-01-02 15:04:05"), r.Evidence.Newest.Local().Format("2006-01-02 15:04:05"))
 		}
-	}
-	fmt.Fprintf(out, textSummary, len(rep.Devices), rep.Compliant(), violations, rep.Incomplete(), severityName(rep.Highest()))
-	c := rep.Source
-	fmt.Fprintf(out, textSource, c.Selected, c.Available, c.Missing, c.Invalid, c.Conflicts)
-	renderPortSummary(out, rep.Devices)
-	renderByCheck(out, rep)
-
-	var open []openFinding
-	waived := 0
-	var expired []string
-	for _, d := range rep.Devices {
-		for _, r := range d.Results {
-			if !r.Open() {
-				waived++
-				continue
-			}
-			open = append(open, openFinding{device: d.Device.Label(), f: r.Finding})
+		if err := renderSummary(b, r.Report, r.Summary, o); err != nil {
+			return runError(err)
 		}
-		for _, w := range d.ExpiredWaivers {
-			if !slices.Contains(expired, w) {
-				expired = append(expired, w)
-			}
-		}
+		return runError(b.Flush())
 	}
-	slices.SortStableFunc(open, func(x, y openFinding) int { return int(y.f.Severity) - int(x.f.Severity) })
-	if len(open) > 0 {
-		fmt.Fprint(out, textFindings)
-		table := term.NewTable(textSeverity, textID, textDevice, textSubject, textDetail)
-		for i, o := range open {
-			if limit > 0 && i == limit {
-				break
-			}
-			table.Add(o.f.Severity.String(), string(o.f.Rule), o.device, subjectTail(o.f.Subject), findingDetail(o.f))
-		}
-		_, _ = table.Render(out, 0)
-		if limit > 0 && len(open) > limit {
-			fmt.Fprintf(out, textMore, len(open)-limit)
-		}
-	}
-	if waived > 0 || len(expired) > 0 {
-		fmt.Fprintf(out, textWaivedCount, waived, term.SingleLine(joinOr(expired, textNone)))
-	}
-	if failed > 0 {
-		fmt.Fprint(out, textFailed)
-		for _, d := range rep.Failed() {
-			fmt.Fprintf(out, textFailedRow, term.SingleLine(d.Device.Label()), term.SingleLine(strings.TrimSpace(d.Error+" "+d.Source.Reason)))
-		}
-	}
-}
-
-func renderByCheck(out io.Writer, rep report.Report) {
-	table := term.NewTable(strings.Split(strings.TrimSpace(textByCheck), "\t")...)
-	for _, s := range rep.ByCheck() {
-		row := []string{string(s.Check.ID), s.Check.Severity.String()}
-		for _, status := range report.Statuses() {
-			row = append(row, strconv.Itoa(s.Counts[status]))
-		}
-		table.Add(append(row, s.Check.Title)...)
-	}
-	fmt.Fprintln(out)
-	_, _ = table.Render(out, 0)
-
-}
-
-type openFinding struct {
-	device string
-	f      assess.Finding
-}
-
-// renderMatrix writes the device × check status matrix as CSV.
-func renderMatrix(out io.Writer, rep report.Report) error {
-	table := nreport.Table{Columns: []string{"device", "site", "role", "vendor", "compliance", "complete"}}
-	for _, c := range rep.Checks {
-		table.Columns = append(table.Columns, string(c.ID))
-	}
-	for _, d := range rep.Devices {
-		row := []string{term.SingleLine(d.Device.Label()), term.SingleLine(d.Device.Site), term.SingleLine(d.Device.Role), term.SingleLine(d.Vendor), d.Verification.Compliance, fmt.Sprint(d.Verification.Complete)}
-		for _, c := range rep.Checks {
-			row = append(row, string(d.Status(c.ID)))
-		}
-		table.Add(row...)
-	}
-	return nreport.CSV(out, &table)
-}
-
-func findingDetail(f assess.Finding) string {
-	var names []string
-	for _, field := range f.Fields {
-		if field.Key == "interface" && len(names) < 10 {
-			names = append(names, field.Value)
-		}
-	}
-	if len(names) == 0 {
-		return f.Detail
-	}
-	return f.Detail + " (" + strings.Join(names, ", ") + ")"
-}
-
-func subjectTail(s assess.Subject) string {
-	parts := s.Parts()
-	if len(parts) <= 1 {
-		return "-"
-	}
-	tail := make([]string, 0, len(parts)-1)
-	for _, p := range parts[1:] {
-		tail = append(tail, p.Kind+":"+p.Key)
-	}
-	return strings.Join(tail, "/")
-}
-
-func severityName(s assess.Severity) string {
-	if !s.Valid() {
-		return textNone
-	}
-	return s.String()
-}
-
-func joinOr(v []string, empty string) string {
-	if len(v) == 0 {
-		return empty
-	}
-	return strings.Join(v, ", ")
 }
