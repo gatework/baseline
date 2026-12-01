@@ -13,6 +13,7 @@ import (
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
 	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/cli/cachecmd"
 	"github.com/gatework/netops/cli/settings"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/disk"
@@ -113,7 +114,7 @@ func (a *app) root() *cobra.Command {
 	root.MarkFlagsMutuallyExclusive("source", "live")
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.AddCommand(settings.Command(nboot.Env{App: bootstrap.Name, Environ: a.env.Environ, Home: a.env.Home}, settings.Schema[bootstrap.Config]))
-	root.AddCommand(a.checkCmd(), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	root.AddCommand(a.cacheCmd(), a.checkCmd(), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	ncli.Configure(root)
 	flag := f.Lookup("select")
 	if selectors, ok := flag.Value.(pflag.SliceValue); ok {
@@ -168,6 +169,31 @@ func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 		return bootstrap.BuildEnvironment(ctx, c, nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}, a.environment, a.envFile, mode, nil, a.env.Now)
 	}
 	return bootstrap.BuildAt(c, nil, a.env.Now)
+}
+
+func (a *app) cacheCmd() *cobra.Command {
+	return cachecmd.Command(func(cmd *cobra.Command) (cachecmd.Scope, error) {
+		if a.live || a.source != "" {
+			return cachecmd.Scope{}, fmt.Errorf("%w: 环境缓存操作与 --live 或 --source 冲突", ncli.ErrUsage)
+		}
+		cfg, err := a.load(cmd.Context())
+		if err != nil {
+			return cachecmd.Scope{}, err
+		}
+		env := nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}
+		profile, err := env.ReadEnvironment(cmd.Context(), a.environment, cfg.Environment)
+		if err != nil {
+			return cachecmd.Scope{}, err
+		}
+		if profile == nil {
+			return cachecmd.Scope{}, fmt.Errorf("%w: 请使用 --environment 指定设备环境", ncli.ErrUsage)
+		}
+		sel, err := a.selector()
+		if err != nil {
+			return cachecmd.Scope{}, err
+		}
+		return cachecmd.Open(cmd.Context(), *profile, sel, nil)
+	})
 }
 
 func (a *app) selector() (device.Selector, error) { return policy.ParseSelector(a.selects...) }
