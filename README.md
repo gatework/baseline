@@ -44,6 +44,8 @@ baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
 
 `baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。各环境的最新批次位于备份根目录下的 `environments/NAME/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。`--source DIR` 选择独立备份目录。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
 
+使用 `baseline cache import DIR --environment NAME --dry-run` 预览所选设备的归档更新。去掉 `--dry-run` 会导入目录中的配置备份或运行回显。`baseline cache status --environment NAME` 显示同一选区的缓存覆盖和最近采集状态。
+
 默认摘要展示设备结论、检查项通过率及最多五个优先处理项。顺序由未豁免问题的实际严重级、影响设备数决定，同一设备同一检查项只计一台。`--details` 显示逐项统计、按严重级排列的问题和失败设备。`--limit 0` 展开全部问题。
 
 检查项通过率等于通过项数除以通过与未通过项数之和，每台设备的每条规则计一次。豁免、停用、平台不适用及证据不足的检查项均排除在分母外。全部不可判定时显示“暂无评分”。设备有未豁免问题即为不合规，规则执行错误和证据缺口可在明细中查看。

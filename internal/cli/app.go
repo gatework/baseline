@@ -14,6 +14,7 @@ import (
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
 	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/cli/cachecmd"
 	"github.com/gatework/netops/cli/settings"
 	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/disk"
@@ -138,11 +139,11 @@ func (a *app) root() *cobra.Command {
 	f.IntVar(&a.workers, "parallel", 0, flagWorkers)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("source", "live")
-	root.AddCommand(settings.Command(nboot.Env{App: "baseline", Environ: a.env.Environ, Home: a.env.Home}, settings.Schema[bootstrap.Config]))
-	root.AddCommand(ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	root.AddCommand(settings.Command(a.runtimeEnv(), settings.Schema[bootstrap.Config]))
+	root.AddCommand(ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.cacheCmd(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	for _, child := range root.Commands() {
 		switch child.Name() {
-		case "collection", "collect", "survey":
+		case "collection", "cache", "collect", "survey":
 			child.GroupID = "data"
 		case "report", "check", "checks", "coverage", "explain":
 			child.GroupID = "audit"
@@ -232,6 +233,30 @@ func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault b
 		profile.EnvFile = a.envFile
 	}
 	return profile, err
+}
+
+func (a *app) cacheCmd() *cobra.Command {
+	return cachecmd.Command(func(cmd *cobra.Command) (cachecmd.Scope, error) {
+		if a.live || a.source != "" {
+			return cachecmd.Scope{}, fmt.Errorf("%w: 环境缓存操作与 --live 或 --source 冲突", ncli.ErrUsage)
+		}
+		cfg, err := a.load(cmd.Context())
+		if err != nil {
+			return cachecmd.Scope{}, err
+		}
+		profile, err := a.profile(cmd.Context(), cfg, true)
+		if err != nil {
+			return cachecmd.Scope{}, err
+		}
+		if profile == nil {
+			return cachecmd.Scope{}, fmt.Errorf("%w: 请使用 --environment 指定设备环境", ncli.ErrUsage)
+		}
+		sel, err := ncli.DeviceSelector(cmd)
+		if err != nil {
+			return cachecmd.Scope{}, err
+		}
+		return cachecmd.Open(cmd.Context(), *profile, sel, nil)
+	})
 }
 
 func runError(err error) error {

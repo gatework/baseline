@@ -231,6 +231,38 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		!status.Result.Oldest.Equal(obs.RecordedAt) || status.Result.Counts.Available != 1 {
 		t.Fatalf("batch status %+v", status)
 	}
+	var cacheStatus struct {
+		Schema string
+		Result struct {
+			Environment string
+			Devices     []struct {
+				Device        string
+				Configuration *archive.Head
+			}
+		}
+	}
+	if err := json.Unmarshal(execute("cache", "status", "--offline"), &cacheStatus); err != nil {
+		t.Fatal(err)
+	}
+	selected := cacheStatus.Result.Devices
+	if cacheStatus.Schema != "baseline.cache.status.v1" || cacheStatus.Result.Environment != "lab" || len(selected) != 1 ||
+		selected[0].Device != d.ID || selected[0].Configuration == nil || !selected[0].Configuration.Checked.Equal(obs.RecordedAt) {
+		t.Fatalf("environment cache status %+v", cacheStatus)
+	}
+	var preview struct {
+		Schema string
+		Result struct {
+			Kind    string
+			Devices int
+			DryRun  bool `json:"dry_run"`
+		}
+	}
+	if err := json.Unmarshal(execute("cache", "import", batch.Result.Latest, "--offline", "--dry-run"), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Schema != "baseline.cache.import.v1" || preview.Result.Kind != "configuration" || preview.Result.Devices != 1 || !preview.Result.DryRun {
+		t.Fatalf("environment backup preview %+v", preview)
+	}
 }
 
 func decodeResult(data []byte, out any) error {
