@@ -3,6 +3,7 @@ package baseline
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Rank is the role of a server within an ordered set. Vendors that name
@@ -43,7 +44,9 @@ type Server struct {
 	Port   int    `json:"port,omitempty"`   // 0 is the protocol default
 	VRF    string `json:"vrf,omitempty"`    // VPN instance or VRF
 	Source string `json:"source,omitempty"` // source interface or address
-	Rank   Rank   `json:"rank"`
+	// SourceLine identifies the statement granting Source, including an inherited source.
+	SourceLine int  `json:"source_line,omitempty"`
+	Rank       Rank `json:"rank"`
 	// Function limits an AAA server to "authentication", "authorization"
 	// or "accounting"; empty means every function.
 	Function string `json:"function,omitempty"`
@@ -72,12 +75,14 @@ func Ordered(servers []Server) []Server {
 }
 
 // Hosts returns the hosts of servers in effective order, without
-// duplicates.
+// duplicates. Hostname case and surrounding whitespace do not distinguish
+// servers; Server.Host retains the original spelling.
 func Hosts(servers []Server) []string {
 	out := make([]string, 0, len(servers))
 	for _, s := range Ordered(servers) {
-		if !slices.Contains(out, s.Host) {
-			out = append(out, s.Host)
+		host := strings.ToLower(strings.TrimSpace(s.Host))
+		if !slices.Contains(out, host) {
+			out = append(out, host)
 		}
 	}
 	return out

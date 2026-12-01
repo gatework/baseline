@@ -4,65 +4,69 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"io/fs"
 
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/backup"
+
+	"github.com/gatework/baseline/internal/workflow"
+	"github.com/gatework/baseline/report"
 )
 
-// ErrNoConfigs reports a directory without configurations.
-var ErrNoConfigs = errors.New("source: no configurations found")
-
-// Dir retains the source index for subsequent concurrent configuration reads.
-type Dir struct {
-	root  string
-	mu    sync.RWMutex
-	index *backup.Directory
-}
+// Dir describes an offline backup directory.
+type Dir struct{ root string }
 
 // NewDir describes a backup directory without reading it.
 func NewDir(root string) *Dir { return &Dir{root: root} }
 
-// Devices rescans the source and publishes a complete index.
-func (d *Dir) Devices(ctx context.Context) ([]device.Device, error) {
-	idx, err := backup.Open(ctx, d.root)
+// Scan binds every selected row to its own index so concurrent runs cannot
+// replace one another's source or lose selected rows with no readable file.
+func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
+	index, err := backup.Open(ctx, d.root)
 	if err != nil {
 		return nil, err
 	}
-	if idx.Counts().Available == 0 {
-		return nil, ErrNoConfigs
-	}
-	out := make([]device.Device, 0, idx.Counts().Available)
-	for _, e := range idx.Entries() {
-		dev := device.Device{ID: e.Host.String(), Name: e.Name, Mgmt: e.Host, Vendor: e.Vendor}
-		out = append(out, dev.Normalize())
-	}
-	d.mu.Lock()
-	d.index = idx
-	d.mu.Unlock()
-	return out, nil
-}
-
-// Config reads one of the devices returned by Devices.
-func (d *Dir) Config(ctx context.Context, dev device.Device) (string, error) {
-	d.mu.RLock()
-	idx := d.index
-	d.mu.RUnlock()
-	if idx != nil {
-		text, _, ok, err := idx.Read(ctx, dev.Mgmt, 64<<20)
-		if err != nil || ok {
-			return text, err
+	records := index.Records()
+	out := make([]workflow.Target, 0, len(records))
+	for i, r := range records {
+		dev := device.Device{Name: r.Name, Mgmt: r.Host, Vendor: r.Vendor}
+		if !r.Host.IsValid() {
+			dev.ID = fmt.Sprintf("row-%d", i+1)
 		}
+		target := workflow.Target{Device: dev.Normalize(), Source: report.Source{
+			Status: r.Status, Reason: r.Reason, File: r.File, CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest),
+		}}
+		if r.Status == backup.StatusAvailable {
+			src := target.Source
+			target.Read = func(ctx context.Context) (string, report.Source, error) {
+				result := src
+				text, at, ok, err := index.Read(ctx, r.Host, 64<<20)
+				if err != nil || !ok {
+					if err == nil {
+						err = fs.ErrNotExist
+					}
+					switch {
+					case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+						return "", result, err
+					case errors.Is(err, fs.ErrNotExist):
+						result.Status, result.Reason = backup.StatusMissing, "file_missing"
+					case errors.Is(err, backup.ErrIntegrity):
+						result.Status, result.Reason = backup.StatusInvalid, "integrity_mismatch"
+					default:
+						result.Status, result.Reason = backup.StatusInvalid, workflow.CodeRead
+					}
+					return "", result, err
+				}
+				if result.Digest == "" {
+					result.Digest = evidence.DigestString(text)
+					result.CapturedAt = at
+				}
+				result.Bytes = int64(len(text))
+				return text, result, nil
+			}
+		}
+		out = append(out, target)
 	}
-	return "", fmt.Errorf("source: no configuration for %s", dev.ID)
-}
-
-// Counts describes the last successful source scan.
-func (d *Dir) Counts() backup.Counts {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.index == nil {
-		return backup.Counts{}
-	}
-	return d.index.Counts()
+	return out, nil
 }

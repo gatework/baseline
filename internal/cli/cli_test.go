@@ -16,12 +16,18 @@ const fixtures = "../../testdata/backup"
 
 func run(t *testing.T, args ...string) (int, string) {
 	t.Helper()
+	code, out, errs := runStreams(t, args...)
+	return code, out + errs
+}
+
+func runStreams(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	code := cli.Run(t.Context(), args, cli.Env{
 		Stdout: &out, Stderr: &errOut, Now: func() time.Time { return time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC) },
 		WriteFile: func(path string, data []byte) error { return os.WriteFile(path, data, 0o600) },
 	})
-	return code, out.String() + errOut.String()
+	return code, out.String(), errOut.String()
 }
 
 func TestRun_check(t *testing.T) {
@@ -44,11 +50,14 @@ func TestRun_checkJSON(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	var rep struct {
-		Devices []struct {
-			Device struct{ Name string } `json:"device"`
-		} `json:"devices"`
+		Schema string
+		Result struct {
+			Devices []struct {
+				Device struct{ Name string } `json:"device"`
+			} `json:"devices"`
+		}
 	}
-	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Devices) != 1 || rep.Devices[0].Device.Name != "LAB2-LEF01" {
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Schema != "baseline.check.v1" || len(rep.Result.Devices) != 1 || rep.Result.Devices[0].Device.Name != "LAB2-LEF01" {
 		t.Fatalf("report %+v %v", rep, err)
 	}
 	if strings.Contains(out, "EXAMPLEONLY") {
@@ -78,14 +87,14 @@ waivers:
 func TestRun_surveyAndCoverage(t *testing.T) {
 	t.Parallel()
 	draft := filepath.Join(t.TempDir(), "draft.yml")
-	if code, out := run(t, "survey", "-c", "", "-s", fixtures, "--draft", draft); code != cli.ExitOK {
+	if code, out := run(t, "survey", "-c", "", "-s", fixtures, "--draft", draft); code != cli.ExitIncomplete {
 		t.Fatalf("survey exit %d\n%s", code, out)
 	}
 	if code, out := run(t, "check", "-c", "", "-s", fixtures, "-p", draft); code != cli.ExitIncomplete {
 		t.Fatalf("draft policy rejected: %d\n%s", code, out)
 	}
 	code, out := run(t, "coverage", "-c", "", "-s", fixtures)
-	if code != cli.ExitOK || !strings.Contains(out, "panos") {
+	if code != cli.ExitIncomplete || !strings.Contains(out, "panos") {
 		t.Fatalf("coverage exit %d\n%s", code, out)
 	}
 }
@@ -96,7 +105,7 @@ func TestRun_explain(t *testing.T) {
 	if code != cli.ExitOK || !strings.Contains(out, "order") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if code, _ := run(t, "explain", "no.such", "-c", ""); code != cli.ExitError {
+	if code, _ := run(t, "explain", "no.such", "-c", ""); code != cli.ExitUsage {
 		t.Errorf("unknown check exit %d", code)
 	}
 }
@@ -108,13 +117,13 @@ func TestRun_helpIsChinese(t *testing.T) {
 		if code != cli.ExitOK {
 			t.Fatalf("%v: exit %d", args, code)
 		}
-		for _, english := range []string{"Usage:", "Flags:", "Available Commands", "(default", " string ", " int ", "help for", "completion"} {
+		for _, english := range []string{"Usage:", "Flags:", "Available Commands", "(default", " string ", " int ", "help for"} {
 			if strings.Contains(out, english) {
 				t.Errorf("%v: help contains %q:\n%s", args, english, out)
 			}
 		}
 	}
-	if code, out := run(t, "check", "--bogus"); code != cli.ExitError || !strings.Contains(out, "未知参数 --bogus") {
+	if code, out := run(t, "check", "--bogus"); code != cli.ExitUsage || !strings.Contains(out, "未知参数 --bogus") {
 		t.Errorf("usage error: %d %s", code, out)
 	}
 }

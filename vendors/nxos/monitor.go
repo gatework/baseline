@@ -50,7 +50,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 		}
 		t.NTP = append(t.NTP, s)
 	case w.Prefix("ntp", "source-interface"), w.Prefix("ntp", "source"):
-		t.Source = w.At(2)
+		t.Source, t.SourceLine = w.At(2), n.Line.Number
 	case w.Prefix("ntp", "authenticate"):
 		t.Auth = true
 	case slices.Contains(ntpIgnored, w.At(1)):
@@ -90,8 +90,11 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, no bool) {
 		} else if acl, ok := w.After("use-acl"); ok {
 			c.ACL = acl
 		}
+		if c.ACL != "" {
+			c.ACLLine = n.Line.Number
+		}
 		x.mergeCommunity(c)
-		x.addVersion("v2c")
+		s.RecordVersion("v2c", n.Line.Number)
 	case w.Prefix("snmp-server", "user"):
 		u := baseline.SNMPUser{Name: w.At(2), Auth: w.Has("auth"), Privacy: w.Has("priv"), Line: n.Line.Number}
 		if i := slices.IndexFunc(s.Users, func(o baseline.SNMPUser) bool { return o.Name == u.Name }); i >= 0 {
@@ -100,7 +103,8 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, no bool) {
 		} else {
 			s.Users = append(s.Users, u)
 		}
-		x.addVersion("v3")
+		s.State = baseline.StateEnabled
+		s.RecordVersion("v3", n.Line.Number)
 	case w.Prefix("snmp-server", "host"):
 		h := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Line: n.Line.Number}
 		h.VRF, _ = w.After("use-vrf")
@@ -130,15 +134,6 @@ func (x *extraction) mergeCommunity(c baseline.Community) {
 	}
 	s.Communities[i].Write = s.Communities[i].Write || c.Write
 	if c.ACL != "" {
-		s.Communities[i].ACL = c.ACL
-	}
-}
-
-func (x *extraction) addVersion(v string) {
-	s := &x.p.SNMP
-	s.State = baseline.StateEnabled
-	if !slices.Contains(s.Versions, v) {
-		s.Versions = append(s.Versions, v)
-		slices.Sort(s.Versions)
+		s.Communities[i].ACL, s.Communities[i].ACLLine = c.ACL, c.ACLLine
 	}
 }

@@ -1,8 +1,11 @@
 package comware
 
 import (
+	"cmp"
+	"regexp"
 	"strings"
 
+	"github.com/gatework/netops/iface"
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/baseline"
@@ -15,62 +18,257 @@ func (x *extraction) nac(n *parse.Node, w token.Words, undo bool) {
 	nac := &x.p.NAC
 	switch {
 	case len(w) == 1 && w.At(0) == "dot1x":
-		nac.Dot1x, nac.Line = !undo, n.Line.Number
+		nac.Dot1x, nac.Dot1xLine, nac.Line = !undo, n.Line.Number, n.Line.Number
 		if nac.Method == "" {
 			nac.Method = "chap"
 		}
 	case len(w) == 1 && w.At(0) == "mac-authentication":
-		nac.MACAuth = !undo
+		nac.MACAuth, nac.Line = !undo, n.Line.Number
+	case w.Prefix("dot1x", "mandatory-domain"), w.Prefix("mac-authentication", "domain"):
+		method := nacMethod(w)
+		if undo {
+			delete(x.globalDomains, method)
+		} else if domain := w.At(2); domain != "" {
+			x.globalDomains[method] = baseline.NACDomain{Method: method, Binding: "global", Domain: domain, Line: n.Line.Number}
+		} else {
+			x.unknown(n, baseline.FacetNAC)
+		}
 	case undo:
 	case w.Prefix("dot1x", "authentication-method"):
 		nac.Method = w.At(2)
-	case w.Prefix("dot1x", "mandatory-domain"), w.Prefix("mac-authentication", "domain"):
-		nac.AddDomain(w.At(2))
 	}
 }
 
-// iface decodes an "interface NAME" block.
+// nacMethod normalizes the authenticator named by a domain statement.
+func nacMethod(w token.Words) string {
+	if w.At(0) == "dot1x" {
+		return "dot1x"
+	}
+	return "mac"
+}
+
+// iface decodes one declared interface. A subinterface has independent L3 semantics.
 func (x *extraction) iface(n *parse.Node, w token.Words) {
-	name := strings.Join(w.From(1), " ")
-	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number}
-	if i.Kind == baseline.InterfacePhysical || i.Kind == baseline.InterfaceAggregate {
+	name := strings.Join(w.From(1), "")
+	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number, Control: baseline.ControlAuto}
+	switch i.Kind {
+	case baseline.InterfacePhysical, baseline.InterfaceAggregate:
 		i.Mode = baseline.PortAccess
-	}
-	if i.Kind == baseline.InterfaceVLAN || i.Kind == baseline.InterfaceLoopback || i.Kind == baseline.InterfaceMgmt ||
-		strings.HasPrefix(name, "Route-Aggregation") {
+		if strings.HasPrefix(name, "Route-Aggregation") || x.p.Device.Role == "router" {
+			i.Mode = baseline.PortRouted
+		}
+	case baseline.InterfaceVLAN, baseline.InterfaceLoopback, baseline.InterfaceMgmt:
 		i.Mode = baseline.PortRouted
+	case baseline.InterfaceOther:
 	}
+	var domains [2]baseline.NACDomain
+	var securityMode *parse.Node
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
-		switch {
-		case cw.Prefix("shutdown"):
-			i.Shutdown = true
-		case cw.Prefix("description"):
-			i.Description = strings.Join(cw.From(1), " ")
-		case cw.Prefix("port", "link-mode", "route"):
-			i.Mode = baseline.PortRouted
-		case cw.Prefix("port", "link-type"):
-			i.Mode = portMode(cw.At(2))
-		case cw.Prefix("port", "access", "vlan"):
-			i.AccessVLAN = cw.Int("vlan")
-		case cw.Prefix("port", "link-aggregation", "group"):
-			i.Member = true
-		case cw.Prefix("stp", "edged-port"):
-			i.Edge = true
-		case len(cw) == 1 && cw.At(0) == "dot1x":
-			i.Dot1x = true
-		case len(cw) == 1 && cw.At(0) == "mac-authentication":
-			i.MACAuth = true
-		case cw.Prefix("dot1x", "mandatory-domain"), cw.Prefix("mac-authentication", "domain"):
-			i.Domain = cw.At(2)
-		case cw.Prefix("loopback-detection") && cw.At(1) != "action":
-			i.LoopDetect = true
+		undo := cw.At(0) == "undo"
+		if undo {
+			cw = cw.From(1)
 		}
+		if cw.Prefix("port-security", "port-mode") {
+			securityMode = c
+		} else if !x.portAuth(&i, &domains, c, cw, undo) {
+			x.portSetting(&i, c, cw, undo)
+		}
+	}
+	if x.securityLine != 0 {
+		x.securityMode(&i, securityMode)
 	}
 	if i.Mode == baseline.PortAccess && i.AccessVLAN == 0 {
 		i.AccessVLAN = 1
 	}
+	if i.Member && i.Mode == baseline.PortRouted {
+		i.Aggregate = strings.Replace(i.Aggregate, "Bridge-", "Route-", 1)
+	}
+	if !i.Shutdown {
+		if i.Dot1x && i.Control == baseline.ControlAuto {
+			domains[0].Method, domains[0].Binding, domains[0].Line = "dot1x", i.Name, cmp.Or(domains[0].Line, i.Dot1xLine)
+			x.portDomains = append(x.portDomains, domains[0])
+		}
+		if i.MACAuth {
+			domains[1].Method, domains[1].Binding, domains[1].Line = "mac", i.Name, cmp.Or(domains[1].Line, i.MACAuthLine)
+			x.portDomains = append(x.portDomains, domains[1])
+		}
+	}
 	x.p.Interfaces = append(x.p.Interfaces, i)
+}
+
+func (x *extraction) portAuth(i *baseline.Interface, domains *[2]baseline.NACDomain, c *parse.Node, w token.Words, undo bool) bool {
+	line := c.Line.Number
+	switch {
+	case len(w) == 1 && w.At(0) == "dot1x":
+		i.Dot1x, i.Dot1xLine = !undo, line
+	case len(w) == 1 && w.At(0) == "mac-authentication":
+		i.MACAuth, i.MACAuthLine = !undo, line
+	case w.Prefix("dot1x", "port-control"):
+		i.ControlLine = line
+		switch {
+		case undo, w.At(2) == "auto":
+			i.Control = baseline.ControlAuto
+		case w.At(2) == "authorized-force":
+			i.Control = baseline.ControlBypass
+		case w.At(2) == "unauthorized-force":
+			i.Control = baseline.ControlBlocked
+		default:
+			i.Control = baseline.ControlUnknown
+			x.unknown(c, baseline.FacetNAC)
+		}
+	case w.Prefix("dot1x", "mandatory-domain"), w.Prefix("mac-authentication", "domain"):
+		i.Domain = w.At(2)
+		if undo {
+			i.Domain = ""
+		} else if i.Domain == "" {
+			x.unknown(c, baseline.FacetNAC)
+		}
+		idx := 0
+		if w.At(0) == "mac-authentication" {
+			idx = 1
+		}
+		domains[idx] = baseline.NACDomain{Domain: i.Domain, Line: line}
+	default:
+		return false
+	}
+	return true
+}
+
+// Port-security controls the two authenticators through one port mode.
+func (x *extraction) securityMode(i *baseline.Interface, c *parse.Node) {
+	i.Dot1x, i.MACAuth, i.Control = false, false, baseline.ControlAuto
+	i.Dot1xLine, i.MACAuthLine, i.ControlLine = 0, 0, 0
+	if c == nil {
+		return
+	}
+	w := token.Split(c.Text)
+	i.Dot1xLine, i.MACAuthLine, i.ControlLine = c.Line.Number, c.Line.Number, c.Line.Number
+	if w.At(0) == "undo" {
+		return
+	}
+	switch w.At(2) {
+	case "userlogin", "userlogin-secure", "userlogin-secure-ext", "userlogin-withoui":
+		i.Dot1x = true
+	case "userlogin-secure-or-mac", "userlogin-secure-or-mac-ext", "mac-else-userlogin-secure", "mac-else-userlogin-secure-ext",
+		"mac-and-userlogin-secure-ext":
+		i.Dot1x, i.MACAuth = true, true
+	case "mac-authentication":
+		i.MACAuth = true
+	case "no-restrictions", "autolearn", "secure":
+	default:
+		i.Control = baseline.ControlUnknown
+		x.unknown(c, baseline.FacetNAC)
+	}
+	if (i.Kind == baseline.InterfacePhysical || i.Kind == baseline.InterfaceAggregate) && i.Mode != baseline.PortRouted {
+		x.securityDot1x = x.securityDot1x || i.Dot1x
+		x.securityMAC = x.securityMAC || i.MACAuth
+	}
+}
+
+func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, undo bool) {
+	switch {
+	case w.Prefix("shutdown"):
+		i.Shutdown = !undo
+	case w.Prefix("description"):
+		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
+		if undo {
+			i.Description = ""
+		}
+	case w.Prefix("port", "link-mode", "route"), w.Prefix("ip", "address") && !undo:
+		i.Mode = baseline.PortRouted
+	case w.Prefix("port", "link-mode", "bridge"):
+		i.Mode = baseline.PortAccess
+	case w.Prefix("port", "link-type"):
+		i.Mode = portMode(w.At(2))
+		if undo {
+			i.Mode = baseline.PortAccess
+		} else if i.Mode == baseline.PortUnknown {
+			x.unknown(c, baseline.FacetInterface)
+		}
+	case w.Prefix("port", "access", "vlan"):
+		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line.Number
+		if undo {
+			i.AccessVLAN = 0
+		}
+	case w.Prefix("port", "link-aggregation", "group"):
+		i.MemberLine, i.Member, i.Aggregate = c.Line.Number, !undo, ""
+		if !undo {
+			if w.Int("group") > 0 {
+				i.Aggregate = "Bridge-Aggregation" + w.At(3)
+			} else {
+				x.unknown(c, baseline.FacetInterface)
+			}
+		}
+	case w.Prefix("stp", "edged-port"):
+		i.Edge = !undo && w.At(2) != "disable"
+	case w.Prefix("loopback-detection") && w.At(1) != "action":
+		i.LoopDetect = !undo
+	}
+}
+
+func (x *extraction) irfPort(n *parse.Node) {
+	for _, c := range n.Children {
+		w := token.Split(c.Text)
+		undo := w.At(0) == "undo"
+		if undo {
+			w = w.From(1)
+		}
+		if !w.Prefix("port", "group", "interface") {
+			continue
+		}
+		name := w.At(3)
+		if !iface.Known(name) && len(w) > 4 {
+			name += w.At(4)
+		}
+		if !iface.Known(name) {
+			x.unknown(c, baseline.FacetInterface)
+			continue
+		}
+		if undo {
+			delete(x.irfPorts, iface.Key(name))
+		} else {
+			x.irfPorts[iface.Key(name)] = c.Line.Number
+		}
+	}
+}
+
+var (
+	s5130R63 = regexp.MustCompile(`^(S5130S-(?:[A-Z0-9]+-)*(?:EI|HI|SI)|S5120V2-(?:[A-Z0-9]+-)*SI)$`)
+	s5560R63 = regexp.MustCompile(`^(S5560X|S5500V2)-(?:[A-Z0-9]+-)*EI$`)
+)
+
+func (x *extraction) finishWired() {
+	p := x.p
+	p.NAC.Wired = baseline.WiredOther
+	wireless := p.Device.Vendor == "h3c_wireless" || p.Device.Platform == "h3c_wireless" || p.Device.Role == "wlc" ||
+		len(p.Config.Sections("wlan ap")) > 0 || len(p.Config.Sections("wlan ap-group")) > 0
+	for j := range p.Interfaces {
+		i := &p.Interfaces[j]
+		if i.Kind != baseline.InterfacePhysical {
+			continue
+		}
+		if line := x.irfPorts[iface.Key(i.Name)]; line != 0 {
+			i.Link = baseline.PortLink{Kind: baseline.LinkIRF, Line: line}
+		}
+		if !wireless && i.Mode != baseline.PortRouted {
+			p.NAC.Wired = baseline.WiredSwitch
+		}
+	}
+	if x.securityLine != 0 {
+		p.NAC.Dot1x, p.NAC.MACAuth = x.securityDot1x, x.securityMAC
+		p.NAC.Dot1xLine, p.NAC.Line = x.securityLine, x.securityLine
+	}
+	version := strings.ToLower(cmp.Or(p.Version, p.Device.Version))
+	if strings.Contains(version, "release 63") || strings.HasPrefix(version, "r63") {
+		model := strings.TrimPrefix(strings.ToUpper(p.Device.Model), "H3C ")
+		switch {
+		case s5130R63.MatchString(model):
+			p.NAC.Aggregation = baseline.AuthNotSupported
+		case s5560R63.MatchString(model), model == "MS4520V2-30F":
+			p.NAC.Aggregation = baseline.AuthOnGroup
+		}
+	}
 }
 
 // acl decodes "acl number N [name X]", "acl basic|advanced|mac|ipv6 ...
@@ -103,6 +301,8 @@ func (x *extraction) acl(n *parse.Node, w token.Words) {
 
 func interfaceKind(name string) baseline.InterfaceKind {
 	switch {
+	case strings.Contains(name, "."):
+		return baseline.InterfaceOther
 	case strings.HasPrefix(name, "M-"):
 		return baseline.InterfaceMgmt
 	case strings.HasPrefix(name, "Bridge-Aggregation"), strings.HasPrefix(name, "Route-Aggregation"):

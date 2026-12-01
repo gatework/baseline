@@ -1,17 +1,19 @@
 package cli
 
 import (
-	"encoding/json"
+	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/store/backup"
+	nreport "github.com/gatework/netops/report"
+	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/report"
 )
@@ -22,13 +24,19 @@ func (a *app) checkCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "check", Short: shortCheck, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if limit < 0 {
+				return errors.New(errLimit)
+			}
+			if format != "text" && format != "table" && format != "matrix" && format != "json" {
+				return fmt.Errorf(errFormat, format)
+			}
 			threshold := assess.SeverityUnset
 			if failOn != "" {
-				s, err := assess.ParseSeverity(failOn)
+				v, err := assess.ParseSeverity(failOn)
 				if err != nil {
 					return fmt.Errorf(errSeverity, failOn)
 				}
-				threshold = s
+				threshold = v
 			}
 			app, err := a.build(cmd.Context())
 			if err != nil {
@@ -39,34 +47,17 @@ func (a *app) checkCmd() *cobra.Command {
 				return err
 			}
 			rep, err := app.Runner.Check(cmd.Context(), sel)
+			if err != nil && len(rep.Devices) == 0 {
+				return runError(err)
+			}
+			if writeErr := a.writeCheck(cmd, rep, format, limit); writeErr != nil {
+				return writeErr
+			}
 			if err != nil {
-				return err
-			}
-			counts := app.Source.Counts()
-			sourceIncomplete := counts.Available < counts.Selected
-			if format != "json" && sourceIncomplete {
-				fmt.Fprintf(cmd.ErrOrStderr(), "备份来源：选中 %d，可读 %d，缺失 %d，无效 %d，冲突 %d\n", counts.Selected, counts.Available, counts.Missing, counts.Invalid, counts.Conflicts)
-			}
-			out := cmd.OutOrStdout()
-			switch format {
-			case "table":
-				renderSummary(out, rep, limit)
-			case "json":
-				enc := json.NewEncoder(out)
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(struct {
-					report.Report
-					Source backup.Counts `json:"source"`
-				}{rep, counts}); err != nil {
-					return err
-				}
-			case "matrix":
-				renderMatrix(out, rep)
-			default:
-				return fmt.Errorf(errFormat, format)
+				return runError(err)
 			}
 			switch {
-			case len(rep.Failed()) > 0 || (sourceIncomplete && len(a.selects) == 0):
+			case rep.Incomplete() > 0:
 				return errIncomplete
 			case threshold != assess.SeverityUnset && rep.Highest() >= threshold:
 				return errFindings
@@ -74,26 +65,38 @@ func (a *app) checkCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&format, "format", "f", "table", flagFormat+"：table|json|matrix")
+	cmd.Flags().StringVarP(&format, "format", "f", "text", flagFormat+"（text、json、matrix）")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", flagFailOn+"（info|low|medium|high|critical）")
 	cmd.Flags().IntVar(&limit, "limit", 50, flagLimit)
 	return cmd
 }
 
+func (a *app) writeCheck(cmd *cobra.Command, rep report.Report, format string, limit int) error {
+	if a.json {
+		return writeResult(cmd, rep)
+	}
+	out := cmd.OutOrStdout()
+	if format == "matrix" {
+		return runError(renderMatrix(out, rep))
+	}
+	b := bufio.NewWriter(out)
+	renderSummary(b, rep, limit)
+	return runError(b.Flush())
+}
+
 func renderSummary(out io.Writer, rep report.Report, limit int) {
 	failed := len(rep.Failed())
-	compliant := rep.Compliant()
-	fmt.Fprintf(out, textSummary, len(rep.Devices), compliant, len(rep.Devices)-compliant-failed, failed,
-		severityName(rep.Highest()))
-	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprint(tw, textByCheck)
-	for _, s := range rep.ByCheck() {
-		c := s.Counts
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", s.Check.ID, s.Check.Severity, c[report.StatusFail],
-			c[report.StatusWaived], c[report.StatusPass], c[report.StatusUnsupported], c[report.StatusDisabled],
-			c[report.StatusError], s.Check.Title)
+	violations := 0
+	for _, d := range rep.Devices {
+		if d.Verification.Compliance == report.Noncompliant {
+			violations++
+		}
 	}
-	tw.Flush()
+	fmt.Fprintf(out, textSummary, len(rep.Devices), rep.Compliant(), violations, rep.Incomplete(), severityName(rep.Highest()))
+	c := rep.Source
+	fmt.Fprintf(out, textSource, c.Selected, c.Available, c.Missing, c.Invalid, c.Conflicts)
+	renderPortSummary(out, rep.Devices)
+	renderByCheck(out, rep)
 
 	var open []openFinding
 	waived := 0
@@ -115,26 +118,41 @@ func renderSummary(out io.Writer, rep report.Report, limit int) {
 	slices.SortStableFunc(open, func(x, y openFinding) int { return int(y.f.Severity) - int(x.f.Severity) })
 	if len(open) > 0 {
 		fmt.Fprint(out, textFindings)
-		tw = tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		table := term.NewTable(textSeverity, textID, textDevice, textSubject, textDetail)
 		for i, o := range open {
 			if limit > 0 && i == limit {
-				tw.Flush()
-				fmt.Fprintf(out, textMore, len(open)-limit)
 				break
 			}
-			fmt.Fprintf(tw, textFindingRow, o.f.Severity, o.f.Rule, o.device, sanitize(subjectTail(o.f.Subject)), sanitize(o.f.Detail))
+			table.Add(o.f.Severity.String(), string(o.f.Rule), o.device, subjectTail(o.f.Subject), findingDetail(o.f))
 		}
-		tw.Flush()
+		_, _ = table.Render(out, 0)
+		if limit > 0 && len(open) > limit {
+			fmt.Fprintf(out, textMore, len(open)-limit)
+		}
 	}
 	if waived > 0 || len(expired) > 0 {
-		fmt.Fprintf(out, textWaivedCount, waived, joinOr(expired, textNone))
+		fmt.Fprintf(out, textWaivedCount, waived, term.SingleLine(joinOr(expired, textNone)))
 	}
 	if failed > 0 {
 		fmt.Fprint(out, textFailed)
 		for _, d := range rep.Failed() {
-			fmt.Fprintf(out, textFailedRow, d.Device.Label(), d.Error)
+			fmt.Fprintf(out, textFailedRow, term.SingleLine(d.Device.Label()), term.SingleLine(strings.TrimSpace(d.Error+" "+d.Source.Reason)))
 		}
 	}
+}
+
+func renderByCheck(out io.Writer, rep report.Report) {
+	table := term.NewTable(strings.Split(strings.TrimSpace(textByCheck), "\t")...)
+	for _, s := range rep.ByCheck() {
+		row := []string{string(s.Check.ID), s.Check.Severity.String()}
+		for _, status := range report.Statuses() {
+			row = append(row, strconv.Itoa(s.Counts[status]))
+		}
+		table.Add(append(row, s.Check.Title)...)
+	}
+	fmt.Fprintln(out)
+	_, _ = table.Render(out, 0)
+
 }
 
 type openFinding struct {
@@ -143,19 +161,32 @@ type openFinding struct {
 }
 
 // renderMatrix writes the device × check status matrix as CSV.
-func renderMatrix(out io.Writer, rep report.Report) {
-	head := []string{"device", "site", "role", "vendor"}
+func renderMatrix(out io.Writer, rep report.Report) error {
+	table := nreport.Table{Columns: []string{"device", "site", "role", "vendor", "compliance", "complete"}}
 	for _, c := range rep.Checks {
-		head = append(head, string(c.ID))
+		table.Columns = append(table.Columns, string(c.ID))
 	}
-	fmt.Fprintln(out, strings.Join(head, ","))
 	for _, d := range rep.Devices {
-		row := []string{csv(d.Device.Label()), csv(d.Device.Site), csv(d.Device.Role), csv(d.Vendor)}
+		row := []string{term.SingleLine(d.Device.Label()), term.SingleLine(d.Device.Site), term.SingleLine(d.Device.Role), term.SingleLine(d.Vendor), d.Verification.Compliance, fmt.Sprint(d.Verification.Complete)}
 		for _, c := range rep.Checks {
 			row = append(row, string(d.Status(c.ID)))
 		}
-		fmt.Fprintln(out, strings.Join(row, ","))
+		table.Add(row...)
 	}
+	return nreport.CSV(out, &table)
+}
+
+func findingDetail(f assess.Finding) string {
+	var names []string
+	for _, field := range f.Fields {
+		if field.Key == "interface" && len(names) < 10 {
+			names = append(names, field.Value)
+		}
+	}
+	if len(names) == 0 {
+		return f.Detail
+	}
+	return f.Detail + " (" + strings.Join(names, ", ") + ")"
 }
 
 func subjectTail(s assess.Subject) string {
@@ -182,22 +213,4 @@ func joinOr(v []string, empty string) string {
 		return empty
 	}
 	return strings.Join(v, ", ")
-}
-
-func csv(s string) string {
-	if strings.ContainsAny(s, ",\"\n") {
-		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
-	}
-	return s
-}
-
-// sanitize escapes control characters so that device-derived text cannot
-// drive the terminal.
-func sanitize(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return '?'
-		}
-		return r
-	}, s)
 }

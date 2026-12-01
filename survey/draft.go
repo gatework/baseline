@@ -31,6 +31,9 @@ type draftCheck struct {
 // consensus of a setting is the region's own name, the default layer uses
 // "${region}" instead. Local settings are not drafted.
 func (s Survey) Draft() ([]byte, error) {
+	if err := ValidateQuorum(s.Quorum); err != nil {
+		return nil, err
+	}
 	doc := draftDoc{Layers: []draftLayer{{Name: "default", Checks: map[string]draftCheck{}}}}
 	regional := map[string]map[string]draftCheck{}
 	for _, k := range Keys() {
@@ -38,18 +41,17 @@ func (s Survey) Draft() ([]byte, error) {
 			continue
 		}
 		g, _ := s.Lookup(k.Check, "global")
-		if s.regionNamed(k) {
+		template := s.regionNamed(k, g)
+		if template {
 			doc.Layers[0].Checks[k.Check] = draftCheck{Params: map[string]any{k.Param: "${region}"}}
-			continue
-		}
-		if g.Reached {
+		} else if g.Reached {
 			doc.Layers[0].Checks[k.Check] = draftCheck{Params: params(k, g.Consensus)}
 		}
 		for _, d := range s.Distributions {
 			if d.Check != k.Check || d.Scope == "global" || !d.Reached {
 				continue
 			}
-			if parent := s.parent(k, d.Scope, g); parent.Reached && parent.Consensus == d.Consensus {
+			if d.Consensus == s.inherited(d, g, template) {
 				continue
 			}
 			if regional[d.Scope] == nil {
@@ -58,7 +60,7 @@ func (s Survey) Draft() ([]byte, error) {
 			regional[d.Scope][k.Check] = draftCheck{Params: params(k, d.Consensus)}
 		}
 	}
-	scopes := slices.SortedFunc(maps.Keys(regional), compareScopes)
+	scopes := slices.Sorted(maps.Keys(regional))
 	for _, scope := range scopes {
 		name := strings.ReplaceAll(scope, "=", "-")
 		doc.Layers = append(doc.Layers, draftLayer{Name: name, Scope: []string{scope}, Checks: regional[scope]})
@@ -67,54 +69,49 @@ func (s Survey) Draft() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("survey: draft: %w", err)
 	}
-	header := fmt.Sprintf("# Draft baseline policy from %d devices at quorum %.2f.\n"+
-		"# Review every expectation before use; outliers are listed by `baseline survey`.\n", s.Devices, s.Quorum)
+	header := fmt.Sprintf("# Draft baseline policy from %d devices at quorum %g.\n"+
+		"# Review expectations and outliers with `baseline survey` before use.\n", s.Devices, s.Quorum)
 	return append([]byte(header), body...), nil
 }
 
-// parent returns the distribution a scope's layer overrides: the global one
-// for a region, the region's for a site (the global one when the region
-// has no consensus).
-func (s Survey) parent(k Key, scope string, global Distribution) Distribution {
-	site, ok := strings.CutPrefix(scope, "site=")
-	if !ok {
-		return global
-	}
-	if region := regionOf(site); region != "" {
-		if d, ok := s.Lookup(k.Check, "region="+region); ok && d.Reached {
-			return d
+// inherited returns the effective expectation before d's layer is applied.
+func (s Survey) inherited(d, global Distribution, template bool) string {
+	if region, ok := strings.CutPrefix(d.Scope, "region="); ok {
+		if template {
+			return strings.ToLower(region)
 		}
+		return global.Consensus
 	}
-	return global
+	// A site spanning regions has no single proven parent. Emit its own
+	// agreed value so it applies regardless of regional policy.
+	if d.Region == "" {
+		return ""
+	}
+	if r, ok := s.Lookup(d.Check, "region="+d.Region); ok && r.Reached {
+		return r.Consensus
+	}
+	return global.Consensus
 }
 
-// regionOf is the region of a site named "<REGION><campus>".
-func regionOf(site string) string {
-	end := strings.IndexFunc(site, func(r rune) bool { return r >= '0' && r <= '9' })
-	if end < 0 {
-		end = len(site)
-	}
-	return strings.ToLower(site[:end])
-}
-
-// regionNamed reports whether, in every region with a consensus on k, the
-// consensus is the region's name.
-func (s Survey) regionNamed(k Key) bool {
+// regionNamed requires agreement in every represented region and a known
+// region for every eligible device before writing a fleet-wide template.
+func (s Survey) regionNamed(k Key, global Distribution) bool {
 	if k.Param != "domain" {
 		return false
 	}
-	n := 0
+	var regions, eligible int
 	for _, d := range s.Distributions {
 		region, ok := strings.CutPrefix(d.Scope, "region=")
-		if d.Check != k.Check || !ok || !d.Reached {
+		if !ok || d.Check != k.Check {
 			continue
 		}
-		if d.Consensus != region {
+		if !d.Reached || !strings.EqualFold(d.Consensus, region) {
 			return false
 		}
-		n++
+		regions++
+		eligible += d.Eligible
 	}
-	return n > 1
+	return regions > 1 && eligible == global.Eligible
 }
 
 func params(k Key, value string) map[string]any {

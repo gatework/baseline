@@ -1,6 +1,7 @@
 package baseline
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -132,4 +133,33 @@ func (a AAA) Servers(list MethodList, function string) []Server {
 		}
 	}
 	return out
+}
+
+// ManagementPath is a distinct AAA method set selected by a management entry.
+// Found is false when a line references an undefined method set.
+type ManagementPath struct {
+	Name  string
+	Set   MethodSet
+	Found bool
+}
+
+// ManagementPaths resolves the usable VTYs' method sets in configuration order.
+// A device without a usable VTY uses its management default.
+func (p *Posture) ManagementPaths() []ManagementPath {
+	var names []string
+	for _, l := range p.Lines {
+		name := cmp.Or(l.MethodSet, p.AAA.Default)
+		if l.Kind == LineVTY && l.Usable() && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		names = []string{p.AAA.Default}
+	}
+	paths := make([]ManagementPath, 0, len(names))
+	for _, name := range names {
+		set, found := p.AAA.Set(name)
+		paths = append(paths, ManagementPath{Name: name, Set: set, Found: found})
+	}
+	return paths
 }

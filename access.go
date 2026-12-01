@@ -54,11 +54,14 @@ type Line struct {
 	MethodSet string `json:"method_set,omitempty"`
 	// Protocols lists the inbound protocols allowed, such as "ssh" and
 	// "telnet"; nil means not applicable (console).
-	Protocols []string `json:"protocols,omitempty"`
+	Protocols       []string `json:"protocols,omitempty"`
+	ProtocolUnknown bool     `json:"protocol_unknown,omitempty"`
+	ProtocolLine    int      `json:"protocol_line,omitempty"`
 	// Idle is the idle timeout; 0 with IdleSet means never.
 	Idle    time.Duration `json:"idle,omitempty"`
 	IdleSet bool          `json:"idle_set,omitempty"`
 	ACL     string        `json:"acl,omitempty"` // inbound access class
+	ACLLine int           `json:"acl_line,omitempty"`
 	// CommandAuthorization and CommandAccounting are per-line switches
 	// (H3C); vendors without them leave both false.
 	CommandAuthorization bool `json:"command_authorization,omitempty"`
@@ -104,12 +107,52 @@ func (s State) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
 // Enabled reports s == StateEnabled.
 func (s State) Enabled() bool { return s == StateEnabled }
 
+// AccessMode describes the source restriction on a management listener.
+type AccessMode string
+
+// Access modes distinguish service-wide controls, VTY controls, and a
+// listener whose source restrictions cannot be determined.
+const (
+	AccessUnknown      AccessMode = ""
+	AccessVTY          AccessMode = "vty"
+	AccessRestricted   AccessMode = "restricted"
+	AccessUnrestricted AccessMode = "unrestricted"
+	AccessUnavailable  AccessMode = "unavailable"
+)
+
 // Service is one management service on the device, with vendor defaults
 // applied: absent configuration yields the vendor's default state.
 type Service struct {
 	State State  `json:"state"`
 	ACL   string `json:"acl,omitempty"`
-	Line  int    `json:"line,omitempty"`
+	// Access and AccessLine describe the service-level source policy.
+	Access     AccessMode `json:"access,omitempty"`
+	AccessLine int        `json:"access_line,omitempty"`
+	Line       int        `json:"line,omitempty"`
+}
+
+// SSHAccess resolves how clients may reach the SSH listener. The referenced
+// ACL and each usable VTY's ACL still need checking against defined ACLs.
+func (p *Posture) SSHAccess() AccessMode {
+	s := p.Services.SSH
+	switch {
+	case s.State == StateDisabled:
+		return AccessUnavailable
+	case s.Access != AccessUnknown:
+		return s.Access
+	case s.ACL != "":
+		return AccessRestricted
+	}
+	mode := AccessUnknown
+	for _, line := range p.Lines {
+		if line.Kind == LineVTY {
+			mode = AccessUnavailable
+			if line.Usable() && line.Allows("ssh") {
+				return AccessVTY
+			}
+		}
+	}
+	return mode
 }
 
 // Services are the management-plane listeners.

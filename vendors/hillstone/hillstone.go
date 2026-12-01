@@ -2,11 +2,13 @@ package hillstone
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"strings"
 
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 	"github.com/gatework/netops/secret"
 
@@ -35,6 +37,9 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "hillstone".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return mgmt.Facets() }
+
 // Dialect returns the StoneOS dialect: blocks end in "exit", "#" starts a
 // comment.
 func (*Extractor) Dialect() config.Dialect {
@@ -47,14 +52,14 @@ func (*Extractor) Dialect() config.Dialect {
 }
 
 // Extract builds the posture of d from doc.
-func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
+func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}}
+	p.NAC.Wired = baseline.WiredOther
 	p.AAA.Default = "admin"
 	p.Logging.State = baseline.StateEnabled
 	p.Time.NTPState = baseline.StateDisabled
 	p.SNMP.State = baseline.StateDisabled
-	tally := baseline.NewTally(d.ID, Name, mgmt.Facets()...)
-	x := &extraction{p: p, hosts: map[string][]string{}, manage: map[string]int{}}
+	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), hosts: map[string]mgmt.SourceList{}, manage: map[string]int{}}
 	for i, n := range doc.Root().Children {
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
@@ -62,14 +67,15 @@ func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Docu
 		x.statement(n)
 	}
 	x.finish()
-	return tally.Result(p), nil
+	return x.tally.Result(p), nil
 }
 
 type extraction struct {
 	p      *baseline.Posture
-	hosts  map[string][]string // admin host sources by protocol
-	manage map[string]int      // protocol to the line of an interface managing it
-	authz  string              // aaa-server used for admin logins
+	tally  *baseline.Tally
+	hosts  map[string]mgmt.SourceList // admin host sources by protocol
+	manage map[string]int             // protocol to the line of an interface managing it
+	authz  string                     // aaa-server used for admin logins
 }
 
 func (x *extraction) statement(n *parse.Node) {
@@ -84,7 +90,8 @@ func (x *extraction) statement(n *parse.Node) {
 	case w.Prefix("admin", "authorization-mode", "aaa-server"), w.Prefix("admin", "auth-server"):
 		x.authz = w.At(len(w) - 1)
 	case w.Prefix("admin", "host"):
-		x.hosts[w.At(3)] = append(x.hosts[w.At(3)], w.At(2))
+		proto := w.At(len(w) - 1)
+		x.hosts[proto] = x.hosts[proto].With(hostAccess(w), n.Line.Number)
 	case w.Prefix("admin", "user"):
 		x.account(n, w)
 	case w.Prefix("interface"):
@@ -121,6 +128,26 @@ func (x *extraction) statement(n *parse.Node) {
 	case w.Prefix("snmp-server"):
 		x.snmp(n, w)
 	}
+}
+
+// hostAccess resolves the source grant of "admin host SOURCE PROTOCOL".
+func hostAccess(w token.Words) baseline.AccessMode {
+	switch {
+	case len(w) == 4 && w.At(2) == "any":
+		return baseline.AccessUnrestricted
+	case len(w) == 4:
+		return mgmt.AddressAccess(w.At(2))
+	case len(w) == 6 && w.At(2) == "range":
+		first, err1 := netip.ParseAddr(w.At(3))
+		last, err2 := netip.ParseAddr(w.At(4))
+		if err1 == nil && err2 == nil && first.BitLen() == last.BitLen() && first.Compare(last) <= 0 {
+			if first.IsUnspecified() && !last.Next().IsValid() {
+				return baseline.AccessUnrestricted
+			}
+			return baseline.AccessRestricted
+		}
+	}
+	return baseline.AccessUnknown
 }
 
 // aaaServer decodes "aaa-server NAME type T" blocks: host is the primary,
@@ -175,20 +202,21 @@ func (x *extraction) snmp(n *parse.Node, w token.Words) {
 	case w.Prefix("snmp-server", "manager"):
 		s.State = baseline.StateEnabled
 	case w.Prefix("snmp-server", "host"):
-		v, _ := w.After("version")
+		v, explicit := w.After("version")
+		line := n.Line.Number
 		name, _ := w.After("community")
-		if v == "" {
-			v = "v3"
+		if !explicit && !w.Has("version") {
+			v, line = "v3", 0
 		}
 		if !strings.HasPrefix(v, "v") {
 			v = "v" + v
 		}
-		if !slices.Contains(s.Versions, v) {
-			s.Versions = append(s.Versions, v)
+		if !s.RecordVersion(v, line) {
+			x.tally.Unrecognized(baseline.FacetSNMP, n.Line.Number, "snmp-server host")
 		}
 		if name != "" && !slices.ContainsFunc(s.Communities, func(c baseline.Community) bool { return c.Name.Reveal() == name }) {
 			s.Communities = append(s.Communities, baseline.Community{
-				Name: secret.New(name), Write: w.Has("rw"), ACL: "snmp-manager", Line: n.Line.Number,
+				Name: secret.New(name), Write: w.Has("rw"), ACL: "snmp-manager", Line: n.Line.Number, ACLLine: n.Line.Number,
 			})
 		}
 		acl := x.p.ACLs["snmp-manager"]
@@ -217,15 +245,17 @@ func (x *extraction) finish() {
 		x.p.AAA.Sets = append(x.p.AAA.Sets, baseline.MethodSet{Name: "admin", Login: baseline.MethodList{{Kind: baseline.MethodLocal}}})
 	}
 	svc := &x.p.Services
-	for proto, s := range map[string]*baseline.Service{"telnet": &svc.Telnet, "ssh": &svc.SSH, "http": &svc.HTTP,
-		"https": &svc.HTTPS, "netconf": &svc.NETCONF} {
+	for proto, s := range mgmt.Listeners(svc) {
 		s.State = baseline.StateDisabled
 		if line, ok := x.manage[proto]; ok {
 			s.State, s.Line = baseline.StateEnabled, line
 		}
-		if hosts := x.hosts[proto]; len(hosts) > 0 && !slices.Contains(hosts, "any") {
-			s.ACL = aclAdminHost
-			x.p.ACLs[aclAdminHost] = baseline.ACL{Name: aclAdminHost, Rules: len(hosts)}
+		if acl, restricted := x.hosts[proto].Apply(s, aclAdminHost); restricted {
+			// Each protocol has its own source list. The model needs only
+			// the existence of this inline restriction when checking SSH.
+			if _, exists := x.p.ACLs[aclAdminHost]; !exists {
+				x.p.ACLs[aclAdminHost] = acl
+			}
 		}
 	}
 	svc.SSHv1.State = baseline.StateDisabled

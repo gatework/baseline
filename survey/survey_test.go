@@ -1,11 +1,17 @@
 package survey_test
 
 import (
+	"encoding/json"
+	"errors"
+	"math"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/policy"
@@ -18,29 +24,43 @@ func sample(name, region, site string, ntp []string, domain string) survey.Sampl
 		p.Time.NTP = append(p.Time.NTP, baseline.Server{Host: h, Rank: baseline.RankOrdered})
 	}
 	if domain != "" {
-		p.NAC = baseline.NAC{Dot1x: true, Domains: []string{domain}}
+		p.NAC = baseline.NAC{Dot1x: true, Bindings: []baseline.NACDomain{{Domain: domain}}}
 	}
-	return survey.Sample{Device: device.Device{Name: name, Site: site, Labels: map[string]string{"region": region}}, Posture: p}
+	var coverage evidence.Coverage
+	for _, facet := range baseline.Facets() {
+		coverage = coverage.With(facet, evidence.StatusComplete)
+	}
+	return survey.Sample{Device: device.Device{Name: name, Site: site, Labels: map[string]string{"region": region}},
+		Posture: p, Coverage: coverage}
 }
 
 func fleet() []survey.Sample {
-	std := []string{"10.0.0.18", "10.0.0.19"}
+	std := []string{"192.0.2.18", "192.0.2.19"}
 	return []survey.Sample{
 		sample("TST2-SW01", "tst", "TST2", std, "tst"),
 		sample("TST2-SW02", "tst", "TST2", std, "tst"),
-		sample("TST2-SW03", "tst", "TST2", []string{"10.0.0.19", "10.0.0.18"}, "tst"),
+		sample("TST2-SW03", "tst", "TST2", []string{"192.0.2.19", "192.0.2.18"}, "tst"),
 		sample("LAB3-SW01", "lab", "LAB3", std, "lab"),
 		sample("LAB3-SW02", "lab", "LAB3", std, "lab"),
-		sample("DEV9-SW01", "dev", "DEV9", []string{"10.5.0.1"}, ""),
-		sample("DEV9-SW02", "dev", "DEV9", []string{"10.5.0.1"}, ""),
+		sample("DEV9-SW01", "dev", "DEV9", []string{"198.51.100.1"}, ""),
+		sample("DEV9-SW02", "dev", "DEV9", []string{"198.51.100.1"}, ""),
 	}
+}
+
+func build(t *testing.T, samples []survey.Sample, quorum float64) survey.Survey {
+	t.Helper()
+	s, err := survey.Build(samples, quorum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func TestBuild(t *testing.T) {
 	t.Parallel()
-	s := survey.Build(fleet(), 0.5)
+	s := build(t, fleet(), 0.5)
 	g, ok := s.Lookup("ntp.servers", "global")
-	if !ok || !g.Reached || g.Consensus != "10.0.0.18 > 10.0.0.19" || g.Values[0].Count != 4 {
+	if !ok || !g.Reached || g.Consensus != "192.0.2.18 > 192.0.2.19" || g.Values[0].Count != 4 {
 		t.Fatalf("global ntp %+v", g)
 	}
 	tst, _ := s.Lookup("ntp.servers", "region=tst")
@@ -53,14 +73,79 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+func TestServerListVoteUsesHostIdentity(t *testing.T) {
+	t.Parallel()
+	rows := []survey.Sample{
+		sample("one", "", "", []string{"NTP.EXAMPLE", "ntp.example"}, ""),
+		sample("two", "", "", []string{"ntp.example"}, ""),
+	}
+	d, _ := build(t, rows, 1).Lookup("ntp.servers", "global")
+	if !d.Reached || d.Consensus != "ntp.example" || d.Values[0].Count != 2 {
+		t.Errorf("two spellings of one server split the vote: %+v", d)
+	}
+}
+
+func TestQuorum(t *testing.T) {
+	t.Parallel()
+	for _, q := range []float64{-1, 0, 1.01, math.NaN(), math.Inf(1)} {
+		if _, err := survey.Build(nil, q); !errors.Is(err, survey.ErrInvalidQuorum) {
+			t.Errorf("Build with quorum %v: %v", q, err)
+		}
+	}
+}
+
+func TestApplicableEvidenceDenominator(t *testing.T) {
+	t.Parallel()
+	peers := []string{"192.0.2.1"}
+	rows := []survey.Sample{
+		sample("one", "a", "site", peers, ""), sample("two", "a", "site", peers, ""), sample("three", "a", "site", peers, ""),
+		sample("absent", "a", "site", nil, ""), sample("partial", "a", "site", peers, ""),
+		sample("missing", "a", "site", nil, ""), sample("unsupported", "a", "site", nil, ""),
+	}
+	rows[4].Coverage = rows[4].Coverage.With(baseline.FacetNTP, evidence.StatusPartial)
+	rows[5].Posture = nil
+	rows[6].Posture = nil
+	rows[6].Coverage = rows[6].Coverage.With(baseline.FacetNTP, evidence.StatusUnsupported)
+	s := build(t, rows, 0.6)
+	d, _ := s.Lookup("ntp.servers", "global")
+	if s.Devices != 7 || d.Eligible != 6 || d.Observed != 3 || d.Unknown != 2 || d.Absent != 1 || d.Unsupported != 1 {
+		t.Errorf("wrong evidence denominator: %+v", d)
+	}
+	if d.Reached || d.Share != 0.5 || len(d.Values) != 1 || d.Values[0].Count != 3 {
+		t.Errorf("incomplete evidence voted: %+v", d)
+	}
+	// A large number of abstentions does not tie a real setting at lower quorum.
+	rows = append(rows, sample("also absent", "a", "site", nil, ""), sample("still absent", "a", "site", nil, ""))
+	d, _ = build(t, rows, 0.375).Lookup("ntp.servers", "global")
+	if !d.Reached || d.Tied || d.Share != 0.375 || d.Consensus != peers[0] {
+		t.Errorf("absent settings cast votes: %+v", d)
+	}
+}
+
+func TestTiedDraft(t *testing.T) {
+	t.Parallel()
+	s := build(t, []survey.Sample{sample("one", "", "", []string{"192.0.2.1"}, ""), sample("two", "", "", []string{"192.0.2.2"}, "")}, 0.5)
+	d, _ := s.Lookup("ntp.servers", "global")
+	if !d.Tied || d.Reached || d.Consensus != "" || d.Share != 0.5 {
+		t.Errorf("tied values: %+v", d)
+	}
+	body, err := s.Draft()
+	if err != nil || strings.Contains(string(body), "ntp.servers") {
+		t.Errorf("tied draft: %s, %v", body, err)
+	}
+}
+
 func TestSurvey_Draft(t *testing.T) {
 	t.Parallel()
-	body, err := survey.Build(fleet(), 0.5).Draft()
+	body, err := build(t, fleet(), 0.5).Draft()
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(body)
-	for _, want := range []string{"domain: ${region}", "name: region-dev", "- 10.5.0.1"} {
+	if strings.Contains(text, "${region}") {
+		t.Errorf("draft guessed an unsupported regional pattern:\n%s", text)
+	}
+	for _, want := range []string{"name: region-lab", "name: region-dev", "- 198.51.100.1"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("draft lacks %q:\n%s", want, text)
 		}
@@ -72,5 +157,87 @@ func TestSurvey_Draft(t *testing.T) {
 	if err := p.Validate([]assess.RuleID{"ntp.servers", "nac.domain", "aaa.servers", "logging.hosts",
 		"snmp.trap_hosts", "clock.timezone"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRegionalTemplateKeepsSiteExceptions(t *testing.T) {
+	t.Parallel()
+	rows := []survey.Sample{sample("east1", "east", "Blue", nil, "east"), sample("east2", "east", "Blue", nil, "east"),
+		sample("west", "west", "Green", nil, "west"), sample("annex", "east", "Island", nil, "partner")}
+	s := build(t, rows, 0.6)
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored survey.Survey
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	body, err := restored.Draft()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "${region}") || strings.Contains(string(body), "site-Blue") || strings.Contains(string(body), "site-Green") {
+		t.Fatalf("draft did not use inventory parent regions:\n%s", body)
+	}
+	p, err := policy.Decode(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		r, err := p.Resolve(row.Device, time.Time{}, []assess.RuleID{"nac.domain"})
+		if err != nil || r.Policy.Rules["nac.domain"].Params["domain"] != row.Posture.NAC.Bindings[0].Domain {
+			t.Errorf("effective policy for %s: %v %v", row.Device.Name, r.Policy.Rules, err)
+		}
+	}
+	unlabeled := append(slices.Clone(rows), sample("unlabeled", "", "Harbor", nil, "harbor"))
+	body, err = build(t, unlabeled, 0.6).Draft()
+	if err != nil || strings.Contains(string(body), "${region}") {
+		t.Errorf("region template for unlabeled device: %s %v", body, err)
+	}
+}
+
+func TestEffectivePathVotes(t *testing.T) {
+	t.Parallel()
+	row := sample("switch", "", "", []string{"192.0.2.1", "192.0.2.2"}, "one")
+	p := row.Posture
+	p.Time.NTP[0].Source = "Loopback1"
+	p.NAC.Bindings = append(p.NAC.Bindings, baseline.NACDomain{Domain: "two"})
+	for _, name := range []string{"default", "inbound"} {
+		p.AAA.Groups = append(p.AAA.Groups, baseline.ServerGroup{Name: name, Servers: []baseline.Server{{Host: name + ".example"}}})
+		p.AAA.Sets = append(p.AAA.Sets, baseline.MethodSet{Name: name, Login: baseline.MethodList{{Kind: baseline.MethodGroup, Group: name}}})
+	}
+	p.AAA.Default = "default"
+	p.Lines = []baseline.Line{{Kind: baseline.LineVTY, MethodSet: "inbound", Protocols: []string{"ssh"}}}
+	s := build(t, []survey.Sample{row}, 1)
+	for _, id := range []string{"ntp.source", "nac.domain"} {
+		d, _ := s.Lookup(id, "global")
+		if d.Mixed != 1 || d.Observed != 1 || d.Reached || len(d.MixedExamples) != 1 || len(d.MixedExamples[0].Values) != 2 {
+			t.Errorf("%s mixed paths voted: %+v", id, d)
+		}
+	}
+	d, _ := s.Lookup("aaa.servers", "global")
+	if d.Consensus != "inbound.example" {
+		t.Errorf("wrong VTY management path: %+v", d)
+	}
+	p.Lines = append(p.Lines, baseline.Line{Kind: baseline.LineVTY, Protocols: []string{"ssh"}})
+	p.Time.Source = "Loopback1"
+	s = build(t, []survey.Sample{row}, 1)
+	d, _ = s.Lookup("aaa.servers", "global")
+	if d.Mixed != 1 || d.Reached {
+		t.Errorf("different AAA paths agreed: %+v", d)
+	}
+	d, _ = s.Lookup("ntp.source", "global")
+	if !d.Reached || d.Consensus != "Loopback1" {
+		t.Errorf("effective source did not agree: %+v", d)
+	}
+	body, err := s.Draft()
+	if err != nil || strings.Contains(string(body), "ntp.source") || strings.Contains(string(body), "aaa.servers") || strings.Contains(string(body), "nac.domain") {
+		t.Errorf("drafted an unusable policy value: %s %v", body, err)
+	}
+	row.Coverage = row.Coverage.With(baseline.FacetManagementPaths, evidence.StatusPartial)
+	d, _ = build(t, []survey.Sample{row}, 1).Lookup("aaa.servers", "global")
+	if d.Unknown != 1 || d.Observed != 0 {
+		t.Errorf("partial VTY bindings supported a vote: %+v", d)
 	}
 }

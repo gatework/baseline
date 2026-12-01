@@ -69,6 +69,28 @@ func (t *Tally) Result(p *Posture) Extraction {
 			entries[f] = evidence.StatusComplete
 		}
 	}
+	if t.supported[FacetTelnet] && p.Services.Telnet.State == StateUnset {
+		entries[FacetTelnet] = evidence.StatusPartial
+		ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: p.Services.Telnet.Line}
+		issues = append(issues, evidence.Issue{Code: "unknown_listener", Source: &ref, Fields: []evidence.Field{{Key: "facet", Value: string(FacetTelnet)}}})
+	}
+	if t.supported[FacetVTYTransports] {
+		issues = append(issues, vtyObservationIssues(p, entries)...)
+	}
+	if entries[FacetLine] == evidence.StatusPartial {
+		if t.supported[FacetManagementPaths] {
+			entries[FacetManagementPaths] = evidence.StatusPartial
+		}
+		if t.supported[FacetSSHAccess] && p.Services.SSH.State.Enabled() && p.Services.SSH.Access == AccessUnknown && p.Services.SSH.ACL == "" {
+			entries[FacetSSHAccess] = evidence.StatusPartial
+		}
+	}
+	if t.supported[FacetSSHAccess] && p.Services.SSH.State.Enabled() && p.SSHAccess() == AccessUnknown {
+		entries[FacetSSHAccess] = evidence.StatusPartial
+		ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: cmp.Or(p.Services.SSH.AccessLine, p.Services.SSH.Line)}
+		issues = append(issues, evidence.Issue{Code: "ssh_access_unknown", Source: &ref,
+			Fields: []evidence.Field{{Key: "facet", Value: string(FacetSSHAccess)}}})
+	}
 	for _, f := range slices.Sorted(maps.Keys(t.issues)) {
 		issues = append(issues, t.issues[f]...)
 	}
@@ -81,6 +103,30 @@ func (t *Tally) Result(p *Posture) Extraction {
 	return Extraction{Posture: p, Coverage: cov, Issues: issues}
 }
 
+// VTY ranges can be inspected independently. Unknown transports affect line
+// coverage, while observed ranges can still prove a violation on the same device.
+func vtyObservationIssues(p *Posture, entries map[evidence.Dimension]evidence.Status) []evidence.Issue {
+	var issues []evidence.Issue
+	var known, telnetAllowed bool
+	for _, l := range p.LinesOf(LineVTY) {
+		known = known || !l.ProtocolUnknown
+		telnetAllowed = telnetAllowed || l.Usable() && l.Allows("telnet")
+		if l.ProtocolUnknown {
+			ref := evidence.SourceRef{Device: p.Device.ID, Command: "configuration", Line: cmp.Or(l.ProtocolLine, l.Line)}
+			issues = append(issues, evidence.Issue{Code: "vty_transport_unknown", Source: &ref, Fields: []evidence.Field{
+				{Key: "facet", Value: string(FacetLine)}, {Key: "range", Value: l.Range},
+			}})
+		}
+	}
+	if len(issues) > 0 {
+		entries[FacetLine] = evidence.StatusPartial
+	}
+	if !telnetAllowed && (entries[FacetLine] == evidence.StatusPartial || !known && p.Services.Telnet.State == StateUnset) {
+		entries[FacetVTYTransports] = evidence.StatusPartial
+	}
+	return issues
+}
+
 // Extractor is a vendor's decoder of configurations into postures: the
 // port through which vendor syntax enters the model. Implementations are
 // stateless and safe for concurrent use.
@@ -89,6 +135,8 @@ func (t *Tally) Result(p *Posture) Extraction {
 type Extractor interface {
 	// Vendor returns the extractor name, also its dialect facet name.
 	Vendor() string
+	// Facets returns the management dimensions this extractor can observe.
+	Facets() []evidence.Dimension
 	// Dialect returns the configuration dialect to parse with.
 	Dialect() config.Dialect
 	// Extract builds the posture of d from doc.

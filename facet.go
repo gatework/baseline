@@ -6,24 +6,29 @@ import "github.com/gatework/netops/evidence"
 // checks declare them in assess.Meta.Requires and extractors report them
 // in an evidence.Coverage.
 const (
-	FacetAAA       evidence.Dimension = "aaa"
-	FacetLogging   evidence.Dimension = "logging"
-	FacetNTP       evidence.Dimension = "ntp"
-	FacetClock     evidence.Dimension = "clock"
-	FacetSNMP      evidence.Dimension = "snmp"
-	FacetLine      evidence.Dimension = "line"
-	FacetService   evidence.Dimension = "service"
-	FacetAccount   evidence.Dimension = "account"
-	FacetNAC       evidence.Dimension = "nac"
-	FacetInterface evidence.Dimension = "interface"
-	FacetACL       evidence.Dimension = "acl"
+	FacetAAA             evidence.Dimension = "aaa"
+	FacetManagementPaths evidence.Dimension = "management_paths"
+	FacetSSHAccess       evidence.Dimension = "ssh_access"
+	FacetLogging         evidence.Dimension = "logging"
+	FacetNTP             evidence.Dimension = "ntp"
+	FacetClock           evidence.Dimension = "clock"
+	FacetSNMP            evidence.Dimension = "snmp"
+	FacetLine            evidence.Dimension = "line"
+	FacetService         evidence.Dimension = "service"
+	FacetAccount         evidence.Dimension = "account"
+	FacetNAC             evidence.Dimension = "nac"
+	FacetInterface       evidence.Dimension = "interface"
+	FacetVTYTransports   evidence.Dimension = "vty_transports" // availability of inbound protocol observations
+	FacetWiredPorts      evidence.Dimension = "wired_ports"    // per-port inventory and authentication observations
+	FacetTelnet          evidence.Dimension = "telnet_state"
+	FacetACL             evidence.Dimension = "acl"
 )
 
 // Facets returns every facet in report order.
 func Facets() []evidence.Dimension {
 	return []evidence.Dimension{
 		FacetAAA, FacetLogging, FacetNTP, FacetClock, FacetSNMP, FacetLine,
-		FacetService, FacetAccount, FacetNAC, FacetInterface, FacetACL,
+		FacetService, FacetSSHAccess, FacetManagementPaths, FacetAccount, FacetNAC, FacetInterface, FacetWiredPorts, FacetVTYTransports, FacetTelnet, FacetACL,
 	}
 }
 

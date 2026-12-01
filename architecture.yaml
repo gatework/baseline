@@ -47,9 +47,9 @@ rules:
     packages: [./survey/...]
     only_local: [., ./internal/tz]
 
-  - name: report is a pure result model
+  - name: report uses the vendor-neutral model only
     packages: [./report/...]
-    deny: [./...]
+    only_local: [.]
 
   - name: vendors decode syntax into the model and do not know each other
     packages: [./vendors/comware/..., ./vendors/nxos/..., ./vendors/ios/..., ./vendors/hillstone/...,

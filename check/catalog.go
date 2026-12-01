@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -46,13 +47,17 @@ func device(p *baseline.Posture) assess.Subject { return assess.NewSubject("devi
 func found(p *baseline.Posture, sub assess.Subject, line int, fix, detail string, args ...any) assess.Finding {
 	f := assess.Finding{Subject: sub, Detail: fmt.Sprintf(detail, args...), Remediation: &assess.Remediation{Summary: fix}}
 	if line > 0 {
-		ref := evidence.SourceRef{Device: p.Device.ID, Command: "configuration", Line: line}
-		if p.Config != nil {
-			ref.Digest = p.Config.RawDigest()
-		}
-		f.Evidence = []evidence.SourceRef{ref}
+		f.Evidence = []evidence.SourceRef{sourceRef(p, line)}
 	}
 	return f
+}
+
+func sourceRef(p *baseline.Posture, line int) evidence.SourceRef {
+	ref := evidence.SourceRef{Device: p.Device.ID, Command: "configuration", Line: line}
+	if p.Config != nil {
+		ref.Digest = p.Config.RawDigest()
+	}
+	return ref
 }
 
 // serverParams are the parameters of a server-list check.
@@ -106,20 +111,16 @@ func firstLine(servers []baseline.Server) int {
 
 // sourceCheck reports a missing source interface, or one not matching
 // pattern (a path.Match glob, case-insensitive) when pattern is set.
-func sourceCheck(p *baseline.Posture, sub assess.Subject, source, pattern, fix string) []assess.Finding {
-	if source == "" {
-		return []assess.Finding{found(p, sub, 0, fix, detailNoSource)}
+func sourceCheck(p *baseline.Posture, sub assess.Subject, source, pattern, fix string, line int) []assess.Finding {
+	var f assess.Finding
+	switch {
+	case source == "":
+		f = found(p, sub, line, fix, detailNoSource)
+	case pattern != "" && !globMatch(pattern, source):
+		f = found(p, sub, line, fix, detailSourceMismatch, source, pattern)
+	default:
+		return nil
 	}
-	if pattern != "" && !globMatch(pattern, source) {
-		return []assess.Finding{found(p, sub, 0, fix, detailSourceMismatch, source, pattern)}
-	}
-	return nil
-}
-
-// truncated joins at most n items and an ellipsis.
-func truncated(items []string, n int) string {
-	if len(items) <= n {
-		return strings.Join(items, ", ")
-	}
-	return strings.Join(items[:n], ", ") + ", …"
+	f.Expected, f.Actual = cmp.Or(pattern, valueConfigured), cmp.Or(source, valueUnset)
+	return []assess.Finding{f}
 }

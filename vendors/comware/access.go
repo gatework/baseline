@@ -77,6 +77,7 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 		case w.Prefix("set", "authentication", "password"):
 			l.PasswordSet = true
 		case w.Prefix("protocol", "inbound"):
+			l.ProtocolLine, l.ProtocolUnknown = c.Line.Number, false
 			switch w.At(2) {
 			case "all":
 				l.Protocols = []string{"ssh", "telnet"}
@@ -85,6 +86,7 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 			case "pad":
 				l.Protocols = []string{}
 			default:
+				l.Protocols, l.ProtocolUnknown = nil, true
 				x.unknown(c, baseline.FacetLine)
 			}
 		case w.Prefix("idle-timeout"):
@@ -96,7 +98,9 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 			}
 			l.Idle = time.Duration(minutes)*time.Minute + time.Duration(seconds)*time.Second
 		case w.Prefix("acl"):
-			l.ACL = aclRef(w.From(1))
+			if !w.Has("outbound") {
+				l.ACL, l.ACLLine = aclRef(w.From(1)), c.Line.Number
+			}
 		case w.Prefix("command", "authorization"):
 			l.CommandAuthorization = true
 		case w.Prefix("command", "accounting"):
@@ -124,7 +128,12 @@ func (x *extraction) service(n *parse.Node, w token.Words, undo bool) {
 	case w.Prefix("ssh", "server", "compatible-ssh1x"):
 		set(&s.SSHv1)
 	case w.Prefix("ssh", "server", "acl"):
-		s.SSH.ACL = aclRef(w.From(3))
+		s.SSH.ACL, s.SSH.AccessLine = aclRef(w.From(3)), n.Line.Number
+		if undo {
+			s.SSH.ACL = ""
+		} else if s.SSH.ACL == "" {
+			x.unknown(n, baseline.FacetSSHAccess)
+		}
 	case w.Prefix("telnet", "server", "enable"):
 		set(&s.Telnet)
 	case w.Prefix("telnet", "server", "acl"):
