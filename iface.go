@@ -30,11 +30,12 @@ const (
 
 // Interface is the configuration of one interface.
 type Interface struct {
-	Name        string        `json:"name"`
-	Kind        InterfaceKind `json:"kind"`
-	Mode        PortMode      `json:"mode,omitempty"`
-	Shutdown    bool          `json:"shutdown,omitempty"`
-	Description string        `json:"description,omitempty"`
+	Name         string        `json:"name"`
+	Kind         InterfaceKind `json:"kind"`
+	Mode         PortMode      `json:"mode,omitempty"`
+	Shutdown     bool          `json:"shutdown,omitempty"`
+	ShutdownLine int           `json:"shutdown_line,omitempty"`
+	Description  string        `json:"description,omitempty"`
 	// AccessVLAN is the configured or default access VLAN, 0 when unknown.
 	AccessVLAN     int  `json:"access_vlan,omitempty"`
 	AccessVLANLine int  `json:"access_vlan_line,omitempty"` // zero for the platform default

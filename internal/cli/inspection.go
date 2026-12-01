@@ -116,10 +116,15 @@ func (x *explanation) applyCoverage(d report.Device) {
 		}
 	case "nac.dot1x":
 		x.WiredDeployment = d.WiredDeployment
+		if w := d.WiredDeployment; w != nil && w.Configuration != "" {
+			actual := []string{string(w.Configuration)}
+			x.Actual = &actual
+		}
 		if x.Outcome.State == assess.RuleRan {
 			if d.WiredDeployment != nil {
 				x.Reason = d.WiredDeployment.Reason
 				if d.WiredDeployment.Status == baseline.PortsUnknown {
+					x.Complete = false
 					for _, dim := range []evidence.Dimension{baseline.FacetNAC, baseline.FacetInterface} {
 						x.Coverage[dim] = d.Coverage.Status(dim)
 					}
@@ -333,8 +338,8 @@ func renderExplanation(out io.Writer, x explanation) {
 			fmt.Fprintf(out, textVersionLines, term.SingleLine(v.Version), v.Lines)
 		}
 	}
-	if d := x.WiredDeployment; d != nil && len(d.Interfaces) > 0 {
-		fmt.Fprintf(out, textWiredDeployment, len(d.Interfaces), term.SingleLine(d.Interfaces[0].Name), d.Interfaces[0].Line, d.GlobalEnabled)
+	if d := x.WiredDeployment; d != nil {
+		renderWiredDeployment(out, *d)
 	}
 	if x.Interface != "" {
 		fmt.Fprintf(out, textControl, textPort, term.SingleLine(x.Interface))

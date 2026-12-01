@@ -238,22 +238,32 @@ func TestExplainKnownViolationWithPartialConfiguration(t *testing.T) {
 func TestWiredDeploymentScope(t *testing.T) {
 	t.Parallel()
 	const port = "interface Ethernet1/1\n switchport\n"
-	const seed = " dot1x port-control auto\n"
+	const seed = " no shutdown\n dot1x port-control auto\n"
 	const sibling = "interface Ethernet1/2\n switchport\n"
+	const required = "checks: {nac.dot1x: {params: {deployment: required}}}"
+	const off = "checks: {nac.dot1x: {params: {deployment: off}}}"
 	for _, tc := range []struct {
 		name, config, policy string
 		global, ports        report.Status
-		reason               string
+		state                baseline.WiredConfiguration
+		localReady           int
 	}{
-		{"global only", "feature dot1x\n" + port, "", report.StatusNotApplicable, report.StatusNotApplicable, "no_dot1x_interface"},
-		{"supplicant only", "feature dot1x\n" + port + seed + " dot1x pae supplicant\n", "", report.StatusNotApplicable, report.StatusNotApplicable, "no_dot1x_interface"},
-		{"routed authenticator", "feature dot1x\ninterface Ethernet1/1\n no switchport\n" + seed + sibling, "", report.StatusNotApplicable, report.StatusNotApplicable, "no_dot1x_interface"},
-		{"unknown authenticator", port + " dot1x pae future-role\n", "", report.StatusIncomplete, report.StatusIncomplete, "partial_config"},
-		{"conflicting interface blocks", "interface Ethernet1/1\n no switchport\n dot1x pae authenticator\n" + port, "", report.StatusIncomplete, report.StatusIncomplete, "partial_config"},
-		{"global off", "no feature dot1x\n" + port + seed + sibling, "", report.StatusFail, report.StatusFail, ""},
-		{"port rule disabled", port + seed, "disable: [nac.ports]", report.StatusFail, report.StatusDisabled, ""},
-		{"global rule disabled", port + seed, "disable: [nac.dot1x]", report.StatusDisabled, report.StatusFail, ""},
-		{"excluded trigger", "feature dot1x\n" + port + seed + sibling, "checks: {nac.ports: {params: {exempt_interfaces: [Ethernet1/1]}}}", report.StatusPass, report.StatusFail, ""},
+		{"neither configured", port, "", report.StatusPass, report.StatusNotApplicable, baseline.WiredOff, 0},
+		{"required on office switch", port, required, report.StatusFail, report.StatusNotApplicable, baseline.WiredOff, 0},
+		{"data center expects off", port, off, report.StatusPass, report.StatusNotApplicable, baseline.WiredOff, 0},
+		{"unexpected deployment", "feature dot1x\n" + port + seed + sibling, off, report.StatusFail, report.StatusNotApplicable, baseline.WiredConfigured, 1},
+		{"global only", "feature dot1x\n" + port, "", report.StatusFail, report.StatusNotApplicable, baseline.WiredGlobalOnly, 0},
+		{"supplicant only", "feature dot1x\n" + port + seed + " dot1x pae supplicant\n", "", report.StatusFail, report.StatusNotApplicable, baseline.WiredGlobalOnly, 0},
+		{"MAC only", port + " dot1x mac-auth-bypass\n", "", report.StatusPass, report.StatusNotApplicable, baseline.WiredOff, 0},
+		{"routed authenticator", "feature dot1x\ninterface Ethernet1/1\n no switchport\n" + seed + sibling, "", report.StatusFail, report.StatusNotApplicable, baseline.WiredGlobalOnly, 0},
+		{"unknown authenticator", port + " dot1x pae future-role\n", "", report.StatusIncomplete, report.StatusIncomplete, baseline.WiredIndeterminate, 0},
+		{"conflicting interface blocks", "interface Ethernet1/1\n no switchport\n dot1x pae authenticator\n" + port, "", report.StatusIncomplete, report.StatusIncomplete, baseline.WiredIndeterminate, 0},
+		{"global off", "no feature dot1x\n" + port + seed + sibling, "", report.StatusFail, report.StatusFail, baseline.WiredInterfacesOnly, 1},
+		{"all shut", "feature dot1x\n" + port + seed + " shutdown\n", "", report.StatusFail, report.StatusPass, baseline.WiredConfigured, 0},
+		{"force authorized", "feature dot1x\n" + port + " no shutdown\n dot1x pae authenticator\n", "", report.StatusFail, report.StatusFail, baseline.WiredConfigured, 0},
+		{"port rule disabled", port + seed, "disable: [nac.ports]", report.StatusFail, report.StatusDisabled, baseline.WiredInterfacesOnly, 1},
+		{"global rule disabled", port + seed, "disable: [nac.dot1x]", report.StatusDisabled, report.StatusFail, baseline.WiredInterfacesOnly, 1},
+		{"excluded trigger", "feature dot1x\n" + port + seed + sibling, "checks: {nac.ports: {params: {exempt_interfaces: [Ethernet1/1]}}}", report.StatusPass, report.StatusFail, baseline.WiredConfigured, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -279,11 +289,21 @@ func TestWiredDeploymentScope(t *testing.T) {
 			}
 			d := doc.Result.Devices[0]
 			scope := d.WiredDeployment
-			if scope == nil || scope.Reason != tc.reason || d.Status("nac.dot1x") != tc.global || d.Status("nac.ports") != tc.ports {
+			if scope == nil || scope.Configuration != tc.state || scope.LocalReadyPorts != tc.localReady ||
+				d.Status("nac.dot1x") != tc.global || d.Status("nac.ports") != tc.ports {
 				t.Fatalf("deployment %+v, global %s, ports %s", scope, d.Status("nac.dot1x"), d.Status("nac.ports"))
 			}
-			if tc.reason == "" && (len(scope.Interfaces) != 1 || scope.Interfaces[0].Name != "Ethernet1/1" || scope.Interfaces[0].Line == 0) {
+			hasAuth := tc.state == baseline.WiredConfigured || tc.state == baseline.WiredInterfacesOnly
+			if hasAuth && (len(scope.Interfaces) != 1 || scope.Interfaces[0].Name != "Ethernet1/1" || scope.Interfaces[0].Line == 0) {
 				t.Fatalf("missing trigger evidence: %+v", scope)
+			}
+			if tc.policy == off && (d.PortAccess.Reason != "deployment_expected_off" || scope.PolicyLayer != "lab" || scope.Expectation != "off") {
+				t.Fatalf("device intent missing from port decision: %+v, %+v", d.PortAccess, scope)
+			}
+			if tc.name == "all shut" && !slices.ContainsFunc(d.Results, func(r report.Result) bool {
+				return r.Finding.Rule == "nac.dot1x" && slices.ContainsFunc(r.Finding.Evidence, func(e evidence.SourceRef) bool { return e.Line == 6 })
+			}) {
+				t.Fatal("device finding lost the shutdown statement")
 			}
 			if tc.name == "global off" {
 				p := d.PortAccess.Ports

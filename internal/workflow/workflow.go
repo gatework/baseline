@@ -60,7 +60,7 @@ type Vendors interface {
 
 // Options configure a Runner.
 type Options struct {
-	WiredPorts     func(*baseline.Posture, assess.RulePolicy, map[string]string) *baseline.PortAssessment
+	WiredAccess    func(*baseline.Posture, evidence.Coverage, assess.Policy, map[assess.RuleID]map[string]string) *baseline.PortAssessment
 	Observed       func(*baseline.Posture, evidence.Coverage) map[assess.RuleID][]string
 	Workers        int
 	Classify       func(device.Device) device.Device
@@ -261,7 +261,7 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 		}
 	}
 	peers := selection.all
-	if !scope.wired() {
+	if scope.excluded["nac.ports"] {
 		peers = ts
 	}
 	xs, readErr := r.linkedPostures(ctx, peers, ts)
@@ -426,8 +426,8 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 	}
 	model := *x.Extraction.Posture
 	d.Wired = model.NAC.Wired
-	if scope.wired() {
-		model.PortAccess = r.wiredPorts(&model, d.Coverage, p.resolved)
+	if scope.wired() && r.o.WiredAccess != nil {
+		model.PortAccess = r.o.WiredAccess(&model, d.Coverage, p.resolved.Policy, p.resolved.ParamLayers)
 	}
 	if model.PortAccess != nil {
 		d.WiredDeployment = &model.PortAccess.Deployment
@@ -466,27 +466,6 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 		d.Results = append(d.Results, res)
 	}
 	return d
-}
-
-func (r *Runner) wiredPorts(p *baseline.Posture, cov evidence.Coverage, resolved policy.Resolved) *baseline.PortAssessment {
-	rp := resolved.Policy.Rules["nac.ports"]
-	if r.o.WiredPorts == nil || !cov.Complete(baseline.FacetWiredPorts) {
-		return nil
-	}
-	a := r.o.WiredPorts(p, rp, resolved.ParamLayers["nac.ports"])
-	// Unreadable commands can leave gaps in the inventory. Known ports
-	// retain their own findings, even on an otherwise incomplete device.
-	if a != nil && p.NAC.Wired == baseline.WiredSwitch &&
-		(cov.Status(baseline.FacetInterface) == evidence.StatusPartial || cov.Status(baseline.FacetNAC) == evidence.StatusPartial) {
-		if len(a.Deployment.Interfaces) == 0 {
-			a.Deployment.Status, a.Deployment.Reason = baseline.PortsUnknown, "partial_config"
-		}
-		if a.Status == baseline.PortsNotApplicable {
-			a.Status = baseline.PortsUnknown
-		}
-		a.Reason = "partial_config"
-	}
-	return a
 }
 
 func (r *Runner) profile(p assess.Policy) (*profile, error) {

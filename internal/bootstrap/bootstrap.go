@@ -172,7 +172,7 @@ func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() t
 	src := source.NewDir(c.Source)
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
-		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredPorts: check.WiredPorts,
+		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredAccess: check.WiredAccess,
 	})
 	if err != nil {
 		return nil, err

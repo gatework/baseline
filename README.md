@@ -63,7 +63,13 @@ baseline explain nac.ports --report report.json --select hostname=LAB1-10-SW01 -
 
 ### 有线端口准入
 
-只要备份中有一个二层物理口或聚合口配置了有线 802.1X 认证，`nac.ports` 就检查同一交换机所有可见的二层物理口，包含停用口、trunk 和聚合成员。仅开启全局开关、仅配置 MAC 认证或仅作为认证客户端的交换机均为不适用。配置证据不足以判定时显示待核实。已配置接口认证但全局开关关闭时，`nac.dot1x` 报告全局问题，`nac.ports` 同时列出认证无法生效和漏配的接口。
+`baseline check --check nac.dot1x` 从备份分别核对全局开关和二层接口的认证配置。默认 `deployment: consistent` 允许交换机两端都关闭。仅全局开启、仅接口配置，或两端均配置但没有物理口具备认证条件时，设备检查报告问题。若配置存在无法解释的部分，报告保留已确认的事实，无法确定的结论显示待核实。
+
+已确认需要部署的办公接入范围可按站点、角色或标签设置 `deployment: required`，即使整机没有任何 802.1X 配置也能发现漏部署。数据中心可沿用 `consistent`，明确要求关闭时可设置 `deployment: off`。此时意外部署产生设备级问题，逐口推广检查显示不适用。设备用途由库存与策略指定。[策略示例](examples/policy.yml)
+
+报告分别记录声明认证的物理或聚合接口、可见二层物理口以及本地具备认证条件的物理口。后者需要管理状态启用、端口受认证控制，且聚合的认证执行位置确定。设备摘要还要求全局已开启才计入具备条件的设备。实际终端认证需要会话数据验证。H3C 和 NX-OS 的全局与接口设置可查阅厂商指南。[H3C 802.1X](https://www.h3c.com/en/d_202312/1978310_294551_0.htm) · [Cisco Nexus 802.1X](https://www.cisco.com/c/en/us/td/docs/dcn/nx-os/nexus9000/104x/configuration/security/cisco-nexus-9000-series-nx-os-security-configuration-guide-release-104x/m-configuring-8021x.html)
+
+只要备份中有一个二层物理口或聚合口配置了有线认证，`nac.ports` 就检查同机所有可见的适用二层物理口，包含停用口、trunk 和聚合成员。全局单独开启只产生设备级问题。仅配置 MAC 或仅作为认证客户端的接口不能触发逐口检查。
 
 802.1X 与 MAC 认证可以并用。在已部署 802.1X 的交换机上，仅配置 MAC、强制放行或强制拒绝认证均会产生违规。型号支持在聚合口认证时，成员使用聚合口的有效配置。成员和所属聚合都缺少认证时报告违规。只有一处配置且平台继承语义待核实时，该口标为待核实。
 

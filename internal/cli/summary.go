@@ -18,6 +18,10 @@ import (
 func renderSummary(out io.Writer, rep report.Report, s report.Summary, o checkOptions) error {
 	renderDeviceTotals(out, rep, s)
 	renderHealth(out, rep, s, o)
+	if w := s.Wired; w != nil {
+		fmt.Fprintf(out, textWiredStates, w.Configured, w.GlobalOnly, w.InterfacesOnly, w.Off, w.Unknown, w.NotApplicable, w.Unavailable)
+		fmt.Fprintf(out, textWiredReady, w.ReadyDevices, w.ReadyPorts)
+	}
 	renderPortSummary(out, rep.Devices)
 	fmt.Fprintf(out, "未豁免问题 %d 项　已豁免 %d 项\n", s.OpenFindings, s.WaivedFindings)
 	expired := map[string]bool{}
@@ -141,15 +145,10 @@ func renderPriorities(out io.Writer, rep report.Report) error {
 
 func renderDetails(out io.Writer, rep report.Report, limit int) error {
 	fmt.Fprintln(out)
-	statuses := report.Statuses()
-	columns := []string{"检查项 ID", "默认严重级"}
-	for _, status := range statuses {
-		columns = append(columns, status.Chinese())
-	}
-	t := term.NewTable(append(columns, "检查内容")...)
+	t := term.NewTable("检查项 ID", "默认严重级", "未通过", "豁免", "通过", "未评估", "停用", "不适用", "检查不完整", "错误", "检查内容")
 	for _, s := range rep.ByCheck() {
 		row := []string{string(s.Check.ID), s.Check.Severity.String()}
-		for _, status := range statuses {
+		for _, status := range report.Statuses() {
 			row = append(row, strconv.Itoa(s.Counts[status]))
 		}
 		t.Add(append(row, s.Check.Title)...)

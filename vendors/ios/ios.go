@@ -765,7 +765,7 @@ func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node,
 func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, no bool) {
 	switch {
 	case w.At(0) == "shutdown":
-		i.Shutdown = !no
+		i.Shutdown, i.ShutdownLine = !no, c.Line.Number
 	case w.At(0) == "description":
 		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
 		if no {

@@ -96,6 +96,33 @@ func portFindings(results []report.Result, p baseline.PortDecision) []report.Res
 
 func portReason(s string) string { return cmp.Or(portReasons[s], s) }
 
+func renderWiredDeployment(out io.Writer, d baseline.WiredDeployment) {
+	if d.Expectation != "" {
+		fmt.Fprintf(out, textWiredPolicy, term.SingleLine(d.Expectation), term.SingleLine(cmp.Or(d.PolicyLayer, textBuiltinPolicy)))
+	}
+	if d.GlobalEnabled != nil {
+		value := textWiredOff
+		if *d.GlobalEnabled {
+			value = textWiredOn
+		}
+		source := textPlatformDefault
+		if d.GlobalLine > 0 {
+			source = fmt.Sprintf(textConfigLine, d.GlobalLine)
+		}
+		fmt.Fprintf(out, textWiredGlobal, value, source)
+	}
+	if d.Configuration != "" && d.GlobalEnabled != nil {
+		fmt.Fprintf(out, textWiredObserved, d.VisiblePorts, len(d.Interfaces), d.LocalReadyPorts)
+		if d.Partial {
+			fmt.Fprint(out, textWiredPartial)
+		}
+	}
+	if len(d.Interfaces) > 0 {
+		first := d.Interfaces[0]
+		fmt.Fprintf(out, textWiredTrigger, term.SingleLine(first.Name), first.Line)
+	}
+}
+
 func renderPort(out io.Writer, p baseline.PortDecision) {
 	fmt.Fprintf(out, textControl, textPortReason, term.SingleLine(p.State))
 	fmt.Fprintf(out, textControl, textPortMode, term.SingleLine(string(p.Mode)))

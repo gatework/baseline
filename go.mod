@@ -4,9 +4,9 @@ go 1.26.0
 
 require (
 	github.com/gatework/expect v0.5.0
-	github.com/gatework/net-connector v0.15.0-rc.4
-	github.com/gatework/netops v0.13.0-rc.4
-	github.com/gatework/wireless v0.6.0
+	github.com/gatework/net-connector v0.15.1
+	github.com/gatework/netops v0.14.0
+	github.com/gatework/wireless v0.7.1
 	github.com/google/renameio/v2 v2.0.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0

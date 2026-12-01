@@ -39,7 +39,7 @@ const (
 	titleAccountHash      = "本地账户密码须以不可逆哈希保存"
 	titleAccountPassword  = "本地账户须设置密码" //nolint:gosec // operator text, not a credential
 	titleAccountServices  = "本地账户不得允许明文协议登录"
-	titleNACDot1x         = "已配置接口 802.1X 认证的交换机须启用全局 802.1X"
+	titleNACDot1x         = "交换机全局与接口的有线 802.1X 部署须符合策略"
 	titleNACPorts         = "同机已有接口配置 802.1X 认证时，所有适用二层端口须启用认证"
 	titleNACDomain        = "802.1X/MAC 认证域须符合地区基线"
 	titleNACMethod        = "802.1X 认证方式须符合基线"
@@ -89,6 +89,10 @@ const (
 	detailAccountNoPass   = "账户 %s 未设置密码" //nolint:gosec // operator text, not a credential
 	detailAccountServices = "账户 %s 允许 %s"
 	detailStagedPorts     = "已有 %d 个二层接口配置 802.1X 认证，全局开关关闭使认证无法生效"
+	detailGlobalOnly      = "全局 802.1X 已开启，备份中有 %d 个可见二层物理口，未见二层接口配置认证"
+	detailRequireDot1x    = "该设备的策略要求部署有线 802.1X，全局功能尚未启用"
+	detailUnexpectedDot1x = "该设备的策略要求关闭有线 802.1X，备份中仍有全局启用或接口认证配置"
+	detailNoReadyPorts    = "全局与接口均已配置认证，可见二层物理口中没有管理状态启用且本地认证可生效的端口"
 	detailPorts           = "%d 个端口需要整改"
 	detailDomainUnset     = "启用的接入认证未指定认证域，期望 %s"
 	detailDomain          = "认证域 %s，期望 %s"
@@ -105,6 +109,7 @@ const (
 	fixService    = "关闭不安全的管理服务并为 SSH 绑定 ACL"
 	fixAccount    = "删除或整改不合规的本地账户"
 	fixNAC        = "按基线启用 802.1X/MAC 认证并设置认证域"
+	fixDeployment = "按设备用途核对部署策略、全局开关以及接入端口的认证与管理状态"
 	fixWired      = "核实端口用途和平台能力，在适用端口启用有线 802.1X，或登记策略例外"
 	fixInterface  = "按基线整改端口配置"
 	textRuleTitle = "厂商最佳实践：%s"
@@ -121,6 +126,7 @@ const (
 	paramTimeout    = "需要可表示的正整数分钟数"
 	paramProtocol   = "可选 tacacs、radius 或空值"
 	paramMethod     = "可选 eap、pap、chap 或空值"
+	paramDeployment = "可选 consistent、required 或 off"
 	paramGlob       = "通配模式无效"
 	paramVLAN       = "VLAN 应为 1 至 4094 的十进制编号"
 )

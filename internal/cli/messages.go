@@ -77,7 +77,16 @@ const (
 	textPortMode            = "链路模式"
 	textAuth                = "认证配置"
 	textPortAuth            = "802.1X=%t  MAC=%t  shutdown=%t"
-	textWiredDeployment     = "  已配置有线 802.1X 的接口 %d 个，首个 %s（行 %d），全局启用=%t\n"
+	textWiredStates         = "有线 802.1X 设备部署　全局与接口均已配置 %d，仅全局 %d，仅接口 %d，均未配置 %d，待核实 %d，不适用 %d，无法检查 %d\n"
+	textWiredReady          = "  全局开启且至少一个物理口具备本地认证条件的设备 %d 台，确认具备条件的物理口 %d 个\n"
+	textWiredGlobal         = "  全局有线 802.1X　%s（%s）\n"
+	textWiredOn             = "开启"
+	textWiredPolicy         = "  设备部署期望　%s（%s）\n"
+	textWiredOff            = "关闭"
+	textConfigLine          = "配置第 %d 行"
+	textWiredObserved       = "  已确认二层物理口 %d 个，声明认证的物理或聚合接口 %d 个，本地具备认证条件的物理口 %d 个\n"
+	textWiredTrigger        = "  首个接口认证声明　%s（配置第 %d 行）\n"
+	textWiredPartial        = "  部分配置待核实，以上数量仅计入已确认的接口\n"
 	textPortControl         = "端口授权模式"
 	textEnableLayer         = "决定本项启停的策略层"
 	textPortEnforcement     = "聚合认证生效位置"
@@ -100,6 +109,7 @@ const (
 // portReasons describes the rules' stable reason codes to an operator.
 var portReasons = map[string]string{
 	"global_disabled":         "全局有线 802.1X 已关闭",
+	"deployment_expected_off": "设备策略要求关闭有线 802.1X，逐口部署检查不适用",
 	"no_dot1x_interface":      "备份中没有已配置有线 802.1X 认证的二层接口",
 	"not_switch":              "设备不承担有线交换",
 	"platform_unknown":        "平台的有线准入能力待核实",
