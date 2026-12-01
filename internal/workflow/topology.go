@@ -40,7 +40,8 @@ func (r *Runner) linkedPostures(ctx context.Context, all, selected []Target) ([]
 	}
 	var peers []Target
 	for _, t := range all {
-		if needed[t.Device.ID] && t.Source.Status == backup.StatusAvailable {
+		if needed[t.Device.ID] && t.Source.Status == backup.StatusAvailable && t.ReadArchived != nil {
+			t.Read = t.ReadArchived
 			peers = append(peers, t)
 		}
 	}

@@ -74,6 +74,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if env.WriteFile == nil {
 		env.WriteFile = func(path string, data []byte) error { _, err := disk.WriteFile(ctx, path, data); return err }
 	}
+	stdout := ncli.CheckedWriter(env.Stdout)
+	env.Stdout = stdout
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	root.SetArgs(args)
@@ -83,6 +85,9 @@ func Run(ctx context.Context, args []string, env Env) int {
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		return term.ExitInterrupted
+	case stdout.Err() != nil:
+		fmt.Fprintln(env.Stderr, "写入标准输出失败：", stdout.Err())
+		return ExitIncomplete
 	case err == nil:
 		return ExitOK
 	case errors.Is(err, errRuntime), errors.Is(err, inventory.ErrNoTargets), errors.Is(err, workflow.ErrNoTargets):
