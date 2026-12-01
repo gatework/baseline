@@ -19,6 +19,7 @@ type PortAssessment struct {
 // WiredConfiguration describes the two independent observations in a backup.
 type WiredConfiguration string
 
+// Configuration states distinguish observed declarations from indeterminate or inapplicable devices.
 const (
 	WiredOff            WiredConfiguration = "off"
 	WiredGlobalOnly     WiredConfiguration = "global_only"
@@ -38,30 +39,13 @@ type WiredDeployment struct {
 	Configuration   WiredConfiguration   `json:"configuration,omitempty"`
 	Status          string               `json:"status"`
 	Reason          string               `json:"reason,omitempty"`
-	GlobalEnabled   *bool                `json:"global_enabled"` // nil for an unassessed platform
+	GlobalEnabled   *bool                `json:"global_enabled"` // nil when the platform or its effective state is unknown
 	GlobalLine      int                  `json:"global_line,omitempty"`
 	Interfaces      []WiredAuthenticator `json:"interfaces,omitempty"`
 	VisiblePorts    int                  `json:"visible_ports"`
 	LocalReadyPorts int                  `json:"local_ready_ports"`
 	Partial         bool                 `json:"partial,omitempty"`        // counts are known minima
 	InventoryLine   int                  `json:"inventory_line,omitempty"` // first visible layer-2 physical port
-}
-
-// MarkPartial preserves proven configuration while keeping missing declarations
-// and uncertain enforcement out of negative device conclusions.
-func (a *PortAssessment) MarkPartial() {
-	d := &a.Deployment
-	d.Partial = true
-	if len(d.Interfaces) == 0 {
-		d.Configuration = WiredIndeterminate
-	}
-	if len(d.Interfaces) == 0 || (d.LocalReadyPorts == 0 && d.GlobalEnabled != nil && *d.GlobalEnabled) {
-		d.Status, d.Reason = PortsUnknown, "partial_config"
-	}
-	if a.Status == PortsNotApplicable {
-		a.Status = PortsUnknown
-	}
-	a.Reason = "partial_config"
 }
 
 // WiredAuthenticator identifies an interface and the statement establishing its role.

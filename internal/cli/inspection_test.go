@@ -69,7 +69,7 @@ func TestExplainSavedReportMasksSecrets(t *testing.T) {
 	t.Parallel()
 	const secret = "synthetic-test-community"
 	dir := t.TempDir()
-	config := "#\n sysname LAB1-SW01\n#\n snmp-agent\n snmp-agent community read " + secret + "\n#\nreturn\n"
+	config := "#\n sysname LAB1-SW01\n#\n snmp-agent\n snmp-agent community read " + secret + "\n#\ninterface GigabitEthernet1/0/1\n#\nreturn\n"
 	if err := os.WriteFile(filepath.Join(dir, "LAB1-SW01-192.0.2.123.txt"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +253,9 @@ func TestWiredDeploymentScope(t *testing.T) {
 		{"data center expects off", port, off, report.StatusPass, report.StatusNotApplicable, baseline.WiredOff, 0},
 		{"unexpected deployment", "feature dot1x\n" + port + seed + sibling, off, report.StatusFail, report.StatusNotApplicable, baseline.WiredConfigured, 1},
 		{"global only", "feature dot1x\n" + port, "", report.StatusFail, report.StatusNotApplicable, baseline.WiredGlobalOnly, 0},
+		{"missing interface inventory", "feature dot1x\n", "", report.StatusIncomplete, report.StatusIncomplete, baseline.WiredIndeterminate, 0},
+		{"required with missing inventory", "hostname LAB-SW\n", required, report.StatusIncomplete, report.StatusIncomplete, baseline.WiredIndeterminate, 0},
+		{"global explicitly forbidden despite missing inventory", "feature dot1x\n", off, report.StatusFail, report.StatusNotApplicable, baseline.WiredIndeterminate, 0},
 		{"supplicant only", "feature dot1x\n" + port + seed + " dot1x pae supplicant\n", "", report.StatusFail, report.StatusNotApplicable, baseline.WiredGlobalOnly, 0},
 		{"MAC only", port + " dot1x mac-auth-bypass\n", "", report.StatusPass, report.StatusNotApplicable, baseline.WiredOff, 0},
 		{"routed authenticator", "feature dot1x\ninterface Ethernet1/1\n no switchport\n" + seed + sibling, "", report.StatusFail, report.StatusNotApplicable, baseline.WiredGlobalOnly, 0},

@@ -91,18 +91,20 @@ func globalDot1x(in Input) []assess.Finding {
 }
 
 func deploymentMismatch(d baseline.WiredDeployment, want string) (reason, detail string) {
+	if want == deploymentOff {
+		if len(d.Interfaces) > 0 || (d.GlobalEnabled != nil && *d.GlobalEnabled) {
+			return "unexpected_dot1x", detailUnexpectedDot1x
+		}
+		return "", ""
+	}
 	if d.GlobalEnabled == nil {
 		return "", ""
 	}
 	global := *d.GlobalEnabled
 	switch {
-	case want == deploymentOff:
-		if global || len(d.Interfaces) > 0 {
-			return "unexpected_dot1x", detailUnexpectedDot1x
-		}
 	case d.Configuration == baseline.WiredInterfacesOnly:
 		return "global_disabled", fmt.Sprintf(detailStagedPorts, len(d.Interfaces))
-	case want == deploymentRequired && !global:
+	case want == deploymentRequired && !global && (d.Configuration != baseline.WiredIndeterminate || d.GlobalLine > 0):
 		return "deployment_required", detailRequireDot1x
 	case d.Configuration == baseline.WiredGlobalOnly:
 		return "no_dot1x_interface", fmt.Sprintf(detailGlobalOnly, d.VisiblePorts)

@@ -97,13 +97,19 @@ func portFindings(results []report.Result, p baseline.PortDecision) []report.Res
 func portReason(s string) string { return cmp.Or(portReasons[s], s) }
 
 func renderWiredDeployment(out io.Writer, d baseline.WiredDeployment) {
+	if d.Configuration == "" && (d.Reason == "not_switch" || d.Reason == "platform_unknown") {
+		return
+	}
 	if d.Expectation != "" {
 		fmt.Fprintf(out, textWiredPolicy, term.SingleLine(d.Expectation), term.SingleLine(cmp.Or(d.PolicyLayer, textBuiltinPolicy)))
 	}
-	if d.GlobalEnabled != nil {
-		value := textWiredOff
-		if *d.GlobalEnabled {
-			value = textWiredOn
+	if d.GlobalEnabled != nil || d.GlobalLine > 0 {
+		value := textWiredUnknown
+		if d.GlobalEnabled != nil {
+			value = textWiredOff
+			if *d.GlobalEnabled {
+				value = textWiredOn
+			}
 		}
 		source := textPlatformDefault
 		if d.GlobalLine > 0 {
@@ -111,7 +117,7 @@ func renderWiredDeployment(out io.Writer, d baseline.WiredDeployment) {
 		}
 		fmt.Fprintf(out, textWiredGlobal, value, source)
 	}
-	if d.Configuration != "" && d.GlobalEnabled != nil {
+	if d.Configuration != "" && (d.GlobalEnabled != nil || d.GlobalLine > 0) {
 		fmt.Fprintf(out, textWiredObserved, d.VisiblePorts, len(d.Interfaces), d.LocalReadyPorts)
 		if d.Partial {
 			fmt.Fprint(out, textWiredPartial)

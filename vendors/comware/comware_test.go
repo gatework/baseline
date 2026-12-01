@@ -238,6 +238,18 @@ func TestWiredProfilesAndManagementEvidence(t *testing.T) {
 func TestPortSecurityUsesEffectiveMode(t *testing.T) {
 	t.Parallel()
 	const global = " port-security enable\n#\ninterface GigabitEthernet1/0/1\n"
+	const unresolved = global + " port-security port-mode future-mode\n#\n"
+	x := extract(t, unresolved)
+	if !x.Posture.NAC.Dot1xUnknown || x.Coverage.Status(baseline.FacetNAC) != evidence.StatusPartial {
+		t.Fatal("an unresolved port-security mode cannot establish the global 802.1X state")
+	}
+	p := extract(t, unresolved+"interface GigabitEthernet1/0/2\n port-security port-mode userlogin-secure\n#\n").Posture
+	if p.NAC.Dot1xUnknown || !p.NAC.Dot1x {
+		t.Fatal("a known authenticator establishes deployment despite another unresolved mode")
+	}
+	if p := extract(t, " sysname LAB-SW\n#\n dot1x\n#\n").Posture; p.NAC.Wired != baseline.WiredUnknown {
+		t.Fatal("an inventory without physical interfaces cannot rule out switching")
+	}
 	for _, tc := range []struct {
 		commands string
 		eap, mac bool

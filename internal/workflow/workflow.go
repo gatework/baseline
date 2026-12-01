@@ -434,11 +434,8 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 	}
 	a, err := p.profile.engine.Run(ctx, &model, x.Extraction.Coverage)
 	a.Rules = slices.DeleteFunc(a.Rules, func(o assess.RuleOutcome) bool { return scope.excluded[o.Rule] })
-	for _, o := range a.Rules {
-		if o.Rule == "nac.ports" && o.State == assess.RuleRan {
-			d.PortAccess = model.PortAccess
-			break
-		}
+	if slices.ContainsFunc(a.Rules, func(o assess.RuleOutcome) bool { return o.Rule == "nac.ports" && o.State == assess.RuleRan }) {
+		d.PortAccess = model.PortAccess
 	}
 	if err != nil {
 		d.Error = CodeCheck

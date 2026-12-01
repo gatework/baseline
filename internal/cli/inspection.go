@@ -115,34 +115,40 @@ func (x *explanation) applyCoverage(d report.Device) {
 			x.Coverage[dim] = d.Coverage.Status(dim)
 		}
 	case "nac.dot1x":
-		x.WiredDeployment = d.WiredDeployment
-		if w := d.WiredDeployment; w != nil && w.Configuration != "" {
-			actual := []string{string(w.Configuration)}
-			x.Actual = &actual
-		}
-		if x.Outcome.State == assess.RuleRan {
-			if d.WiredDeployment != nil {
-				x.Reason = d.WiredDeployment.Reason
-				if d.WiredDeployment.Status == baseline.PortsUnknown {
-					x.Complete = false
-					for _, dim := range []evidence.Dimension{baseline.FacetNAC, baseline.FacetInterface} {
-						x.Coverage[dim] = d.Coverage.Status(dim)
-					}
-				}
-				return
-			}
-			switch d.Wired {
-			case baseline.WiredOther:
-				x.Reason = "not_switch"
-			case baseline.WiredUnknown:
-				x.Reason = "platform_unknown"
-			case baseline.WiredSwitch:
-			}
-		}
+		x.applyWiredDeployment(d)
 	case "line.vty_ssh_only":
 		if d.Coverage.Status(baseline.FacetLine) == evidence.StatusPartial && x.Outcome.State != assess.RuleDisabled {
 			x.Coverage[baseline.FacetLine] = evidence.StatusPartial
 			x.Complete = false
+		}
+	}
+}
+
+func (x *explanation) applyWiredDeployment(d report.Device) {
+	w := d.WiredDeployment
+	x.WiredDeployment = w
+	if w != nil && w.Configuration != "" {
+		actual := []string{string(w.Configuration)}
+		x.Actual = &actual
+	}
+	if x.Outcome.State != assess.RuleRan {
+		return
+	}
+	if w == nil {
+		switch d.Wired {
+		case baseline.WiredOther:
+			x.Reason = "not_switch"
+		case baseline.WiredUnknown:
+			x.Reason = "platform_unknown"
+		case baseline.WiredSwitch:
+		}
+		return
+	}
+	x.Reason = w.Reason
+	if w.Status == baseline.PortsUnknown {
+		x.Complete = false
+		for _, dim := range []evidence.Dimension{baseline.FacetNAC, baseline.FacetInterface} {
+			x.Coverage[dim] = d.Coverage.Status(dim)
 		}
 	}
 }

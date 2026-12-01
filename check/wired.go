@@ -29,7 +29,7 @@ func WiredAccess(p *baseline.Posture, cov evidence.Coverage, policy assess.Polic
 	a.Deployment.PolicyLayer = layers["nac.dot1x"]["deployment"]
 	if p.NAC.Wired == baseline.WiredSwitch {
 		if cov.Status(baseline.FacetInterface) == evidence.StatusPartial || cov.Status(baseline.FacetNAC) == evidence.StatusPartial {
-			a.MarkPartial()
+			markPartial(a)
 		}
 		if off {
 			a.Status, a.Reason = baseline.PortsNotApplicable, "deployment_expected_off"
@@ -121,14 +121,7 @@ func assessPorts(p *baseline.Posture, policy portExceptions, layers map[string]s
 			continue
 		}
 		d := localPort(p, i, g)
-		if !i.Shutdown && !g.Shutdown {
-			switch {
-			case duplicate, duplicateGroup, d.State == baseline.PortUncertain:
-				a.Deployment.Partial = true
-			case d.State == baseline.PortPass:
-				a.Deployment.LocalReadyPorts++
-			}
-		}
+		recordReadiness(&a.Deployment, d.State, i.Shutdown || g.Shutdown, duplicate || duplicateGroup)
 		if !enabled {
 			continue
 		}
@@ -145,34 +138,74 @@ func assessPorts(p *baseline.Posture, policy portExceptions, layers map[string]s
 		}
 		a.Ports = append(a.Ports, d)
 	}
-	if !triggered && deployment.Status == baseline.PortsEvaluated {
-		a.Status, a.Reason = baseline.PortsNotApplicable, "no_dot1x_interface"
-	} else if triggered && enabled && len(a.Ports) == 0 {
-		a.Status, a.Reason = baseline.PortsNotApplicable, "no_l2_ports"
-	} else if len(a.Ports) > 0 && !slices.ContainsFunc(a.Ports, func(d baseline.PortDecision) bool {
-		return d.State != baseline.PortExcluded && d.State != baseline.PortInterconnect
-	}) {
-		a.Status, a.Reason = baseline.PortsNotApplicable, "no_required_ports"
-	}
-	if a.Deployment.Partial && a.Deployment.LocalReadyPorts == 0 && p.NAC.Dot1x {
-		a.Deployment.Status, a.Deployment.Reason = baseline.PortsUnknown, "partial_config"
-	}
+	finishPortScope(a, enabled, index.hasPhysical)
 	return a
 }
 
+func finishPortScope(a *baseline.PortAssessment, enabled, hasPhysical bool) {
+	d := &a.Deployment
+	switch {
+	case len(d.Interfaces) == 0 && d.Status == baseline.PortsEvaluated:
+		a.Status, a.Reason = baseline.PortsNotApplicable, "no_dot1x_interface"
+	case len(d.Interfaces) > 0 && enabled && len(a.Ports) == 0:
+		a.Status, a.Reason = baseline.PortsNotApplicable, "no_l2_ports"
+	case len(a.Ports) > 0 && !slices.ContainsFunc(a.Ports, func(p baseline.PortDecision) bool {
+		return p.State != baseline.PortExcluded && p.State != baseline.PortInterconnect
+	}):
+		a.Status, a.Reason = baseline.PortsNotApplicable, "no_required_ports"
+	}
+	if d.Partial && d.LocalReadyPorts == 0 && d.GlobalEnabled != nil && *d.GlobalEnabled {
+		d.Status, d.Reason = baseline.PortsUnknown, "partial_config"
+	}
+	if !hasPhysical {
+		markPartial(a)
+	}
+}
+
+func recordReadiness(d *baseline.WiredDeployment, state string, down, ambiguous bool) {
+	if down {
+		return
+	}
+	switch {
+	case ambiguous || state == baseline.PortUncertain:
+		d.Partial = true
+	case state == baseline.PortPass:
+		d.LocalReadyPorts++
+	}
+}
+
+// Missing statements cannot establish absence in an incomplete inventory.
+func markPartial(a *baseline.PortAssessment) {
+	d := &a.Deployment
+	d.Partial = true
+	if len(d.Interfaces) == 0 {
+		d.Configuration = baseline.WiredIndeterminate
+	}
+	if len(d.Interfaces) == 0 || (d.LocalReadyPorts == 0 && d.GlobalEnabled != nil && *d.GlobalEnabled) {
+		d.Status, d.Reason = baseline.PortsUnknown, "partial_config"
+	}
+	if a.Status == baseline.PortsNotApplicable {
+		a.Status = baseline.PortsUnknown
+	}
+	a.Reason = "partial_config"
+}
+
 type interfaceIndex struct {
-	groups   map[string]baseline.Interface
-	repeated map[string][]int
+	groups      map[string]baseline.Interface
+	repeated    map[string][]int
+	hasPhysical bool
 }
 
 // indexInterfaces retains every conflicting header for an ambiguous interface.
 func indexInterfaces(ports []baseline.Interface) interfaceIndex {
 	groups, repeated := make(map[string]baseline.Interface), make(map[string][]int)
 	headers := make(map[string]int)
+	hasPhysical := false
 	for _, port := range ports {
 		if port.Kind != baseline.InterfacePhysical && port.Kind != baseline.InterfaceAggregate {
 			continue
 		}
+		hasPhysical = hasPhysical || port.Kind == baseline.InterfacePhysical
 		key := iface.Key(port.Name)
 		if first, ok := headers[key]; ok {
 			if len(repeated[key]) == 0 {
@@ -186,7 +219,7 @@ func indexInterfaces(ports []baseline.Interface) interfaceIndex {
 			groups[key] = port
 		}
 	}
-	return interfaceIndex{groups: groups, repeated: repeated}
+	return interfaceIndex{groups: groups, repeated: repeated, hasPhysical: hasPhysical}
 }
 
 func (x interfaceIndex) effective(i baseline.Interface) (baseline.Interface, baseline.Interface) {
@@ -209,7 +242,11 @@ func (x interfaceIndex) deployment(p *baseline.Posture) baseline.WiredDeployment
 		}
 		return d
 	}
-	d.GlobalEnabled, d.GlobalLine = new(p.NAC.Dot1x), p.NAC.Dot1xLine
+	d.GlobalLine = p.NAC.Dot1xLine
+	d.Partial = p.NAC.Dot1xUnknown
+	if !p.NAC.Dot1xUnknown {
+		d.GlobalEnabled = new(p.NAC.Dot1x)
+	}
 	d.Status = baseline.PortsEvaluated
 	for _, i := range p.Interfaces {
 		if i.Kind != baseline.InterfacePhysical && i.Kind != baseline.InterfaceAggregate {
@@ -231,7 +268,7 @@ func (x interfaceIndex) deployment(p *baseline.Posture) baseline.WiredDeployment
 			Control: i.Control, ControlLine: i.ControlLine, Shutdown: i.Shutdown, ShutdownLine: i.ShutdownLine})
 	}
 	switch {
-	case len(d.Interfaces) == 0 && d.Partial:
+	case d.GlobalEnabled == nil || (len(d.Interfaces) == 0 && d.Partial):
 		d.Configuration, d.Status, d.Reason = baseline.WiredIndeterminate, baseline.PortsUnknown, "partial_config"
 	case p.NAC.Dot1x && len(d.Interfaces) > 0:
 		d.Configuration = baseline.WiredConfigured
@@ -248,10 +285,6 @@ func (x interfaceIndex) deployment(p *baseline.Posture) baseline.WiredDeployment
 func localPort(p *baseline.Posture, i, group baseline.Interface) baseline.PortDecision {
 	d := baseline.PortDecision{Name: i.Name, Mode: i.Mode, Shutdown: i.Shutdown, Dot1x: i.Dot1x, MACAuth: i.MACAuth,
 		Control: i.Control, Aggregate: i.Aggregate, Link: i.Link}
-	d.Evidence = appendLines(nil, p, i.Line, p.NAC.Dot1xLine, i.Dot1xLine, i.MACAuthLine, i.ControlLine, i.ShutdownLine, i.MemberLine, i.Link.Line)
-	if i.Link.PeerEvidence != nil {
-		d.Evidence = append(d.Evidence, *i.Link.PeerEvidence)
-	}
 	switch {
 	case i.Mode == baseline.PortUnknown:
 		d.State, d.Reason = baseline.PortUncertain, "unknown_mode"
@@ -264,7 +297,19 @@ func localPort(p *baseline.Posture, i, group baseline.Interface) baseline.PortDe
 }
 
 func applyPortPolicy(d baseline.PortDecision, p *baseline.Posture, i, group baseline.Interface, e portExceptions, layers map[string]string) baseline.PortDecision {
-	if k, match := e.match(i); k != "" {
+	d.Evidence = appendLines(nil, p, i.Line, p.NAC.Dot1xLine, i.Dot1xLine, i.MACAuthLine, i.ControlLine, i.ShutdownLine, i.MemberLine, i.Link.Line)
+	if i.Link.PeerEvidence != nil {
+		d.Evidence = append(d.Evidence, *i.Link.PeerEvidence)
+	}
+	k, match := e.match(i)
+	if k != "" || i.Link.Confirmed() {
+		// Excluded ports report their own declarations. Aggregate enforcement
+		// is only relevant to a port evaluated for authentication.
+		d.Dot1x, d.MACAuth, d.Control, d.Enforcement = i.Dot1x, i.MACAuth, i.Control, ""
+	} else if d.Enforcement != "" {
+		d.Evidence = appendLines(d.Evidence, p, group.Line, group.Dot1xLine, group.MACAuthLine, group.ControlLine, group.ShutdownLine)
+	}
+	if k != "" {
 		d.State, d.Reason, d.Match, d.Layer = baseline.PortExcluded, k, match, layers[k]
 		switch k {
 		case "exempt_descriptions":
@@ -291,7 +336,6 @@ func assessMember(d *baseline.PortDecision, p *baseline.Posture, i, group baseli
 		support = group.Aggregation
 	}
 	d.Enforcement = cmp.Or(support, baseline.AuthUnknown)
-	d.Evidence = appendLines(d.Evidence, p, group.Line, group.Dot1xLine, group.MACAuthLine, group.ControlLine, group.ShutdownLine)
 	switch d.Enforcement {
 	case baseline.AuthOnMember:
 		d.State, d.Reason = authorization(i)
