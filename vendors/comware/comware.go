@@ -87,16 +87,16 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 
 // extraction is the state of one Extract call.
 type extraction struct {
-	irfPorts                   map[string]int
-	securityLine               int
-	securityDot1x, securityMAC bool
-	p                          *baseline.Posture
-	tally                      *baseline.Tally
-	lineClass                  map[baseline.LineKind]*parse.Node
-	lines                      []*parse.Node
-	globalDomains              map[string]baseline.NACDomain
-	portDomains                []baseline.NACDomain
-	defaultDomainLine          int
+	irfPorts                                    map[string]int
+	securityLine                                int
+	securityDot1x, securityMAC, securityUnknown bool
+	p                                           *baseline.Posture
+	tally                                       *baseline.Tally
+	lineClass                                   map[baseline.LineKind]*parse.Node
+	lines                                       []*parse.Node
+	globalDomains                               map[string]baseline.NACDomain
+	portDomains                                 []baseline.NACDomain
+	defaultDomainLine                           int
 }
 
 // statement dispatches one top-level statement or block.

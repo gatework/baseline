@@ -83,6 +83,7 @@ const (
 	textWiredOn             = "开启"
 	textWiredPolicy         = "  设备部署期望　%s（%s）\n"
 	textWiredOff            = "关闭"
+	textWiredUnknown        = "待核实"
 	textConfigLine          = "配置第 %d 行"
 	textWiredObserved       = "  已确认二层物理口 %d 个，声明认证的物理或聚合接口 %d 个，本地具备认证条件的物理口 %d 个\n"
 	textWiredTrigger        = "  首个接口认证声明　%s（配置第 %d 行）\n"

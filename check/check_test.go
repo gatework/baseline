@@ -355,6 +355,7 @@ func TestPolicyParameterSemantics(t *testing.T) {
 		{"ntp.servers", "order", "typo"},
 		{"logging.hosts", "min", -1},
 		{"clock.timezone", "offset", "UTC"},
+		{"nac.dot1x", "deployment", "typo"},
 		{"nac.ports", "exempt_vlans", []any{"5000"}},
 		{"nac.ports", "exempt_interfaces", []any{"Gi1/0/["}},
 		{"account.forbidden", "names", []string{"["}},
@@ -428,8 +429,13 @@ func TestAggregateAuthentication(t *testing.T) {
 	groupOnly := *p
 	groupOnly.Interfaces = p.Interfaces[:2]
 	if a := check.WiredPorts(&groupOnly, assess.RulePolicy{}, nil); len(a.Deployment.Interfaces) != 1 ||
-		a.Deployment.Interfaces[0].Name != "Bridge-Aggregation1" || len(a.Ports) != 1 || a.Ports[0].State != baseline.PortPass {
+		a.Deployment.Interfaces[0].Name != "Bridge-Aggregation1" || a.Deployment.LocalReadyPorts != 1 || len(a.Ports) != 1 || a.Ports[0].State != baseline.PortPass {
 		t.Fatalf("aggregate as the only deployment trigger: %+v", a)
+	}
+	groupOnly.Interfaces = slices.Clone(groupOnly.Interfaces)
+	groupOnly.Interfaces[0].Shutdown = true
+	if a := check.WiredPorts(&groupOnly, assess.RulePolicy{}, nil); a.Deployment.LocalReadyPorts != 0 || a.Ports[0].State != baseline.PortPass {
+		t.Fatalf("shutdown bundle has no ready member: %+v", a)
 	}
 	p.Interfaces[1].Aggregation = baseline.AuthOnMember
 	verify(baseline.PortFail, "dot1x_missing")
@@ -438,7 +444,7 @@ func TestAggregateAuthentication(t *testing.T) {
 	rp := assess.RulePolicy{Params: map[string]any{"exempt_interfaces": []string{"BAGG1", "Gi1/0/2"}}}
 	a := check.WiredPorts(p, rp, map[string]string{"exempt_interfaces": "lab"})
 	d := a.Ports[0]
-	if a.Reason != "no_required_ports" || d.State != baseline.PortExcluded || d.Layer != "lab" || d.Match != "BAGG1" {
+	if a.Reason != "no_required_ports" || d.State != baseline.PortExcluded || d.Enforcement != "" || d.Layer != "lab" || d.Match != "BAGG1" {
 		t.Fatalf("group exclusion: %+v", a)
 	}
 	p.Interfaces = append(p.Interfaces, baseline.Interface{Name: "BAGG1", Kind: baseline.InterfaceAggregate, Mode: baseline.PortRouted, Line: 7})

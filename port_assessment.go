@@ -19,7 +19,7 @@ type PortAssessment struct { //nolint:recvcheck // Keep Incomplete available on 
 // WiredConfiguration describes the two independent observations in a backup.
 type WiredConfiguration string
 
-// Wired configuration states distinguish global and interface declarations.
+// Configuration states distinguish observed declarations from indeterminate or inapplicable devices.
 const (
 	WiredOff            WiredConfiguration = "off"
 	WiredGlobalOnly     WiredConfiguration = "global_only"
@@ -39,7 +39,7 @@ type WiredDeployment struct {
 	Configuration   WiredConfiguration   `json:"configuration,omitempty"`
 	Status          string               `json:"status"`
 	Reason          string               `json:"reason,omitempty"`
-	GlobalEnabled   *bool                `json:"global_enabled"` // nil for an unassessed platform
+	GlobalEnabled   *bool                `json:"global_enabled"` // nil when the platform or its effective state is unknown
 	GlobalLine      int                  `json:"global_line,omitempty"`
 	Interfaces      []WiredAuthenticator `json:"interfaces,omitempty"`
 	VisiblePorts    int                  `json:"visible_ports"`
