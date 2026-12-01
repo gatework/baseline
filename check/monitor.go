@@ -2,10 +2,12 @@ package check
 
 import (
 	"context"
+	"iter"
 	"slices"
 	"strings"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/tz"
@@ -59,8 +61,8 @@ func timeRules() []Rule {
 func snmpRules() []Rule {
 	f := facets(baseline.FacetSNMP)
 	return []Rule{
-		assess.Check(meta("snmp.default_community", titleSNMPDefault, assess.SeverityCritical, assess.CategorySecurity, f,
-			assess.List("forbidden", "public", "private", "community", "snmp", "admin", "cisco", "h3c")), defaultCommunity),
+		communityRule{assess.Check(meta("snmp.default_community", titleSNMPDefault, assess.SeverityCritical, assess.CategorySecurity, f,
+			assess.List("forbidden", "public", "private", "community", "snmp", "admin", "cisco", "h3c")), defaultCommunity)},
 		assess.Check(meta("snmp.write_community", titleSNMPWrite, assess.SeverityHigh, assess.CategorySecurity, f),
 			writeCommunity),
 		assess.Check(meta("snmp.community_acl", titleSNMPACL, assess.SeverityMedium, assess.CategorySecurity,
@@ -128,15 +130,50 @@ func defaultCommunity(in Input) []assess.Finding {
 	p := in.Model
 	forbidden := in.Params.List("forbidden")
 	var out []assess.Finding
-	for _, c := range p.SNMP.Communities {
+	for c, subject := range communitySubjects(p) {
 		name := c.Name.Reveal()
 		if slices.ContainsFunc(forbidden, func(f string) bool { return strings.EqualFold(f, name) }) {
-			// The name is a well-known default, so naming it leaks nothing.
-			out = append(out, found(p, device(p).Child("snmp-community", strings.ToLower(name)), c.Line, fixSNMP,
-				detailCommunity, strings.ToLower(name)))
+			out = append(out, found(p, subject, c.Line, fixSNMP, detailCommunity))
 		}
 	}
 	return out
+}
+
+// communitySubjects identifies a declaration without using its credential.
+// The source line is normally unique. Imported models can omit or reuse a
+// line, in which case the declaration's position identifies that entry.
+func communitySubjects(p *baseline.Posture) iter.Seq2[baseline.Community, assess.Subject] {
+	return func(yield func(baseline.Community, assess.Subject) bool) {
+		root := device(p)
+		seen := make(map[int]bool)
+		for i, c := range p.SNMP.Communities {
+			key := "entry-" + itoa(i+1)
+			if c.Line > 0 && !seen[c.Line] {
+				key = "line-" + itoa(c.Line)
+				seen[c.Line] = true
+			}
+			if !yield(c, root.Child("snmp-community-ref", key)) {
+				return
+			}
+		}
+	}
+}
+
+// communityRule also recognizes the name-based subjects used by older waivers.
+type communityRule struct{ Rule }
+
+// PreviousWaiverSubject returns only the old subject of the matching entry.
+// It stays masked in every rendering and is revealed only to match policy.
+func (communityRule) PreviousWaiverSubject(p *baseline.Posture, f assess.Finding) (kind string, path secret.Secret) {
+	const oldKind = "snmp-community"
+	current := f.Subject.String()
+	for c, subject := range communitySubjects(p) {
+		if subject.String() == current {
+			old := device(p).Child(oldKind, strings.ToLower(c.Name.Reveal()))
+			return oldKind, secret.New(old.String())
+		}
+	}
+	return "", secret.Secret{}
 }
 
 func writeCommunity(in Input) []assess.Finding {

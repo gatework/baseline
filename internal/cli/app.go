@@ -9,28 +9,27 @@ import (
 	"time"
 
 	nboot "github.com/gatework/netops/bootstrap"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/internal/inventory"
 )
 
 // Exit codes.
 const (
-	ExitOK         = 0
-	ExitFindings   = 1 // open findings at or above --fail-on
-	ExitError      = 2
-	ExitIncomplete = 3 // some devices could not be checked
+	ExitOK         = term.ExitOK
+	ExitFindings   = term.ExitFindings // open findings at or above --fail-on
+	ExitError      = term.ExitUsage
+	ExitIncomplete = term.ExitError // some devices could not be checked
 )
 
-// Version is the release of the command.
-const Version = "0.2.2"
-
 var (
+	errRuntime    = errors.New("操作未完成")
 	errFindings   = errors.New("cli: findings at or above the threshold")
 	errIncomplete = errors.New("cli: some devices could not be checked")
 )
@@ -48,11 +47,13 @@ type Env struct {
 
 type app struct {
 	noSettings bool
+	quiet      bool
+	json       bool
+	envFile    string
 	env        Env
 	config     string
 	source     string
 	policy     string
-	selects    []string
 	workers    int
 }
 
@@ -68,10 +69,13 @@ func Run(ctx context.Context, args []string, env Env) int {
 	root.SetErr(env.Stderr)
 	err := root.ExecuteContext(ctx)
 	switch {
-	case err == nil:
-		return ExitOK
 	case errors.Is(ctx.Err(), context.Canceled):
 		return term.ExitInterrupted
+	case err == nil:
+		return ExitOK
+	case errors.Is(err, errRuntime), errors.Is(err, inventory.ErrNoTargets):
+		fmt.Fprintln(env.Stderr, errText(err))
+		return ExitIncomplete
 	case errors.Is(err, errFindings):
 		return ExitFindings
 	case errors.Is(err, errIncomplete):
@@ -84,22 +88,36 @@ func Run(ctx context.Context, args []string, env Env) int {
 
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
-		Use: "baseline", Short: shortRoot, Long: longRoot, Version: Version,
+		Use: "baseline", Short: shortRoot, Long: longRoot, Version: ncli.Version(),
 		SilenceUsage: true, SilenceErrors: true,
 	}
+
+	root.AddGroup(&cobra.Group{ID: "data", Title: "采集与数据"}, &cobra.Group{ID: "audit", Title: "合规检查"})
+	root.Example = "  baseline check --collect\n  baseline check --topic snmp\n  baseline check --select hostname=LAB1-10-SW01 --export 设备合规.xlsx"
 	f := root.PersistentFlags()
+	f.BoolVar(&a.quiet, "quiet", false, "隐藏采集与检查进度")
+	f.BoolVar(&a.json, "json", false, "以 JSON 输出")
+	f.StringVar(&a.envFile, "env-file", "", "凭据文件")
 	f.StringVar(&a.config, "settings", "", "工具运行设置 YAML 文件")
 	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
 	f.StringVarP(&a.config, "config", "c", "", flagConfig)
 	f.StringVarP(&a.source, "source", "s", "", flagSource)
 	f.StringVarP(&a.policy, "policy", "p", "", flagPolicy)
-	f.StringArrayVar(&a.selects, "select", nil, flagSelect)
-	f.IntVar(&a.workers, "workers", 0, flagWorkers)
+	f.StringArray("select", nil, flagSelect)
+	f.IntVar(&a.workers, "parallel", 0, flagWorkers)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("config", "no-settings")
 	root.AddCommand(settings.Command(nboot.Env{App: "baseline", Environ: a.env.Environ, Home: a.env.Home}, settings.Schema[bootstrap.Config]))
-	root.AddCommand(a.checkCmd(), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
-	localize(root)
+	root.AddCommand(ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	for _, child := range root.Commands() {
+		switch child.Name() {
+		case "collection", "collect", "survey":
+			child.GroupID = "data"
+		case "report", "check", "checks", "coverage", "explain":
+			child.GroupID = "audit"
+		}
+	}
+	ncli.Configure(root)
 	return root
 }
 
@@ -130,5 +148,3 @@ func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 	}
 	return bootstrap.Build(c, slog.New(slog.DiscardHandler))
 }
-
-func (a *app) selector() (device.Selector, error) { return device.ParseSelector(a.selects...) }

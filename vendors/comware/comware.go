@@ -2,6 +2,8 @@ package comware
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/gatework/netops/config"
@@ -16,6 +18,11 @@ import (
 // Name is the vendor key of this extractor.
 const Name = "comware"
 
+var snmpSensitive = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bsnmp-agent\s+community\s+(?:read|write)\s+(?:(?:cipher|simple)\s+)?(["'].*)`),
+	regexp.MustCompile(`(?i)\bsnmp-agent\s+target-host\b.*?\bparams\s+securityname\s+(?:(?:cipher|simple)\s+)?(["'].*|\S+)`),
+}
+
 // Extractor decodes Comware configurations. It is stateless and safe for
 // concurrent use.
 type Extractor struct{}
@@ -27,7 +34,11 @@ func New() *Extractor { return &Extractor{} }
 func (*Extractor) Vendor() string { return Name }
 
 // Dialect returns the Comware configuration dialect.
-func (*Extractor) Dialect() config.Dialect { return config.Comware() }
+func (*Extractor) Dialect() config.Dialect {
+	d := config.Comware()
+	d.Sensitive = slices.Concat(snmpSensitive, d.Sensitive)
+	return d
+}
 
 // Extract builds the posture of d from doc.
 func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {

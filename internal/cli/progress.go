@@ -1,0 +1,36 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+
+	"github.com/gatework/netops/batch"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/term"
+
+	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/report"
+)
+
+type onlineProgress struct{ *term.BatchProgress }
+
+func newOnlineProgress(ctx context.Context, out io.Writer, dumb bool) *onlineProgress {
+	fmt.Fprintln(out, "正在读取在线采集设置和设备清单…")
+	return &onlineProgress{term.NewBatchProgress(ctx, out, dumb)}
+}
+
+func (p *onlineProgress) collectionEvents() bootstrap.CollectionEvents {
+	return bootstrap.CollectionEvents{
+		Batch:    func(_ string, total int) { p.Begin("采集备份", total) },
+		Started:  func(d device.Device) { p.Start(d.Mgmt) },
+		Finished: func(d device.Device, ok bool) { p.Finish(d.Mgmt, ok) },
+	}
+}
+
+func (p *onlineProgress) checkEvents(total int) batch.Events[report.Device] {
+	p.Begin("基线检查", total)
+	return batch.Events[report.Device]{Started: func(d device.Device) { p.Start(d.Mgmt) }, Finished: func(r batch.Result[report.Device]) {
+		p.Finish(r.Device.Mgmt, r.State == batch.StateSucceeded && r.Value.Error == "")
+	}}
+}

@@ -3,6 +3,8 @@ package cli
 import (
 	"regexp"
 	"strings"
+
+	ncli "github.com/gatework/netops/cli"
 )
 
 // usageErrors translates cobra's and pflag's usage errors, which are
@@ -11,6 +13,9 @@ var usageErrors = []struct {
 	re   *regexp.Regexp
 	text string
 }{
+	{regexp.MustCompile(`^unknown topic "(.*)"$`), `未知专项 "$1"，用 baseline checks --topics 查看`},
+	{regexp.MustCompile(`^unknown check "(.*)"$`), `未知检查项 "$1"，用 baseline checks 查看`},
+	{regexp.MustCompile(`^no checks match both topic and check selections$`), `所选专项与检查项没有交集`},
 	{regexp.MustCompile(`^unknown command "([^"]*)" for "[^"]*"`), `未知子命令 "$1"`},
 	{regexp.MustCompile(`^unknown flag: (\S+)`), `未知参数 $1`},
 	{regexp.MustCompile(`^unknown shorthand flag: '\S' in (\S+)`), `未知参数 $1`},
@@ -23,12 +28,12 @@ var usageErrors = []struct {
 // errText renders an error for the terminal: usage errors in Chinese with
 // a hint, everything else with the error prefix.
 func errText(err error) string {
-	msg := err.Error()
+	msg := strings.TrimPrefix(err.Error(), ncli.ErrUsage.Error()+": ")
 	for _, u := range usageErrors {
 		if u.re.MatchString(msg) {
 			first, _, _ := strings.Cut(msg, "\n")
 			return errPrefix + u.re.ReplaceAllString(first, u.text) + errUsageHint
 		}
 	}
-	return errPrefix + msg
+	return errPrefix + sanitize(msg)
 }

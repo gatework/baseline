@@ -62,7 +62,12 @@ type Device struct {
 	ExpiredWaivers []string `json:"expired_waivers,omitempty"`
 	// Error is the failure code when the device could not be checked.
 	Error string `json:"error,omitempty"`
+	// Reason is the validated backup receipt or integrity failure code.
+	Reason string `json:"reason,omitempty"`
 }
+
+// FailureReason returns the most specific failure code available.
+func (d Device) FailureReason() string { return cmp.Or(d.Reason, d.Error) }
 
 // Status returns the status of rule on the device.
 func (d Device) Status(rule assess.RuleID) Status {
@@ -73,26 +78,63 @@ func (d Device) Status(rule assess.RuleID) Status {
 	if i < 0 {
 		return StatusUnsupported
 	}
-	switch d.Rules[i].State {
+	status := ruleStatus(d.Rules[i].State)
+	for _, r := range d.Results {
+		if r.Finding.Rule == rule {
+			status = withFinding(status, r)
+		}
+	}
+	return status
+}
+
+func ruleStatus(state assess.RuleState) Status {
+	switch state {
 	case assess.RuleDisabled:
 		return StatusDisabled
-	case assess.RuleSkipped:
-		return StatusUnsupported
 	case assess.RuleFailed:
 		return StatusError
 	case assess.RuleRan:
+		return StatusPass
+	case assess.RuleSkipped:
+		return StatusUnsupported
 	}
-	status := StatusPass
-	for _, r := range d.Results {
-		if r.Finding.Rule != rule {
-			continue
-		}
+	return StatusUnsupported
+}
+
+func withFinding(status Status, r Result) Status {
+	if status == StatusPass || status == StatusWaived {
 		if r.Open() {
 			return StatusFail
 		}
-		status = StatusWaived
+		return StatusWaived
 	}
 	return status
+}
+
+// CheckStatuses evaluates a device's status for all requested checks in one pass.
+func (d Device) CheckStatuses(checks []Check) map[assess.RuleID]Status {
+	statuses := make(map[assess.RuleID]Status, len(checks))
+	fallback := StatusUnsupported
+	if d.Error != "" {
+		fallback = StatusError
+	}
+	for _, c := range checks {
+		statuses[c.ID] = fallback
+	}
+	if d.Error != "" {
+		return statuses
+	}
+	for _, r := range d.Rules {
+		if _, ok := statuses[r.Rule]; ok {
+			statuses[r.Rule] = ruleStatus(r.State)
+		}
+	}
+	for _, r := range d.Results {
+		if s, ok := statuses[r.Finding.Rule]; ok {
+			statuses[r.Finding.Rule] = withFinding(s, r)
+		}
+	}
+	return statuses
 }
 
 // Open returns the open findings.
@@ -167,8 +209,11 @@ func (r Report) ByCheck() []CheckSummary {
 	out := make([]CheckSummary, len(r.Checks))
 	for i, c := range r.Checks {
 		out[i] = CheckSummary{Check: c, Counts: map[Status]int{}}
-		for _, d := range r.Devices {
-			out[i].Counts[d.Status(c.ID)]++
+	}
+	for _, d := range r.Devices {
+		statuses := d.CheckStatuses(r.Checks)
+		for i, c := range r.Checks {
+			out[i].Counts[statuses[c.ID]]++
 		}
 	}
 	slices.SortStableFunc(out, func(a, b CheckSummary) int {
@@ -177,11 +222,11 @@ func (r Report) ByCheck() []CheckSummary {
 	return out
 }
 
-// Compliant counts the devices without open findings or errors.
+// Compliant counts devices with an assessed pass and no outstanding problem.
 func (r Report) Compliant() int {
 	n := 0
 	for _, d := range r.Devices {
-		if d.Error == "" && len(d.Open()) == 0 {
+		if d.Health(r.Checks).Status() == HealthCompliant {
 			n++
 		}
 	}

@@ -17,11 +17,11 @@ func TestDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(devices) != 3 {
-		t.Fatalf("devices %d: entries with missing files are skipped", len(devices))
+	if len(devices) != 4 {
+		t.Fatalf("devices %d: missing backups must remain visible to device selection", len(devices))
 	}
 	again, err := d.Devices(t.Context())
-	if err != nil || len(again) != 3 {
+	if err != nil || len(again) != 4 {
 		t.Fatalf("second scan: %d %v", len(again), err)
 	}
 	text, err := d.Config(t.Context(), devices[0])

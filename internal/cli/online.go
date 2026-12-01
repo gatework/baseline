@@ -1,0 +1,123 @@
+package cli
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/gatework/netops/device"
+
+	"github.com/spf13/cobra"
+
+	nboot "github.com/gatework/netops/bootstrap"
+	ncli "github.com/gatework/netops/cli"
+
+	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/internal/inventory"
+)
+
+type onlineOptions struct {
+	maxAge               time.Duration
+	inventory, backupDir string
+}
+
+func (o *onlineOptions) flags(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&o.inventory, "inventory", "", "采集目标清单 YAML 文件")
+	cmd.Flags().StringVar(&o.backupDir, "collection-dir", "", "备份根目录，每次创建独立批次")
+}
+
+func (a *app) progressOutput(cmd *cobra.Command) io.Writer {
+	if a.quiet {
+		return io.Discard
+	}
+	return cmd.ErrOrStderr()
+}
+
+func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, progress *onlineProgress) (*bootstrap.App, bootstrap.Collection, error) {
+	c, err := a.load(cmd.Context())
+	if err != nil {
+		return nil, bootstrap.Collection{}, err
+	}
+	c.MaxAge = o.maxAge
+	if o.inventory != "" {
+		c.Inventory = o.inventory
+	}
+	if o.backupDir != "" {
+		c.BackupDir = o.backupDir
+	}
+	if cmd.Flags().Changed("parallel") {
+		c.Workers = a.workers
+	}
+	env := nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}
+	app, result, err := bootstrap.Collect(cmd.Context(), c, env, a.envFile, a.noSettings, sel, a.env.Now(), progress.collectionEvents())
+	return app, result, err
+}
+
+func (a *app) collectCmd() *cobra.Command {
+	var o onlineOptions
+	cmd := &cobra.Command{Use: "collect", Short: "采集当前运行配置并保存为离线备份", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := ncli.ValidateCollection(true, o.maxAge); err != nil {
+			return err
+		}
+		if cmd.Flags().Changed("source") {
+			return fmt.Errorf("collect 使用 --collection-dir 指定备份根目录")
+		}
+		sel, err := ncli.DeviceSelector(cmd)
+		if err != nil {
+			return err
+		}
+		progress := newOnlineProgress(cmd.Context(), a.progressOutput(cmd), a.env.Environ["TERM"] == "dumb")
+		_, result, err := a.collect(cmd, o, sel, progress)
+		progress.Close()
+		printCollectionFailures(cmd, result)
+		if a.json && errors.Is(err, inventory.ErrNoTargets) {
+			if err := ncli.WriteCommandResult(cmd, result, nil); err != nil {
+				return err
+			}
+			return errIncomplete
+		}
+		if err != nil {
+			return err
+		}
+		if a.json {
+			if err := ncli.WriteCommandResult(cmd, result, nil); err != nil {
+				return err
+			}
+		} else {
+			fmt.Fprintln(cmd.OutOrStdout(), sanitize(cmp.Or(result.Latest, result.Path)))
+		}
+		if len(result.Failed) > 0 {
+			return errIncomplete
+		}
+		return nil
+	}}
+	o.flags(cmd)
+	ncli.CollectionFlags(cmd.Flags(), nil, &o.maxAge)
+	return cmd
+}
+
+func (a *app) checkSource(cmd *cobra.Command, opts onlineOptions, sel device.Selector, progress *onlineProgress) (*bootstrap.App, *bootstrap.Collection, error) {
+	if progress != nil {
+		if cmd.Flags().Changed("source") {
+			return nil, nil, fmt.Errorf("--collect 不能与 --source 同用")
+		}
+		app, result, err := a.collect(cmd, opts, sel, progress)
+		return app, &result, err
+	}
+	if cmd.Flags().Changed("inventory") || cmd.Flags().Changed("collection-dir") {
+		return nil, nil, fmt.Errorf("--inventory 和 --collection-dir 用于 --collect 模式")
+	}
+	app, err := a.build(cmd.Context())
+	return app, nil, err
+}
+
+func printCollectionFailures(cmd *cobra.Command, result bootstrap.Collection) {
+	if cmd.Context().Err() != nil {
+		return
+	}
+	for _, failure := range result.Failed {
+		fmt.Fprintf(cmd.ErrOrStderr(), "采集失败：%s\n", failure)
+	}
+}

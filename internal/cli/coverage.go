@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
@@ -24,7 +25,7 @@ func (a *app) coverageCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sel, err := a.selector()
+			sel, err := ncli.DeviceSelector(cmd)
 			if err != nil {
 				return err
 			}
@@ -40,13 +41,16 @@ func (a *app) coverageCmd() *cobra.Command {
 			rep := report.New(a.env.Now(), nil, devices)
 			out := cmd.OutOrStdout()
 			facets := baseline.Facets()
+			rows := rep.Coverage(facets)
+			if a.json {
+				return ncli.WriteCommandResult(cmd, rows, nil)
+			}
 			names := make([]string, len(facets))
 			for i, f := range facets {
 				names[i] = string(f)
 			}
 			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 			fmt.Fprintf(tw, textCoverage, strings.Join(names, "\t"))
-			rows := rep.Coverage(facets)
 			for _, row := range rows {
 				cells := make([]string, len(facets))
 				for i, f := range facets {

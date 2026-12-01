@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/policy"
@@ -84,10 +86,11 @@ func New(src Source, vendors Vendors, pol *policy.Policy, catalog *assess.Catalo
 
 // Extracted is the extraction of one device.
 type Extracted struct {
-	Device     device.Device
-	Vendor     string
-	Extraction baseline.Extraction
-	Error      string
+	Device       device.Device
+	Vendor       string
+	Extraction   baseline.Extraction
+	Error        string
+	SourceReason string // optional failure code supplied by the source
 }
 
 // Devices lists the source devices that sel selects, classified.
@@ -127,15 +130,46 @@ func (r *Runner) Extract(ctx context.Context, sel device.Selector) ([]Extracted,
 
 // Check checks every selected device.
 func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report, error) {
+	return r.CheckWithEvents(ctx, sel, batch.Events[report.Device]{})
+}
+
+// CheckWithEvents checks the selection and reports per-device progress.
+func (r *Runner) CheckWithEvents(ctx context.Context, sel device.Selector, events batch.Events[report.Device]) (report.Report, error) {
+	return r.CheckRules(ctx, sel, nil, events)
+}
+
+// CheckRules checks the given rule IDs on devices matching sel. An empty
+// list of IDs checks the full catalog.
+func (r *Runner) CheckRules(ctx context.Context, sel device.Selector, ids []assess.RuleID, events batch.Events[report.Device]) (report.Report, error) {
+	scope, err := r.ruleScope(ids)
+	if err != nil {
+		return report.Report{}, err
+	}
 	devices, err := r.Devices(ctx, sel)
 	if err != nil {
 		return report.Report{}, err
 	}
+	return r.checkDevices(ctx, devices, scope, events)
+}
+
+// CheckDevices checks rule IDs on an already classified device selection.
+// It reads only the configurations in devices. Empty IDs check the full catalog.
+func (r *Runner) CheckDevices(ctx context.Context, devices []device.Device, ids []assess.RuleID, events batch.Events[report.Device]) (report.Report, error) {
+	scope, err := r.ruleScope(ids)
+	if err != nil {
+		return report.Report{}, err
+	}
+	return r.checkDevices(ctx, devices, scope, events)
+}
+
+func (r *Runner) checkDevices(ctx context.Context, devices []device.Device, scope ruleScope,
+	events batch.Events[report.Device],
+) (report.Report, error) {
 	now := r.o.Now()
-	rep, err := batch.Run(ctx, devices, batch.Options[report.Device]{
+	rep, err := batch.Run(ctx, devices, batch.Options[report.Device]{Events: events,
 		Workers: r.o.Workers, Now: r.o.Now,
 		Task: func(ctx context.Context, d device.Device) (report.Device, error) {
-			return r.check(ctx, d, now), nil
+			return r.check(ctx, d, now, scope), nil
 		},
 	})
 	results := make([]report.Device, 0, len(rep.Results))
@@ -144,7 +178,8 @@ func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report,
 			results = append(results, res.Value)
 		}
 	}
-	return report.New(now, r.catalog.Metas(), results), err
+	metas := slices.DeleteFunc(r.catalog.Metas(), func(m assess.Meta) bool { return scope.excluded[m.ID] })
+	return report.New(now, metas, results), err
 }
 
 func (r *Runner) extract(ctx context.Context, d device.Device) Extracted {
@@ -153,6 +188,10 @@ func (r *Runner) extract(ctx context.Context, d device.Device) Extracted {
 	if err != nil {
 		r.o.Logger.WarnContext(ctx, "read configuration", slog.String("device", d.ID), slog.Any("error", err))
 		out.Error = CodeRead
+		var coded interface{ SourceReason() string }
+		if errors.As(err, &coded) {
+			out.SourceReason = coded.SourceReason()
+		}
 		return out
 	}
 	x, ok := r.vendors.For(d, text)
@@ -175,20 +214,27 @@ func (r *Runner) extract(ctx context.Context, d device.Device) Extracted {
 	return out
 }
 
-func (r *Runner) check(ctx context.Context, d device.Device, now time.Time) report.Device {
+func (r *Runner) check(ctx context.Context, d device.Device, now time.Time, scope ruleScope) report.Device {
 	ex := r.extract(ctx, d)
-	out := report.Device{Device: d, Vendor: ex.Vendor, Error: ex.Error, Results: []report.Result{}}
+	out := report.Device{Device: d, Vendor: ex.Vendor, Error: ex.Error, Reason: ex.SourceReason, Results: []report.Result{}}
 	if ex.Error != "" {
 		return out
 	}
 	out.Coverage, out.Issues = ex.Extraction.Coverage, ex.Extraction.Issues
-	resolved, err := r.policy.Resolve(d, now, r.catalog.IDs())
+	resolved, err := r.policy.ResolveFor(d, now, scope.known, scope.selected)
 	if err != nil {
 		r.o.Logger.WarnContext(ctx, "resolve policy", slog.String("device", d.ID), slog.Any("error", err))
 		out.Error = CodePolicy
 		return out
 	}
 	out.Layers, out.ExpiredWaivers = resolved.Layers, resolved.Expired
+	// Apply the selection after resolving policy so every configured rule
+	// still undergoes the engine's normal parameter and severity validation.
+	for id := range scope.excluded {
+		rule := resolved.Policy.Rules[id]
+		rule.Enabled = new(false)
+		resolved.Policy.Rules[id] = rule
+	}
 	engine, err := r.engine(resolved.Policy)
 	if err != nil {
 		r.o.Logger.WarnContext(ctx, "build engine", slog.String("device", d.ID), slog.Any("error", err))
@@ -200,15 +246,27 @@ func (r *Runner) check(ctx context.Context, d device.Device, now time.Time) repo
 		out.Error = CodeCheck
 		return out
 	}
-	out.Rules = a.Rules
+	out.Rules = slices.DeleteFunc(a.Rules, func(o assess.RuleOutcome) bool { return scope.excluded[o.Rule] })
 	for _, f := range a.Findings {
 		res := report.Result{Finding: f}
-		if w, ok := resolved.Waiver(f); ok {
+		if w, ok := r.waiver(resolved, ex.Extraction.Posture, f); ok {
 			res.Waiver = &report.Waiver{ID: w.ID, Reason: w.Reason, Owner: w.Owner, Expires: w.Expires}
 		}
 		out.Results = append(out.Results, res)
 	}
 	return out
+}
+
+// waiver preserves name-based policy subjects for rules that migrated to a
+// safe public locator. Neither report results nor logs receive the old value.
+func (r *Runner) waiver(resolved policy.Resolved, posture *baseline.Posture, f assess.Finding) (policy.Waiver, bool) {
+	rule, _ := r.catalog.Lookup(f.Rule)
+	if migrated, ok := rule.(interface {
+		PreviousWaiverSubject(p *baseline.Posture, f assess.Finding) (kind string, path secret.Secret)
+	}); ok {
+		return resolved.WaiverWithPreviousSubject(f, func() (string, secret.Secret) { return migrated.PreviousWaiverSubject(posture, f) })
+	}
+	return resolved.Waiver(f)
 }
 
 // engine returns the engine for an effective policy, built once per

@@ -15,6 +15,7 @@ import (
 	"github.com/gatework/netops/secret"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/mgmt"
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/baseline/internal/tz"
 )
@@ -45,7 +46,7 @@ func (*Extractor) Vendor() string { return Name }
 
 // Dialect returns the Cisco dialect with block keys masked.
 func (*Extractor) Dialect() config.Dialect {
-	d := config.Cisco()
+	d := mgmt.CiscoDialect()
 	d.Name = Name
 	d.Sensitive = append(d.Sensitive, blockKey)
 	d.Volatile = append(d.Volatile, echo)

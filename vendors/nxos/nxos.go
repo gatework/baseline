@@ -12,6 +12,7 @@ import (
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/mgmt"
 	"github.com/gatework/baseline/internal/token"
 )
 
@@ -33,7 +34,7 @@ func (*Extractor) Vendor() string { return Name }
 
 // Dialect returns the Cisco configuration dialect.
 func (*Extractor) Dialect() config.Dialect {
-	d := config.Cisco()
+	d := mgmt.CiscoDialect()
 	d.Name = Name
 	d.Volatile = append(d.Volatile, echo)
 	return d

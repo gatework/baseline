@@ -1,7 +1,9 @@
 package check_test
 
 import (
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gatework/netops/assess"
@@ -165,6 +167,79 @@ func TestRules_unsupportedFacetSkips(t *testing.T) {
 		if f.Rule == "nac.dot1x" {
 			t.Fatal("nac.dot1x reported on a vendor without 802.1X")
 		}
+	}
+}
+
+func TestCommunityFindingsRedactNames(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.SNMP.Communities = []baseline.Community{
+		{Name: secret.New("PuBliC"), ACL: "2000", Line: 17},
+		{Name: secret.New("Private"), ACL: "2000", Line: 18},
+		{Name: secret.New("Lab-Only-Example"), Write: true, Line: 19},
+	}
+	a := run(t, p, full(t), "rules: {snmp.default_community: {params: {forbidden: [public, private, lab-only-example]}}}")
+	body, err := json.Marshal(a.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"public", "private", "lab-only-example"} {
+		if strings.Contains(strings.ToLower(string(body)), name) {
+			t.Errorf("credential appears in serialized findings")
+		}
+	}
+	subjects := map[assess.RuleID][]string{}
+	for _, f := range a.Findings {
+		subjects[f.Rule] = append(subjects[f.Rule], f.Subject.Key())
+		if len(f.Evidence) != 1 || f.Evidence[0].Line < 17 || f.Evidence[0].Line > 19 {
+			t.Errorf("%s missing source line", f.Rule)
+		}
+	}
+	for rule, want := range map[assess.RuleID][]string{
+		"snmp.default_community": {"line-17", "line-18", "line-19"},
+		"snmp.community_acl":     {"line-19"},
+		"snmp.write_community":   {"write"},
+	} {
+		if got := subjects[rule]; !slices.Equal(got, want) {
+			t.Errorf("%s subjects differ from expected safe identifiers", rule)
+		}
+	}
+}
+
+func TestCommunityWaiverIdentityWithoutUniqueLines(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.SNMP.Communities = []baseline.Community{
+		{Name: secret.New("One"), ACL: "2000"},
+		{Name: secret.New("Two"), ACL: "2000", Line: 8},
+		{Name: secret.New("Three"), ACL: "2000", Line: 8},
+	}
+	a := run(t, p, full(t), "rules: {snmp.default_community: {params: {forbidden: [one, two, three]}}}")
+	cat, _ := check.New()
+	r, _ := cat.Lookup("snmp.default_community")
+	migrate, ok := r.(interface {
+		PreviousWaiverSubject(p *baseline.Posture, f assess.Finding) (kind string, path secret.Secret)
+	})
+	if !ok {
+		t.Fatal("missing waiver migration")
+	}
+	prefix := "device:" + p.Device.Label() + "/"
+	want := map[string]string{
+		"snmp-community-ref:entry-1": "snmp-community:one",
+		"snmp-community-ref:line-8":  "snmp-community:two",
+		"snmp-community-ref:entry-3": "snmp-community:three",
+	}
+	for _, f := range a.Findings {
+		sub := strings.TrimPrefix(f.Subject.String(), prefix)
+		old, exists := want[sub]
+		kind, path := migrate.PreviousWaiverSubject(p, f)
+		if !exists || kind != "snmp-community" || path.Reveal() != prefix+old {
+			t.Fatal("incorrect waiver mapping for a community")
+		}
+		delete(want, sub)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing expected community findings")
 	}
 }
 

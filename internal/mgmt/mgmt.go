@@ -2,11 +2,27 @@ package mgmt
 
 import (
 	"regexp"
+	"slices"
 
+	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 )
+
+var ciscoSNMP = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bsnmp-server\s+community\s+(["'].*)`),
+	regexp.MustCompile(`(?i)\bsnmp-server\s+host\s+\S+\s+(.+)`),
+}
+
+// CiscoDialect masks quoted communities before the base dialect's token
+// masks. Notification commands can omit the version, so only the receiver
+// address is safe to display across IOS and NX-OS variants.
+func CiscoDialect() config.Dialect {
+	d := config.Cisco()
+	d.Sensitive = slices.Concat(ciscoSNMP, d.Sensitive)
+	return d
+}
 
 // Facets are the facets an appliance extractor supports: the management
 // plane without login lines, 802.1X and switch interfaces.

@@ -2,6 +2,7 @@ package panos
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -21,6 +22,8 @@ const Name = "panos"
 
 const aclPermitted = "permitted-ip"
 
+var trapCommunity = regexp.MustCompile(`(?i)\bsnmptrap\b.*?\bcommunity\s+(.+)`)
+
 // Extractor decodes PAN-OS set-format configurations. It is stateless
 // and safe for concurrent use.
 type Extractor struct{}
@@ -35,8 +38,8 @@ func (*Extractor) Vendor() string { return Name }
 func (*Extractor) Dialect() config.Dialect {
 	return config.Dialect{
 		Name: Name,
-		Sensitive: mgmt.Sensitive("phash", "password", "secret", "snmp-community-string", "authpwd", "privpwd",
-			"key", "auth-key", "api-key", "preshared-key"),
+		Sensitive: append(mgmt.Sensitive("phash", "password", "secret", "snmp-community-string", "authpwd", "privpwd",
+			"key", "auth-key", "api-key", "preshared-key"), trapCommunity),
 	}
 }
 

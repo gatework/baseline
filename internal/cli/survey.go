@@ -2,9 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	ncli "github.com/gatework/netops/cli"
 
 	"github.com/gatework/baseline/survey"
 )
@@ -19,7 +22,7 @@ func (a *app) surveyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sel, err := a.selector()
+			sel, err := ncli.DeviceSelector(cmd)
 			if err != nil {
 				return err
 			}
@@ -35,19 +38,15 @@ func (a *app) surveyCmd() *cobra.Command {
 			}
 			s := survey.Build(samples, quorum)
 			out := cmd.OutOrStdout()
-			for _, d := range s.Distributions {
-				consensus := textNoConsensus
-				if d.Reached {
-					consensus = d.Consensus
-				}
-				fmt.Fprintf(out, textDistTitle, d.Check, d.Scope, d.Total, d.Absent, sanitize(consensus), d.Share*100)
-				for _, v := range d.Values[:min(len(d.Values), 5)] {
-					fmt.Fprintf(out, textDistRow, v.Count, sanitize(v.Value), strings.Join(v.Devices, ", "))
-				}
+			if !a.json {
+				renderSurvey(out, s)
 			}
 			body, err := s.Draft()
 			if err != nil {
 				return err
+			}
+			if draft == "-" && a.json {
+				return ncli.WriteCommandResult(cmd, map[string]any{"survey": s, "draft": string(body)}, nil)
 			}
 			if draft == "-" {
 				fmt.Fprintf(out, "\n%s", body)
@@ -56,11 +55,27 @@ func (a *app) surveyCmd() *cobra.Command {
 			if err := a.env.WriteFile(draft, body); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, textDraftSaved, draft)
+			if a.json {
+				return ncli.WriteCommandResult(cmd, map[string]any{"survey": s, "draft_file": draft}, nil)
+			}
+			fmt.Fprintf(out, textDraftSaved, sanitize(draft))
 			return nil
 		},
 	}
 	cmd.Flags().Float64Var(&quorum, "quorum", 0.6, flagQuorum)
 	cmd.Flags().StringVar(&draft, "draft", "policy.draft.yml", flagDraft)
 	return cmd
+}
+
+func renderSurvey(out io.Writer, s survey.Survey) {
+	for _, d := range s.Distributions {
+		consensus := textNoConsensus
+		if d.Reached {
+			consensus = d.Consensus
+		}
+		fmt.Fprintf(out, textDistTitle, d.Check, d.Scope, d.Total, d.Absent, sanitize(consensus), d.Share*100)
+		for _, v := range d.Values[:min(len(d.Values), 5)] {
+			fmt.Fprintf(out, textDistRow, v.Count, sanitize(v.Value), sanitize(strings.Join(v.Devices, ", ")))
+		}
+	}
 }
