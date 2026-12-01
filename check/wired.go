@@ -162,11 +162,15 @@ func (x interfaceIndex) deployment(p *baseline.Posture) baseline.WiredDeployment
 		if i.Kind != baseline.InterfacePhysical && i.Kind != baseline.InterfaceAggregate {
 			continue
 		}
-		i, _ = x.effective(i)
-		if i.Mode == baseline.PortRouted || (!i.Dot1x && i.Control != baseline.ControlUnknown) {
+		if !i.Dot1x && i.Control != baseline.ControlUnknown {
 			continue
 		}
-		if !i.Dot1x || i.Mode == baseline.PortUnknown || len(x.repeated[iface.Key(i.Name)]) > 0 {
+		i, _ = x.effective(i)
+		duplicate := len(x.repeated[iface.Key(i.Name)]) > 0
+		if i.Mode == baseline.PortRouted && !duplicate {
+			continue
+		}
+		if duplicate || !i.Dot1x || i.Mode == baseline.PortUnknown {
 			d.Status, d.Reason = baseline.PortsUnknown, "partial_config"
 			continue
 		}

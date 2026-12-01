@@ -237,6 +237,7 @@ func TestWiredDeploymentScope(t *testing.T) {
 		{"supplicant only", "feature dot1x\n" + port + seed + " dot1x pae supplicant\n", "", report.StatusNotApplicable, report.StatusNotApplicable, "no_dot1x_interface"},
 		{"routed authenticator", "feature dot1x\ninterface Ethernet1/1\n no switchport\n" + seed + sibling, "", report.StatusNotApplicable, report.StatusNotApplicable, "no_dot1x_interface"},
 		{"unknown authenticator", port + " dot1x pae future-role\n", "", report.StatusIncomplete, report.StatusIncomplete, "partial_config"},
+		{"conflicting interface blocks", "interface Ethernet1/1\n no switchport\n dot1x pae authenticator\n" + port, "", report.StatusIncomplete, report.StatusIncomplete, "partial_config"},
 		{"global off", "no feature dot1x\n" + port + seed + sibling, "", report.StatusFail, report.StatusFail, ""},
 		{"port rule disabled", port + seed, "disable: [nac.ports]", report.StatusFail, report.StatusDisabled, ""},
 		{"global rule disabled", port + seed, "disable: [nac.dot1x]", report.StatusDisabled, report.StatusFail, ""},
