@@ -46,6 +46,7 @@ type Env struct {
 }
 
 type app struct {
+	envFile       string
 	environment   string
 	live, offline bool
 	noSettings    bool
@@ -89,6 +90,7 @@ func (a *app) root() *cobra.Command {
 		SilenceUsage: true, SilenceErrors: true,
 	}
 	f := root.PersistentFlags()
+	f.StringVar(&a.envFile, "env-file", "", "设备凭据文件")
 	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
 	f.BoolVar(&a.offline, "offline", false, "只读取本地证据")
 	f.BoolVar(&a.live, "live", false, "实时读取运行配置")
@@ -143,7 +145,7 @@ func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 		} else if a.offline {
 			mode = cache.ModeOffline
 		}
-		return bootstrap.BuildEnvironment(ctx, c, nboot.Env{App: "baseline", Home: a.env.Home, Environ: a.env.Environ}, a.environment, mode, logger)
+		return bootstrap.BuildEnvironment(ctx, c, nboot.Env{App: "baseline", Home: a.env.Home, Environ: a.env.Environ}, a.environment, a.envFile, mode, logger)
 	}
 	return bootstrap.Build(c, logger)
 }

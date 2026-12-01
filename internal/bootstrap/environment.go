@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -61,7 +62,7 @@ func (s *networkSource) Counts() backup.Counts {
 
 // BuildEnvironment wires the shared inventory and configuration archive into
 // the same baseline runner used for backup directories.
-func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, name string, mode cache.Mode, logger *slog.Logger) (*App, error) {
+func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, name, envFile string, mode cache.Mode, logger *slog.Logger) (*App, error) {
 	profile, err := env.ReadEnvironment(ctx, name, c.Environment)
 	if err != nil {
 		return nil, err
@@ -69,6 +70,7 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, name string,
 	if profile == nil {
 		return nil, fmt.Errorf("baseline: no configured environment")
 	}
+	profile.EnvFile = cmp.Or(envFile, profile.EnvFile)
 	configs, err := ncboot.OpenConfigurations(ctx, env, *profile)
 	if err != nil {
 		return nil, err

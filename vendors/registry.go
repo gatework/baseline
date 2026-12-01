@@ -61,15 +61,18 @@ func New(aliases map[string]string) *Registry {
 // Names returns the extractor names, sorted.
 func (r *Registry) Names() []string { return slices.Sorted(maps.Keys(r.byName)) }
 
-// For returns the extractor for d: by its vendor key, else by recognizing
+// For returns the extractor for d: by vendor key, then connection platform, then by recognizing
 // text.
 func (r *Registry) For(d device.Device, text string) (baseline.Extractor, bool) {
-	if name, ok := r.aliases[strings.ToLower(d.Vendor)]; ok {
-		x, ok := r.byName[name]
-		return x, ok
-	}
-	if x, ok := r.byName[strings.ToLower(d.Vendor)]; ok {
-		return x, true
+	for _, key := range []string{d.Vendor, d.Platform} {
+		key = strings.ToLower(key)
+		if name, ok := r.aliases[key]; ok {
+			x, ok := r.byName[name]
+			return x, ok
+		}
+		if x, ok := r.byName[key]; ok {
+			return x, true
+		}
 	}
 	x, ok := r.byName[detect(text)]
 	return x, ok
