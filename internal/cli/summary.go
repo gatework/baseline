@@ -113,6 +113,15 @@ func renderHealth(out io.Writer, rep report.Report, s report.Summary, o checkOpt
 	if s.Checks.MissingEvidence > 0 {
 		fmt.Fprintf(out, "证据不足 %d 项设备检查\n", s.Checks.MissingEvidence)
 	}
+	var partialFailures int
+	for _, d := range rep.Devices {
+		if d.Verification.Compliance == report.Noncompliant && !d.Verification.Complete {
+			partialFailures++
+		}
+	}
+	if partialFailures > 0 {
+		fmt.Fprintf(out, "已确认不合规且检查不完整的设备 %d 台\n", partialFailures)
+	}
 }
 
 func renderPriorities(out io.Writer, rep report.Report) error {
@@ -132,10 +141,15 @@ func renderPriorities(out io.Writer, rep report.Report) error {
 
 func renderDetails(out io.Writer, rep report.Report, limit int) error {
 	fmt.Fprintln(out)
-	t := term.NewTable("检查项 ID", "默认严重级", "未通过", "豁免", "通过", "未评估", "停用", "错误", "检查内容")
+	statuses := report.Statuses()
+	columns := []string{"检查项 ID", "默认严重级"}
+	for _, status := range statuses {
+		columns = append(columns, status.Chinese())
+	}
+	t := term.NewTable(append(columns, "检查内容")...)
 	for _, s := range rep.ByCheck() {
 		row := []string{string(s.Check.ID), s.Check.Severity.String()}
-		for _, status := range report.Statuses() {
+		for _, status := range statuses {
 			row = append(row, strconv.Itoa(s.Counts[status]))
 		}
 		t.Add(append(row, s.Check.Title)...)

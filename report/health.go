@@ -87,8 +87,7 @@ func (d Device) Health(checks []Check) Health {
 		h.Errors = len(checks)
 		return h
 	}
-	statuses := d.CheckStatuses(checks)
-	for _, status := range statuses {
+	for _, status := range d.CheckStatuses(checks) {
 		switch status {
 		case StatusPass:
 			h.Passed++
@@ -100,13 +99,11 @@ func (d Device) Health(checks []Check) Health {
 			h.Disabled++
 		case StatusError:
 			h.Errors++
-		case StatusIncomplete, StatusNotApplicable, StatusUnsupported:
-			h.Unsupported++
-		}
-	}
-	for _, rule := range d.Rules {
-		if _, included := statuses[rule.Rule]; included && d.outcome(rule) == StatusIncomplete {
+		case StatusIncomplete:
 			h.MissingEvidence++
+			h.Unsupported++
+		case StatusNotApplicable, StatusUnsupported:
+			h.Unsupported++
 		}
 	}
 	return h

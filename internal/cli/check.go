@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -189,13 +190,17 @@ func (r checkResult) render(cmd *cobra.Command, o checkOptions) error {
 	}
 	switch o.format {
 	case "json":
-		return ncli.WriteCommandResult(cmd, r, nil)
+		return writeResult(cmd, r)
 	case "matrix":
 		return runError(renderMatrix(out, r.Report))
 	default:
+		b := bufio.NewWriter(out)
 		if !r.Evidence.Newest.IsZero() {
-			fmt.Fprintf(out, "配置观测时间 %s 至 %s\n", r.Evidence.Oldest.Local().Format("2006-01-02 15:04:05"), r.Evidence.Newest.Local().Format("2006-01-02 15:04:05"))
+			fmt.Fprintf(b, "配置观测时间 %s 至 %s\n", r.Evidence.Oldest.Local().Format("2006-01-02 15:04:05"), r.Evidence.Newest.Local().Format("2006-01-02 15:04:05"))
 		}
-		return renderSummary(out, r.Report, r.Summary, o)
+		if err := renderSummary(b, r.Report, r.Summary, o); err != nil {
+			return runError(err)
+		}
+		return runError(b.Flush())
 	}
 }

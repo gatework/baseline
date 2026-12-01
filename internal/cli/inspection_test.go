@@ -229,6 +229,10 @@ func TestExplainKnownViolationWithPartialConfiguration(t *testing.T) {
 			t.Errorf("%s: missing issue on line %d", tc.rule, tc.issueLine)
 		}
 	}
+	code, out, errs := runStreams(t, "check", "--no-settings", "-s", dir, "--select", "LAB-CN", "--check", "line.vty_ssh_only,text.comware.password_recovery")
+	if code != cli.ExitIncomplete || !strings.Contains(out, "不适用 1") || !strings.Contains(out, "已确认不合规且检查不完整的设备 1 台") {
+		t.Fatalf("partial finding and unrelated unsupported rule: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
 }
 
 func TestWiredDeploymentScope(t *testing.T) {

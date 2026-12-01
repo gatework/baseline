@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -49,10 +50,10 @@ func (a *app) checksCmd() *cobra.Command {
 				table.Add(string(id), d.Severity.String(), dimensions(d.Requires), d.Title)
 			}
 			if a.json {
-				return ncli.WriteCommandResult(cmd, checks, nil)
+				return writeResult(cmd, checks)
 			}
 			_, err = table.Render(cmd.OutOrStdout(), 0)
-			return err
+			return runError(err)
 		},
 	}
 	cmd.Flags().BoolVar(&listTopics, "topics", false, "列出可选专项及检查项数")
@@ -77,10 +78,10 @@ func (a *app) renderTopics(cmd *cobra.Command, ids []assess.RuleID) error {
 		t.Add(name, strconv.Itoa(counts[name]), topicNames[name])
 	}
 	if a.json {
-		return ncli.WriteCommandResult(cmd, rows, nil)
+		return writeResult(cmd, rows)
 	}
 	_, err := t.Render(cmd.OutOrStdout(), 0)
-	return err
+	return runError(err)
 }
 
 type checkDescription struct {
@@ -136,12 +137,12 @@ func (a *app) explainCmd() *cobra.Command {
 				}
 			}
 			if a.json {
-				return ncli.WriteCommandResult(cmd, struct {
+				return writeResult(cmd, struct {
 					checkDescription
 					Effective *effectiveRule `json:"effective,omitempty"`
-				}{describeCheck(m), e}, nil)
+				}{describeCheck(m), e})
 			}
-			w := cmd.OutOrStdout()
+			w := bufio.NewWriter(cmd.OutOrStdout())
 			fmt.Fprintf(w, textCheckMeta, m.ID, sanitize(m.Title), m.Severity, m.Category, dimensions(m.Requires))
 			for _, p := range m.Params {
 				fmt.Fprintf(w, textParam, p.Name(), p.Kind())
@@ -153,7 +154,7 @@ func (a *app) explainCmd() *cobra.Command {
 				}
 				fmt.Fprintf(w, textResolved, sanitize(e.Device.Label()), e.Enabled, e.Severity, sanitize(strings.Join(e.Layers, " > ")), params)
 			}
-			return nil
+			return runError(w.Flush())
 		},
 	}
 	cmd.Flags().StringVar(&name, "device", "", flagDevice)

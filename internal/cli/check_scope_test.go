@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -20,6 +21,29 @@ import (
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/baseline/report"
 )
+
+func TestAuditOutputFailure(t *testing.T) {
+	t.Parallel()
+	reader, out := io.Pipe()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	for _, cmd := range [][]string{
+		{"check", "--check", "ntp.servers", "--format", "table"},
+		{"report", "--check", "ntp.servers", "--format", "json"},
+		{"check", "--check", "ntp.servers", "--format", "matrix"},
+		{"checks"}, {"checks", "--topics", "--json"},
+		{"explain", "ntp.servers"}, {"explain", "ntp.servers", "--json"},
+	} {
+		var diag bytes.Buffer
+		args := append([]string{"--no-settings", "--source", fixtures, "--select", "192.0.2.11"}, cmd...)
+		code := cli.Run(t.Context(), args, cli.Env{Stdout: out, Stderr: &diag})
+		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
+			t.Errorf("%v: exit %d, stderr %q", cmd, code, diag.String())
+		}
+	}
+}
 
 func TestCheckAndStatusAgreeOnChangedBackup(t *testing.T) {
 	t.Parallel()
@@ -119,6 +143,12 @@ func TestDefaultAndDetailedReport(t *testing.T) {
 	}
 	code, out = run(t, append(base, "--limit", "1")...)
 	if code != cli.ExitIncomplete || !strings.Contains(out, "未豁免问题（显示 1 /") || strings.Count(out, "LAB9-GONE") != 1 {
+		t.Fatal(code, out)
+	}
+	code, out = run(t, append(base, "--select", "192.0.2.11", "--check", "ntp.servers", "--details")...)
+	table := strings.Join(strings.Fields(out), " ")
+	if code != cli.ExitOK || !strings.Contains(table, "停用 不适用 检查不完整 错误 检查内容") ||
+		!strings.Contains(table, "ntp.servers medium 0 0 1 0 0 0 0 0 NTP 服务器") {
 		t.Fatal(code, out)
 	}
 }
