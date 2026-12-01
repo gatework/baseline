@@ -121,3 +121,40 @@ func TestRun_helpIsChinese(t *testing.T) {
 		t.Errorf("usage error: %d %s", code, out)
 	}
 }
+
+func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".gatework", "environments")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"lab.yml":     "inventory: devices.yml\nenv_file: absent.env\n",
+		"devices.yml": "devices:\n  - {id: north1, mgmt: 192.0.2.1, platform: cisco_nxos, site: north}\n  - {id: south1, mgmt: 192.0.2.2, platform: cisco_nxos, site: south}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"check", "--json"}, {"coverage"}, {"survey"}} {
+		var out, diag bytes.Buffer
+		code := cli.Run(t.Context(), append(args, "--environment", "lab", "--offline", "--select", "site=north"), cli.Env{Home: home, Stdout: &out, Stderr: &diag, WriteFile: func(string, []byte) error { t.Fatal("incomplete evidence wrote a draft"); return nil }})
+		if code != cli.ExitIncomplete {
+			t.Fatalf("%s: exit %d: %s", args[0], code, diag.String())
+		}
+		if args[0] == "check" {
+			var doc struct {
+				Freshness map[string]json.RawMessage
+				Result    struct {
+					Source struct{ Selected, Missing int }
+				}
+			}
+			if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if len(doc.Freshness) != 1 || doc.Freshness["north1"] == nil || doc.Result.Source.Selected != 1 || doc.Result.Source.Missing != 1 {
+				t.Fatalf("incorrect selected evidence: %+v", doc)
+			}
+		}
+	}
+}

@@ -45,6 +45,10 @@ func (a *app) surveyCmd() *cobra.Command {
 					fmt.Fprintf(out, textDistRow, v.Count, sanitize(v.Value), strings.Join(v.Devices, ", "))
 				}
 			}
+			if len(samples) == 0 || len(samples) != len(xs) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "读取 %d/%d 台设备，跳过策略草稿生成\n", len(samples), len(xs))
+				return errIncomplete
+			}
 			body, err := s.Draft()
 			if err != nil {
 				return err

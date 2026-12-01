@@ -34,7 +34,7 @@ func (a *app) coverageCmd() *cobra.Command {
 			}
 			devices := make([]report.Device, 0, len(xs))
 			for _, x := range xs {
-				devices = append(devices, report.Device{Device: x.Device, Vendor: cmp.Or(x.Vendor, x.Error),
+				devices = append(devices, report.Device{Device: x.Device, Vendor: cmp.Or(x.Vendor, x.Error), Error: x.Error,
 					Coverage: x.Extraction.Coverage, Issues: x.Extraction.Issues})
 			}
 			rep := report.New(a.env.Now(), nil, devices)
@@ -54,7 +54,9 @@ func (a *app) coverageCmd() *cobra.Command {
 				}
 				fmt.Fprintf(tw, "%s\t%d\t%s\n", row.Vendor, row.Devices, strings.Join(cells, "\t"))
 			}
-			tw.Flush()
+			if err := tw.Flush(); err != nil {
+				return err
+			}
 			for _, row := range rows {
 				if len(row.Issues) == 0 {
 					continue
@@ -66,6 +68,9 @@ func (a *app) coverageCmd() *cobra.Command {
 				for _, k := range keys[:min(len(keys), 20)] {
 					fmt.Fprintf(out, textIssueRow, row.Issues[k], sanitize(k))
 				}
+			}
+			if len(rep.Failed()) > 0 {
+				return errIncomplete
 			}
 			return nil
 		},
