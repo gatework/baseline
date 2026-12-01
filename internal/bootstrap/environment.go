@@ -13,7 +13,6 @@ import (
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/failure"
-
 	"github.com/gatework/netops/store/backup"
 )
 
@@ -28,6 +27,7 @@ func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
 	for _, d := range devices {
 		src := report.Source{Status: backup.StatusAvailable}
 		targets = append(targets, workflow.Target{Device: d, Source: src, Read: func(ctx context.Context) (string, report.Source, error) {
+			src := src
 			obs, err := s.configs.Read(ctx, d, s.mode)
 			if err != nil {
 				src.Status, src.Reason = backup.StatusMissing, string(failure.Primary(err))
