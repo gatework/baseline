@@ -1,7 +1,5 @@
 package baseline
 
-import "slices"
-
 // PortMode is the layer-2 role of an interface.
 type PortMode string
 
@@ -59,17 +57,31 @@ func (i Interface) EndHost() bool {
 type NAC struct {
 	Dot1x   bool `json:"dot1x"`    // enabled globally
 	MACAuth bool `json:"mac_auth"` // enabled globally
-	// Domains are the authentication domains used by 802.1X/MAC
-	// authentication, globally or on ports, deduplicated in order.
-	Domains []string `json:"domains,omitempty"`
-	// Method is the 802.1X authentication method (eap, chap, pap).
+	// Bindings are the active authentication domains resolved by the
+	// extractor. Disabled ports and unbound WLAN templates are excluded.
+	Bindings []NACDomain `json:"bindings,omitempty"`
+	// Method is the global wired 802.1X authentication method (eap, chap, pap).
 	Method string `json:"method,omitempty"`
 	Line   int    `json:"line,omitempty"`
 }
 
-// AddDomain records domain once.
-func (n *NAC) AddDomain(domain string) {
-	if domain != "" && !slices.Contains(n.Domains, domain) {
-		n.Domains = append(n.Domains, domain)
+// NACDomain identifies where an effective access authentication domain is used.
+// Binding identifies the global setting, interface or WLAN service template.
+// An empty Domain means the active authenticator lacks a pinned domain.
+type NACDomain struct {
+	Domain      string `json:"domain,omitempty"`
+	Method      string `json:"method,omitempty"`
+	Binding     string `json:"binding,omitempty"`
+	Line        int    `json:"line,omitempty"`         // effective domain declaration
+	EnableLine  int    `json:"enable_line,omitempty"`  // WLAN template enablement
+	BindingLine int    `json:"binding_line,omitempty"` // one radio binding the template
+}
+
+// DomainBindings returns the active wired and WLAN authentication paths.
+// A globally active authenticator with no assigned domain is observable.
+func (n NAC) DomainBindings() []NACDomain {
+	if len(n.Bindings) == 0 && (n.Dot1x || n.MACAuth) {
+		return []NACDomain{{Binding: "global", Line: n.Line}}
 	}
+	return n.Bindings
 }

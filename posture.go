@@ -58,11 +58,31 @@ type Logging struct {
 
 // Time is the clock configuration.
 type Time struct {
-	NTPState State    `json:"ntp_state"`
-	NTP      []Server `json:"ntp,omitempty"`
-	Source   string   `json:"source,omitempty"`
-	Auth     bool     `json:"auth,omitempty"`
-	Timezone Timezone `json:"timezone"`
+	NTPState   State    `json:"ntp_state"`
+	NTP        []Server `json:"ntp,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	SourceLine int      `json:"source_line,omitempty"`
+	Auth       bool     `json:"auth,omitempty"`
+	Timezone   Timezone `json:"timezone"`
+}
+
+// Sources returns each NTP peer with its effective source. A peer override
+// takes precedence over the global interface. With no peers, the sole
+// entry represents the global setting. Line identifies the peer statement,
+// or the global source statement when there is no peer.
+func (t Time) Sources() []Server {
+	if len(t.NTP) == 0 {
+		return []Server{{Source: t.Source, Line: t.SourceLine, SourceLine: t.SourceLine}}
+	}
+	out := Ordered(t.NTP)
+	for i := range out {
+		if out[i].Source == "" {
+			out[i].Source, out[i].SourceLine = t.Source, t.SourceLine
+		} else {
+			out[i].SourceLine = out[i].Line
+		}
+	}
+	return out
 }
 
 // Timezone is the configured time zone. Vendors spell zone names freely

@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"regexp"
 	"strings"
+
+	"github.com/gatework/baseline/internal/workflow"
 )
 
 // usageErrors translates cobra's and pflag's usage errors, which are
@@ -23,6 +26,9 @@ var usageErrors = []struct {
 // errText renders an error for the terminal: usage errors in Chinese with
 // a hint, everything else with the error prefix.
 func errText(err error) string {
+	if errors.Is(err, workflow.ErrNoTargets) {
+		return errPrefix + errNoTargets
+	}
 	msg := err.Error()
 	for _, u := range usageErrors {
 		if u.re.MatchString(msg) {

@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +45,7 @@ func serviceRules() []Rule {
 				return enabled(in.Model, in.Model.Services.SSH.State, "SSH", fixService)
 			}),
 		assess.Check(meta("service.ssh_acl", titleServiceSSHACL, assess.SeverityHigh, assess.CategorySecurity,
-			facets(baseline.FacetService, baseline.FacetACL)), sshACL),
+			facets(baseline.FacetService, baseline.FacetACL, baseline.FacetSSHAccess)), sshACL),
 	}
 }
 
@@ -137,7 +138,7 @@ func consoleAuth(in Input) []assess.Finding {
 // that accepts SSH has one; every referenced ACL must be defined.
 func sshACL(in Input) []assess.Finding {
 	p := in.Model
-	if !p.Services.SSH.State.Enabled() {
+	if !p.Services.SSH.State.Enabled() || p.SSHAccess() == baseline.AccessUnavailable {
 		return nil
 	}
 	sub := device(p).Child("service", "ssh")
@@ -151,12 +152,20 @@ func sshACL(in Input) []assess.Finding {
 		case l.ACL == "":
 			bare = append(bare, lineName(l))
 		case !p.HasACL(l.ACL):
-			out = append(out, found(p, lineSubject(p, l), l.Line, fixService, detailACLUndefined, l.ACL))
+			out = append(out, found(p, lineSubject(p, l), cmp.Or(l.ACLLine, l.Line), fixService, detailACLUndefined, l.ACL))
 		}
 	}
+	line := cmp.Or(p.Services.SSH.AccessLine, p.Services.SSH.Line)
 	switch acl := p.Services.SSH.ACL; {
 	case acl != "" && !p.HasACL(acl):
-		out = append(out, found(p, sub, p.Services.SSH.Line, fixService, detailACLUndefined, acl))
+		out = append(out, found(p, sub, line, fixService, detailACLUndefined, acl))
+	case p.SSHAccess() == baseline.AccessUnrestricted:
+		f := found(p, sub, line, fixService, detailSSHUnrestricted)
+		f.Expected, f.Actual = string(baseline.AccessRestricted), string(baseline.AccessUnrestricted)
+		if listener := p.Services.SSH.Line; listener > 0 && listener != line {
+			f.Evidence = append(f.Evidence, sourceRef(p, listener))
+		}
+		out = append(out, f)
 	case acl == "" && len(bare) > 0:
 		out = append(out, found(p, sub, p.Services.SSH.Line, fixService, detailSSHNoACL, strings.Join(bare, ", ")))
 	}

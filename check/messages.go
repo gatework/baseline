@@ -67,7 +67,7 @@ const (
 	detailSourceMismatch  = "源接口 %s 不符合 %s"
 	detailTimezoneUnset   = "未配置时区"
 	detailTimezone        = "时区 %s 偏移 %s，期望 %s"
-	detailCommunity       = "团体 %s"
+	detailCommunity       = "命中策略禁止的 SNMP 团体名"
 	detailWriteCommunity  = "存在可写团体"
 	detailCommunityNoACL  = "团体未绑定 ACL（第 %d 行）"
 	detailCommunityBadACL = "团体绑定的 ACL %s 未定义"
@@ -81,13 +81,15 @@ const (
 	detailIdleLong        = "%s 空闲超时 %s 超过 %d 分钟"
 	detailConsoleNone     = "%s 无认证"
 	detailServiceEnabled  = "%s 已启用"
+	detailSSHUnrestricted = "启用的 SSH 管理入口允许任意来源"
 	detailSSHNoACL        = "SSH 服务与 %s 均未绑定 ACL"
 	detailACLUndefined    = "引用的 ACL %s 未定义"
 	detailAccount         = "账户 %s"
 	detailAccountPlain    = "账户 %s 密码可逆或明文"
 	detailAccountNoPass   = "账户 %s 未设置密码" //nolint:gosec // operator text, not a credential
 	detailAccountServices = "账户 %s 允许 %s"
-	detailPorts           = "%d 个端口：%s"
+	detailPorts           = "%d 个端口需要整改"
+	detailDomainUnset     = "启用的接入认证未指定认证域，期望 %s"
 	detailDomain          = "认证域 %s，期望 %s"
 	detailMethod          = "认证方式 %s，期望 %s"
 )
@@ -106,4 +108,17 @@ const (
 	textRuleTitle = "厂商最佳实践：%s"
 	textMissing   = "缺少必需配置 %s"
 	textForbidden = "存在禁止配置"
+)
+
+const (
+	valueConfigured = "已配置"
+	valueUnset      = "未配置"
+	paramOrder      = "可选 strict、primary、any"
+	paramOffset     = "需要带正负号的 UTC 偏移，如 +08:00"
+	paramCount      = "需要可表示的非负整数"
+	paramTimeout    = "需要可表示的正整数分钟数"
+	paramProtocol   = "可选 tacacs、radius 或空值"
+	paramMethod     = "可选 eap、pap、chap 或空值"
+	paramGlob       = "通配模式无效"
+	paramVLAN       = "VLAN 应为 1 至 4094 的十进制编号"
 )

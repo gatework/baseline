@@ -70,7 +70,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, undo bool) {
 		}
 	case undo:
 	case w.Prefix("ntp-service", "source"):
-		t.Source = w.At(2)
+		t.Source, t.SourceLine = w.At(2), n.Line.Number
 	case w.Prefix("ntp-service", "authentication", "enable"):
 		t.Auth = true
 	case w.Prefix("ntp-service", "authentication-keyid"), w.Prefix("ntp-service", "reliable"):

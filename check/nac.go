@@ -1,17 +1,17 @@
 package check
 
 import (
+	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 )
-
-// maxListed bounds the ports named in one aggregated finding.
-const maxListed = 10
 
 func nacRules() []Rule {
 	f := facets(baseline.FacetNAC)
@@ -80,37 +80,57 @@ func nacPorts(in Input) []assess.Finding {
 func ports(in Input, kind string, bad func(baseline.Interface) bool) []assess.Finding {
 	p := in.Model
 	exempt := in.Params.List("exempt_descriptions")
-	var names []string
-	line := 0
+	f := assess.Finding{Subject: device(p).Child("ports", kind), Remediation: &assess.Remediation{Summary: fixInterface}}
 	for _, i := range p.Interfaces {
-		if !bad(i) || (i.Description != "" && anyGlob(exempt, i.Description)) {
-			continue
+		if bad(i) && (i.Description == "" || !anyGlob(exempt, i.Description)) {
+			f.Fields = append(f.Fields, evidence.Field{Key: "interface", Value: i.Name})
+			f.Evidence = append(f.Evidence, sourceRef(p, i.Line))
 		}
-		if line == 0 {
-			line = i.Line
-		}
-		names = append(names, i.Name)
 	}
-	if len(names) == 0 {
+	if len(f.Fields) == 0 {
 		return nil
 	}
-	f := found(p, device(p).Child("ports", kind), line, fixInterface, detailPorts, len(names), truncated(names, maxListed))
-	f.Actual = strconv.Itoa(len(names))
+	f.Actual = strconv.Itoa(len(f.Fields))
+	f.Detail = fmt.Sprintf(detailPorts, len(f.Fields))
 	return []assess.Finding{f}
 }
 
 func nacDomain(in Input) []assess.Finding {
 	p := in.Model
 	want := in.Params.Text("domain")
-	if want == "" || (!p.NAC.Dot1x && !p.NAC.MACAuth) {
+	if want == "" {
 		return nil
 	}
+	// Keep one finding per unexpected domain, with all of its affected
+	// bindings. This also covers an enabled authenticator with no domain.
+	byDomain := make(map[string]int)
 	var out []assess.Finding
-	for _, d := range p.NAC.Domains {
-		if !strings.EqualFold(d, want) {
-			f := found(p, device(p).Child("nac-domain", d), p.NAC.Line, fixNAC, detailDomain, d, want)
-			f.Expected, f.Actual = want, d
+	for _, b := range p.NAC.DomainBindings() {
+		if strings.EqualFold(b.Domain, want) {
+			continue
+		}
+		key := strings.ToLower(b.Domain)
+		i, ok := byDomain[key]
+		if !ok {
+			sub := device(p).Child("nac", "domain")
+			if b.Domain != "" {
+				sub = device(p).Child("nac-domain", b.Domain)
+			}
+			f := found(p, sub, 0, fixNAC, detailDomain, b.Domain, want)
+			if b.Domain == "" {
+				f.Detail = fmt.Sprintf(detailDomainUnset, want)
+			}
+			f.Expected, f.Actual = want, cmp.Or(b.Domain, valueUnset)
+			i = len(out)
+			byDomain[key] = i
 			out = append(out, f)
+		}
+		out[i].Fields = append(out[i].Fields, evidence.Field{Key: "binding", Value: strings.TrimSpace(b.Method + " " + b.Binding)})
+		out[i].Evidence = append(out[i].Evidence, sourceRef(p, b.Line))
+		for _, line := range []int{b.EnableLine, b.BindingLine} {
+			if line > 0 && line != b.Line {
+				out[i].Evidence = append(out[i].Evidence, sourceRef(p, line))
+			}
 		}
 	}
 	return out

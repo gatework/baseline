@@ -50,7 +50,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 		}
 		t.NTP = append(t.NTP, s)
 	case w.Prefix("ntp", "source-interface"), w.Prefix("ntp", "source"):
-		t.Source = w.At(2)
+		t.Source, t.SourceLine = w.At(2), n.Line.Number
 	case w.Prefix("ntp", "authenticate"):
 		t.Auth = true
 	case slices.Contains(ntpIgnored, w.At(1)):

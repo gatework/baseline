@@ -2,7 +2,6 @@ package check
 
 import (
 	"context"
-	"slices"
 
 	"github.com/gatework/netops/assess"
 
@@ -11,7 +10,7 @@ import (
 
 func aaaRules() []Rule {
 	// Lines only name method sets; without them the default set applies.
-	aaa := facets(baseline.FacetAAA)
+	aaa := facets(baseline.FacetAAA, baseline.FacetManagementPaths)
 	return []Rule{
 		assess.Check(meta("aaa.login_remote", titleAAALogin, assess.SeverityHigh, assess.CategorySecurity, aaa,
 			assess.Text("protocol", "")), loginRemote),
@@ -30,49 +29,17 @@ func aaaRules() []Rule {
 	}
 }
 
-// managed is a management method set with the subject to report it under.
-type managed struct {
-	set     baseline.MethodSet
-	subject assess.Subject
-	found   bool
-	name    string
-}
-
-// managementSets returns the distinct method sets that usable VTY lines
-// use, or the default set when the device has no such line.
-func managementSets(p *baseline.Posture) []managed {
-	var names []string
-	for _, l := range p.LinesOf(baseline.LineVTY) {
-		if name := l.MethodSet; l.Usable() && !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		names = []string{""}
-	}
-	out := make([]managed, 0, len(names))
-	for _, name := range names {
-		set, ok := p.AAA.Management(name)
-		label := name
-		if label == "" {
-			label = p.AAA.Default
-		}
-		out = append(out, managed{set: set, found: ok, name: label, subject: device(p).Child("aaa", label)})
-	}
-	return out
-}
-
 func loginRemote(in Input) []assess.Finding {
 	p := in.Model
 	var out []assess.Finding
-	for _, m := range managementSets(p) {
+	for _, m := range p.ManagementPaths() {
 		switch {
-		case !m.found:
-			out = append(out, found(p, m.subject, 0, fixAAA, detailNoManagementSet, m.name))
-		case !m.set.Login.Remote():
-			out = append(out, found(p, m.subject, m.set.Line, fixAAA, detailLoginLocal, m.set.Login))
-		case in.Params.Text("protocol") != "" && m.set.Login[0].Protocol != in.Params.Text("protocol"):
-			out = append(out, found(p, m.subject, m.set.Line, fixAAA, detailLoginProtocol, m.set.Login, in.Params.Text("protocol")))
+		case !m.Found:
+			out = append(out, found(p, device(p).Child("aaa", m.Name), 0, fixAAA, detailNoManagementSet, m.Name))
+		case !m.Set.Login.Remote():
+			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailLoginLocal, m.Set.Login))
+		case in.Params.Text("protocol") != "" && m.Set.Login[0].Protocol != in.Params.Text("protocol"):
+			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailLoginProtocol, m.Set.Login, in.Params.Text("protocol")))
 		}
 	}
 	return out
@@ -81,20 +48,20 @@ func loginRemote(in Input) []assess.Finding {
 func loginFallback(in Input) []assess.Finding {
 	p := in.Model
 	var out []assess.Finding
-	for _, m := range managementSets(p) {
-		if !m.found {
+	for _, m := range p.ManagementPaths() {
+		if !m.Found {
 			continue
 		}
 		for _, l := range []struct {
 			name string
 			list baseline.MethodList
-		}{{"login", m.set.Login}, {"authorization", m.set.Authorization}, {"command", m.set.Commands}} {
+		}{{"login", m.Set.Login}, {"authorization", m.Set.Authorization}, {"command", m.Set.Commands}} {
 			if l.list.Has(baseline.MethodNone) {
-				out = append(out, found(p, m.subject, m.set.Line, fixAAA, detailMethodNone, l.name, l.list))
+				out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailMethodNone, l.name, l.list))
 			}
 		}
-		if m.set.Login.Remote() && !m.set.Login.Has(baseline.MethodLocal) {
-			out = append(out, found(p, m.subject, m.set.Line, fixAAA, detailNoFallback, m.set.Login))
+		if m.Set.Login.Remote() && !m.Set.Login.Has(baseline.MethodLocal) {
+			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNoFallback, m.Set.Login))
 		}
 	}
 	return out
@@ -120,9 +87,9 @@ func lineSwitch(p *baseline.Posture, name string, list func(baseline.MethodSet) 
 	on func(baseline.Line) bool, switchName string,
 ) []assess.Finding {
 	var out []assess.Finding
-	for _, m := range managementSets(p) {
-		if m.found && !list(m.set).Remote() {
-			out = append(out, found(p, m.subject, m.set.Line, fixAAA, detailNotRemote, name, list(m.set)))
+	for _, m := range p.ManagementPaths() {
+		if m.Found && !list(m.Set).Remote() {
+			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNotRemote, name, list(m.Set)))
 		}
 	}
 	for _, l := range p.LinesOf(baseline.LineVTY) {
@@ -140,12 +107,12 @@ func aaaServers(_ context.Context, in Input) ([]assess.Finding, error) {
 	}
 	p := in.Model
 	var out []assess.Finding
-	for _, m := range managementSets(p) {
-		if !m.found {
+	for _, m := range p.ManagementPaths() {
+		if !m.Found {
 			continue
 		}
-		servers := p.AAA.Servers(m.set.Login, "authentication")
-		out = append(out, serverFindings(p, m.subject, firstLine(servers), fixAAA, spec, baseline.Hosts(servers))...)
+		servers := p.AAA.Servers(m.Set.Login, "authentication")
+		out = append(out, serverFindings(p, device(p).Child("aaa", m.Name), firstLine(servers), fixAAA, spec, baseline.Hosts(servers))...)
 	}
 	return out, nil
 }
@@ -175,14 +142,14 @@ func serverKey(in Input) []assess.Finding {
 	p := in.Model
 	var out []assess.Finding
 	seen := map[string]bool{}
-	for _, m := range managementSets(p) {
-		if !m.found {
+	for _, m := range p.ManagementPaths() {
+		if !m.Found {
 			continue
 		}
-		for _, s := range p.AAA.Servers(m.set.Login, "authentication") {
+		for _, s := range p.AAA.Servers(m.Set.Login, "authentication") {
 			if !s.Keyed && !seen[s.Host] {
 				seen[s.Host] = true
-				out = append(out, found(p, m.subject, s.Line, fixAAA, detailNoKey, s.Host))
+				out = append(out, found(p, device(p).Child("aaa", m.Name), s.Line, fixAAA, detailNoKey, s.Host))
 			}
 		}
 	}

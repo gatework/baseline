@@ -9,10 +9,11 @@ import (
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/store/backup"
 )
 
 // SchemaVersion is the version of the Report JSON document.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Status is the outcome of one check on one device.
 type Status string
@@ -25,11 +26,12 @@ const (
 	StatusUnsupported Status = "unsupported"
 	StatusDisabled    Status = "disabled"
 	StatusError       Status = "error"
+	StatusIncomplete  Status = "incomplete"
 )
 
 // Statuses returns every status in matrix legend order.
 func Statuses() []Status {
-	return []Status{StatusFail, StatusWaived, StatusPass, StatusUnsupported, StatusDisabled, StatusError}
+	return []Status{StatusFail, StatusWaived, StatusPass, StatusUnsupported, StatusDisabled, StatusIncomplete, StatusError}
 }
 
 // Waiver is the waiver that accepted a finding.
@@ -51,13 +53,17 @@ func (r Result) Open() bool { return r.Waiver == nil }
 
 // Device is the result of one device.
 type Device struct {
-	Device   device.Device        `json:"device"`
-	Vendor   string               `json:"vendor,omitempty"` // extractor name
-	Layers   []string             `json:"layers,omitempty"`
-	Coverage evidence.Coverage    `json:"coverage"`
-	Issues   []evidence.Issue     `json:"issues,omitempty"`
-	Results  []Result             `json:"results"`
-	Rules    []assess.RuleOutcome `json:"rules"`
+	Observed     map[assess.RuleID][]string          `json:"observed,omitempty"`
+	Source       Source                              `json:"source"`
+	Verification Verification                        `json:"verification"`
+	Policy       map[assess.RuleID]assess.RulePolicy `json:"policy,omitempty"`
+	Device       device.Device                       `json:"device"`
+	Vendor       string                              `json:"vendor,omitempty"` // extractor name
+	Layers       []string                            `json:"layers,omitempty"`
+	Coverage     evidence.Coverage                   `json:"coverage"`
+	Issues       []evidence.Issue                    `json:"issues,omitempty"`
+	Results      []Result                            `json:"results"`
+	Rules        []assess.RuleOutcome                `json:"rules"`
 	// ExpiredWaivers are waivers that match the device but have expired.
 	ExpiredWaivers []string `json:"expired_waivers,omitempty"`
 	// Error is the failure code when the device could not be checked.
@@ -66,21 +72,12 @@ type Device struct {
 
 // Status returns the status of rule on the device.
 func (d Device) Status(rule assess.RuleID) Status {
-	if d.Error != "" {
-		return StatusError
-	}
 	i := slices.IndexFunc(d.Rules, func(o assess.RuleOutcome) bool { return o.Rule == rule })
 	if i < 0 {
-		return StatusUnsupported
-	}
-	switch d.Rules[i].State {
-	case assess.RuleDisabled:
-		return StatusDisabled
-	case assess.RuleSkipped:
-		return StatusUnsupported
-	case assess.RuleFailed:
 		return StatusError
-	case assess.RuleRan:
+	}
+	if status := d.outcome(d.Rules[i]); status != StatusPass {
+		return status
 	}
 	status := StatusPass
 	for _, r := range d.Results {
@@ -108,8 +105,9 @@ func (d Device) Open() []Result {
 
 // Report is the result of one baseline run.
 type Report struct {
-	SchemaVersion int       `json:"schema_version"`
-	GeneratedAt   time.Time `json:"generated_at"`
+	Source        backup.Counts `json:"source"`
+	SchemaVersion int           `json:"schema_version"`
+	GeneratedAt   time.Time     `json:"generated_at"`
 	// Checks are the declarations of every check in catalog order.
 	Checks  []Check  `json:"checks"`
 	Devices []Device `json:"devices"`
@@ -117,17 +115,20 @@ type Report struct {
 
 // Check is the declaration of one check, for report legends.
 type Check struct {
-	ID       assess.RuleID   `json:"id"`
-	Title    string          `json:"title"`
-	Severity assess.Severity `json:"severity"`
-	Category assess.Category `json:"category"`
+	Requires []evidence.Dimension `json:"requires,omitempty"`
+	Params   map[string]Parameter `json:"params,omitempty"`
+	ID       assess.RuleID        `json:"id"`
+	Title    string               `json:"title"`
+	Severity assess.Severity      `json:"severity"`
+	Category assess.Category      `json:"category"`
 }
 
 // New returns a report of devices, ordered by device.
-func New(at time.Time, metas []assess.Meta, devices []Device) Report {
-	r := Report{SchemaVersion: SchemaVersion, GeneratedAt: at, Devices: slices.Clone(devices)}
-	for _, m := range metas {
-		r.Checks = append(r.Checks, Check{ID: m.ID, Title: m.Title, Severity: m.Severity, Category: m.Category})
+func New(at time.Time, checks []Check, devices []Device) Report {
+	r := Report{SchemaVersion: SchemaVersion, GeneratedAt: at, Checks: checks, Devices: slices.Clone(devices)}
+	for i := range r.Devices {
+		r.Devices[i].Verification = r.Devices[i].verification()
+		r.Source.Add(r.Devices[i].Source.Status)
 	}
 	slices.SortStableFunc(r.Devices, func(a, b Device) int { return device.Compare(a.Device, b.Device) })
 	return r
@@ -181,7 +182,18 @@ func (r Report) ByCheck() []CheckSummary {
 func (r Report) Compliant() int {
 	n := 0
 	for _, d := range r.Devices {
-		if d.Error == "" && len(d.Open()) == 0 {
+		if d.Verification.Compliance == Compliant {
+			n++
+		}
+	}
+	return n
+}
+
+// Incomplete counts targets with a failed source, extraction or applicable check.
+func (r Report) Incomplete() int {
+	n := 0
+	for _, d := range r.Devices {
+		if !d.Verification.Complete {
 			n++
 		}
 	}

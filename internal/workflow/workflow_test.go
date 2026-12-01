@@ -10,6 +10,8 @@ import (
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -20,26 +22,28 @@ import (
 
 type fakeSource map[string]string
 
-func (f fakeSource) Devices(context.Context) ([]device.Device, error) {
-	var out []device.Device
-	i := 1
-	for name := range f {
-		out = append(out, device.Device{ID: name, Name: name, Mgmt: netip.AddrFrom4([4]byte{192, 0, 2, byte(i)})})
-		i++
+func (f fakeSource) Scan(context.Context) ([]workflow.Target, error) {
+	out := make([]workflow.Target, 0, len(f))
+	for name, text := range f {
+		d := device.Device{ID: name, Name: name, Mgmt: netip.AddrFrom4([4]byte{192, 0, 2, byte(len(out) + 1)})}
+		src := report.Source{Status: backup.StatusAvailable}
+		out = append(out, workflow.Target{Device: d, Source: src, Read: func(context.Context) (string, report.Source, error) {
+			if text == "unreadable" {
+				src.Status = backup.StatusInvalid
+				return "", src, errors.New("unreadable")
+			}
+			return text, src, nil
+		}})
 	}
 	return out, nil
-}
-
-func (f fakeSource) Config(_ context.Context, d device.Device) (string, error) {
-	if text, ok := f[d.ID]; ok && text != "unreadable" {
-		return text, nil
-	}
-	return "", errors.New("unreadable")
 }
 
 // fakeExtractor yields a posture with telnet on when the text says so.
 type fakeExtractor struct{}
 
+func (fakeExtractor) Facets() []evidence.Dimension {
+	return []evidence.Dimension{baseline.FacetService}
+}
 func (fakeExtractor) Vendor() string          { return "fake" }
 func (fakeExtractor) Dialect() config.Dialect { return config.Comware() }
 func (fakeExtractor) Extract(_ context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
@@ -80,7 +84,7 @@ waivers: [{id: W, scope: [waived], checks: [service.telnet], reason: r, owner: o
 		t.Fatal(err)
 	}
 	want := map[string]report.Status{"open": report.StatusFail, "waived": report.StatusWaived, "clean": report.StatusPass,
-		"unknown": report.StatusError, "broken": report.StatusError}
+		"unknown": report.StatusIncomplete, "broken": report.StatusIncomplete}
 	for _, d := range rep.Devices {
 		if got := d.Status(assess.RuleID("service.telnet")); got != want[d.Device.ID] {
 			t.Errorf("%s: %s, want %s", d.Device.ID, got, want[d.Device.ID])

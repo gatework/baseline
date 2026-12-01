@@ -25,7 +25,7 @@ func loggingRules() []Rule {
 		assess.Check(meta("logging.source", titleLoggingSource, assess.SeverityLow, assess.CategoryConfiguration, f,
 			assess.Text("interface", "")), func(in Input) []assess.Finding {
 			p := in.Model
-			return sourceCheck(p, device(p).Child("logging", "source"), p.Logging.Source, in.Params.Text("interface"), fixLogging)
+			return sourceCheck(p, device(p).Child("logging", "source"), p.Logging.Source, in.Params.Text("interface"), fixLogging, 0)
 		}),
 	}
 }
@@ -42,7 +42,19 @@ func timeRules() []Rule {
 		assess.Check(meta("ntp.source", titleNTPSource, assess.SeverityLow, assess.CategoryConfiguration, f,
 			assess.Text("interface", "")), func(in Input) []assess.Finding {
 			p := in.Model
-			return sourceCheck(p, device(p).Child("ntp", "source"), p.Time.Source, in.Params.Text("interface"), fixNTP)
+			var out []assess.Finding
+			for _, peer := range p.Time.Sources() {
+				sub := device(p).Child("ntp", "source")
+				if peer.Host != "" {
+					sub = sub.Child("peer", peer.Host)
+				}
+				fs := sourceCheck(p, sub, peer.Source, in.Params.Text("interface"), fixNTP, peer.Line)
+				if len(fs) > 0 && peer.SourceLine > 0 && peer.Line != peer.SourceLine {
+					fs[0].Evidence = append(fs[0].Evidence, sourceRef(p, peer.SourceLine))
+				}
+				out = append(out, fs...)
+			}
+			return out
 		}),
 		assess.Check(meta("ntp.auth", titleNTPAuth, assess.SeverityLow, assess.CategorySecurity, f),
 			func(in Input) []assess.Finding {
@@ -131,9 +143,7 @@ func defaultCommunity(in Input) []assess.Finding {
 	for _, c := range p.SNMP.Communities {
 		name := c.Name.Reveal()
 		if slices.ContainsFunc(forbidden, func(f string) bool { return strings.EqualFold(f, name) }) {
-			// The name is a well-known default, so naming it leaks nothing.
-			out = append(out, found(p, device(p).Child("snmp-community", strings.ToLower(name)), c.Line, fixSNMP,
-				detailCommunity, strings.ToLower(name)))
+			out = append(out, found(p, device(p).Child("snmp-community", "line-"+itoa(c.Line)), c.Line, fixSNMP, detailCommunity))
 		}
 	}
 	return out

@@ -1,6 +1,7 @@
 package comware
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/gatework/netops/parse"
@@ -20,13 +21,28 @@ func (x *extraction) nac(n *parse.Node, w token.Words, undo bool) {
 			nac.Method = "chap"
 		}
 	case len(w) == 1 && w.At(0) == "mac-authentication":
-		nac.MACAuth = !undo
+		nac.MACAuth, nac.Line = !undo, n.Line.Number
+	case w.Prefix("dot1x", "mandatory-domain"), w.Prefix("mac-authentication", "domain"):
+		method := nacMethod(w)
+		if undo {
+			delete(x.globalDomains, method)
+		} else if domain := w.At(2); domain != "" {
+			x.globalDomains[method] = baseline.NACDomain{Method: method, Binding: "global", Domain: domain, Line: n.Line.Number}
+		} else {
+			x.unknown(n, baseline.FacetNAC)
+		}
 	case undo:
 	case w.Prefix("dot1x", "authentication-method"):
 		nac.Method = w.At(2)
-	case w.Prefix("dot1x", "mandatory-domain"), w.Prefix("mac-authentication", "domain"):
-		nac.AddDomain(w.At(2))
 	}
+}
+
+// nacMethod normalizes the authenticator named by a domain statement.
+func nacMethod(w token.Words) string {
+	if w.At(0) == "dot1x" {
+		return "dot1x"
+	}
+	return "mac"
 }
 
 // iface decodes an "interface NAME" block.
@@ -40,6 +56,7 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 		strings.HasPrefix(name, "Route-Aggregation") {
 		i.Mode = baseline.PortRouted
 	}
+	var dot1x, mac baseline.NACDomain
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
 		switch {
@@ -63,12 +80,30 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 			i.MACAuth = true
 		case cw.Prefix("dot1x", "mandatory-domain"), cw.Prefix("mac-authentication", "domain"):
 			i.Domain = cw.At(2)
+			if i.Domain == "" {
+				x.unknown(c, baseline.FacetNAC)
+			}
+			if cw.At(0) == "dot1x" {
+				dot1x.Domain, dot1x.Line = i.Domain, c.Line.Number
+			} else {
+				mac.Domain, mac.Line = i.Domain, c.Line.Number
+			}
 		case cw.Prefix("loopback-detection") && cw.At(1) != "action":
 			i.LoopDetect = true
 		}
 	}
 	if i.Mode == baseline.PortAccess && i.AccessVLAN == 0 {
 		i.AccessVLAN = 1
+	}
+	if !i.Shutdown {
+		if i.Dot1x {
+			dot1x.Method, dot1x.Binding, dot1x.Line = "dot1x", i.Name, cmp.Or(dot1x.Line, i.Line)
+			x.portDomains = append(x.portDomains, dot1x)
+		}
+		if i.MACAuth {
+			mac.Method, mac.Binding, mac.Line = "mac", i.Name, cmp.Or(mac.Line, i.Line)
+			x.portDomains = append(x.portDomains, mac)
+		}
 	}
 	x.p.Interfaces = append(x.p.Interfaces, i)
 }

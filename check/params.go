@@ -1,0 +1,101 @@
+package check
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gatework/baseline/internal/tz"
+)
+
+// SensitiveParam reports parameters whose values must never be displayed.
+// The SNMP denylist can contain real community credentials.
+func SensitiveParam(id, name string) bool {
+	return id == "snmp.default_community" && name == "forbidden"
+}
+
+// ValidateParams checks the domain constraints on resolved policy overrides.
+// The assessment engine checks declared names and types before this step.
+func ValidateParams(id string, params map[string]any) error {
+	for _, name := range slices.Sorted(maps.Keys(params)) {
+		if message := paramConstraint(name, params[name]); message != "" {
+			return fmt.Errorf("%w: %s.%s: %s", ErrParam, id, name, message)
+		}
+	}
+	return nil
+}
+
+func paramConstraint(name string, value any) string {
+	s, _ := value.(string)
+	switch name {
+	case "order":
+		if !Order(s).Valid() {
+			return paramOrder
+		}
+	case "offset":
+		if _, ok := tz.ParseFormat(s); !ok {
+			return paramOffset
+		}
+	case "min", "max_minutes":
+		n, err := strconv.ParseFloat(fmt.Sprint(value), 64)
+		if err != nil || n < 0 || n != math.Trunc(n) || n >= math.MaxInt {
+			return paramCount
+		}
+		if name == "max_minutes" && (n == 0 || n > float64(math.MaxInt64/int64(time.Minute))) {
+			return paramTimeout
+		}
+	case "protocol":
+		if s != "" && s != "tacacs" && s != "radius" {
+			return paramProtocol
+		}
+	case "method":
+		switch strings.ToLower(s) {
+		case "", "eap", "pap", "chap":
+		default:
+			return paramMethod
+		}
+	case "interface":
+		if _, err := path.Match(s, ""); err != nil {
+			return paramGlob
+		}
+	case "names", "exempt_descriptions", "exempt_vlans":
+		return validateList(name, value)
+	}
+	return ""
+}
+
+func validateList(name string, value any) string {
+	validate := func(s string) string {
+		if name == "exempt_vlans" {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 1 || n > 4094 || strconv.Itoa(n) != s {
+				return paramVLAN
+			}
+		} else if _, err := path.Match(s, ""); err != nil {
+			return paramGlob
+		}
+		return ""
+	}
+	switch items := value.(type) {
+	case []string:
+		for _, s := range items {
+			if msg := validate(s); msg != "" {
+				return msg
+			}
+		}
+	case []any:
+		for _, item := range items {
+			if s, ok := item.(string); ok {
+				if msg := validate(s); msg != "" {
+					return msg
+				}
+			}
+		}
+	}
+	return ""
+}

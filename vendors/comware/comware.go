@@ -26,15 +26,19 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "comware".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
+
 // Dialect returns the Comware configuration dialect.
 func (*Extractor) Dialect() config.Dialect { return config.Comware() }
 
 // Extract builds the posture of d from doc.
-func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
+func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	x := &extraction{
-		p:         &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}},
-		tally:     baseline.NewTally(d.ID, Name, baseline.Facets()...),
-		lineClass: map[baseline.LineKind]*parse.Node{},
+		p:             &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}},
+		tally:         baseline.NewTally(d.ID, Name, e.Facets()...),
+		lineClass:     map[baseline.LineKind]*parse.Node{},
+		globalDomains: map[string]baseline.NACDomain{},
 	}
 	x.p.AAA.Default = "system"
 	x.p.SNMP.Versions = []string{"v3"}
@@ -52,15 +56,22 @@ func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Docu
 		x.statement(n)
 	}
 	x.finish()
+	x.wirelessDomains()
+	if err := ctx.Err(); err != nil {
+		return baseline.Extraction{}, err
+	}
 	return x.tally.Result(x.p), nil
 }
 
 // extraction is the state of one Extract call.
 type extraction struct {
-	p         *baseline.Posture
-	tally     *baseline.Tally
-	lineClass map[baseline.LineKind]*parse.Node
-	lines     []*parse.Node
+	p                 *baseline.Posture
+	tally             *baseline.Tally
+	lineClass         map[baseline.LineKind]*parse.Node
+	lines             []*parse.Node
+	globalDomains     map[string]baseline.NACDomain
+	portDomains       []baseline.NACDomain
+	defaultDomainLine int
 }
 
 // statement dispatches one top-level statement or block.
@@ -118,8 +129,27 @@ func (x *extraction) finish() {
 			Name: "system", Login: local, Authorization: local, Accounting: local,
 		})
 	}
-	for _, i := range x.p.Interfaces {
-		x.p.NAC.AddDomain(i.Domain)
+	n := &x.p.NAC
+	for _, method := range []string{"dot1x", "mac"} {
+		if (method == "dot1x" && !n.Dot1x) || (method == "mac" && !n.MACAuth) {
+			continue
+		}
+		global, haveGlobal := x.globalDomains[method]
+		hasPort, inherits := false, false
+		for _, port := range x.portDomains {
+			if port.Method != method {
+				continue
+			}
+			hasPort = true
+			if haveGlobal && port.Domain == "" {
+				inherits = true
+			} else {
+				n.Bindings = append(n.Bindings, port)
+			}
+		}
+		if haveGlobal && (!hasPort || inherits) {
+			n.Bindings = append(n.Bindings, global)
+		}
 	}
 }
 

@@ -106,10 +106,10 @@ func Decode(body []byte) (*Policy, error) {
 		}
 		names[l.Name] = true
 		var err error
-		if l.scope, err = selector(l.Scope); err != nil {
+		if l.scope, err = ParseSelector(l.Scope...); err != nil {
 			return nil, fmt.Errorf("%w: layer %s: %w", ErrInvalid, l.Name, err)
 		}
-		if l.except, err = selector(l.Except); err != nil {
+		if l.except, err = ParseSelector(l.Except...); err != nil {
 			return nil, fmt.Errorf("%w: layer %s: %w", ErrInvalid, l.Name, err)
 		}
 		p.layers = append(p.layers, l)
@@ -127,7 +127,7 @@ func Decode(body []byte) (*Policy, error) {
 		if w.expires, err = time.Parse(dateLayout, w.Expires); err != nil {
 			return nil, fmt.Errorf("%w: waiver %s: expires %q is not YYYY-MM-DD", ErrInvalid, w.ID, w.Expires)
 		}
-		if w.scope, err = selector(w.Scope); err != nil {
+		if w.scope, err = ParseSelector(w.Scope...); err != nil {
 			return nil, fmt.Errorf("%w: waiver %s: %w", ErrInvalid, w.ID, err)
 		}
 		p.waivers = append(p.waivers, w)

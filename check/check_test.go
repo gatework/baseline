@@ -1,7 +1,11 @@
 package check_test
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gatework/netops/assess"
@@ -69,7 +73,7 @@ func posture() *baseline.Posture {
 		},
 		Services: baseline.Services{SSH: baseline.Service{State: baseline.StateEnabled, ACL: "2000"}},
 		Accounts: []baseline.Account{{Name: "netadmin", PasswordSet: true, Hashed: true, Services: []string{"ssh"}}},
-		NAC:      baseline.NAC{Dot1x: true, Method: "eap", Domains: []string{"sha"}},
+		NAC:      baseline.NAC{Dot1x: true, Method: "eap", Bindings: []baseline.NACDomain{{Domain: "sha"}}},
 		Interfaces: []baseline.Interface{
 			{Name: "Gi1/0/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, AccessVLAN: 20, Edge: true, Dot1x: true},
 			{Name: "Gi1/0/48", Kind: baseline.InterfacePhysical, Mode: baseline.PortTrunk, Description: "uplink"},
@@ -173,5 +177,109 @@ func TestText(t *testing.T) {
 	rules, err := check.Text("comware", nil)
 	if err != nil || len(rules) != 0 {
 		t.Fatalf("empty pack: %v %v", rules, err)
+	}
+}
+
+func TestSSHSourceEvidence(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.Lines = nil
+	p.Services.SSH = baseline.Service{State: baseline.StateEnabled, Access: baseline.AccessUnrestricted, Line: 20, AccessLine: 12}
+	a := run(t, p, full(t), "")
+	for _, f := range a.Findings {
+		if f.Rule == "service.ssh_acl" {
+			if f.Actual != "unrestricted" || len(f.Evidence) != 2 || f.Evidence[0].Line != 12 || f.Evidence[1].Line != 20 {
+				t.Fatalf("SSH evidence %+v", f)
+			}
+			return
+		}
+	}
+	t.Fatal("unrestricted SSH listener passed")
+}
+
+func TestEffectiveNTPPerPeer(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.Time.Source, p.Time.SourceLine = "Vlan99", 6
+	p.Time.NTP[0].Source = "Vlan10"
+	const pol = "rules: {ntp.source: {params: {interface: Vlan10}}}"
+	for _, global := range []string{"Vlan99", ""} {
+		p.Time.Source = global
+		var fs []assess.Finding
+		for _, f := range run(t, p, full(t), pol).Findings {
+			if f.Rule == "ntp.source" {
+				fs = append(fs, f)
+			}
+		}
+		if len(fs) != 1 || fs[0].Subject.Key() != p.Time.NTP[1].Host || fs[0].Evidence[0].Line != p.Time.NTP[1].Line {
+			t.Fatalf("unexpected peer findings %+v", fs)
+		}
+		if global != "" && (fs[0].Actual != global || fs[0].Evidence[1].Line != p.Time.SourceLine) {
+			t.Fatalf("lost inherited source evidence %+v", fs[0])
+		}
+	}
+	p.Time.NTP[1].Source = "Vlan10"
+	if slices.Contains(rules(run(t, p, full(t), pol)), "ntp.source") {
+		t.Fatal("matching per-peer sources required a redundant global source")
+	}
+}
+
+func TestFullPortEvidenceAndPrivateCommunity(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.Interfaces = nil
+	for i := 1; i <= 12; i++ {
+		p.Interfaces = append(p.Interfaces, baseline.Interface{
+			Name: fmt.Sprintf("Gi1/0/%d", i), Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Line: i,
+		})
+	}
+	const credential = "EXAMPLE-SECRET-TOKEN"
+	p.SNMP.Communities = []baseline.Community{{Name: secret.New(credential), Line: 33, ACL: "2000"}}
+	a := run(t, p, full(t), "rules: {snmp.default_community: {params: {forbidden: ["+credential+"]}}}")
+	b, err := json.Marshal(a)
+	if err != nil || strings.Contains(strings.ToLower(string(b)), strings.ToLower(credential)) {
+		t.Fatal("assessment did not serialize safely")
+	}
+	ports, communities := 0, 0
+	for _, f := range a.Findings {
+		switch f.Rule {
+		case "snmp.default_community":
+			communities++
+			if f.Subject.Key() != "line-33" {
+				t.Fatalf("community subject %s", f.Subject)
+			}
+		case "nac.ports":
+			ports++
+			if len(f.Fields) != len(p.Interfaces) || len(f.Evidence) != len(p.Interfaces) {
+				t.Fatal("port list was truncated")
+			}
+			for i, iface := range p.Interfaces {
+				if f.Fields[i].Value != iface.Name || f.Evidence[i].Line != iface.Line {
+					t.Fatalf("lost port evidence at offset %d", i)
+				}
+			}
+		}
+	}
+	if ports != 1 || communities != 1 {
+		t.Fatalf("expected one aggregate/one community finding: %d/%d", ports, communities)
+	}
+}
+
+func TestPolicyParameterSemantics(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		id, param string
+		value     any
+	}{
+		{"ntp.servers", "order", "typo"},
+		{"logging.hosts", "min", -1},
+		{"clock.timezone", "offset", "UTC"},
+		{"nac.ports", "exempt_vlans", []any{"5000"}},
+		{"account.forbidden", "names", []string{"["}},
+	} {
+		err := check.ValidateParams(tt.id, map[string]any{tt.param: tt.value})
+		if !errors.Is(err, check.ErrParam) || !strings.Contains(err.Error(), tt.id+"."+tt.param) {
+			t.Fatalf("%s.%s should identify invalid value: %v", tt.id, tt.param, err)
+		}
 	}
 }

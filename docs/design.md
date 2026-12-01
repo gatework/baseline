@@ -9,12 +9,12 @@
 ## 方案：语义模型 + 文本规则双层
 
 ```
-备份目录 ─▶ 清单分类（主机名 → region/site/role）
+备份目录 ─▶ netops/store/backup 逐目标回执 ─▶ 清单分类（主机名 → region/site/role）
          ─▶ Extractor[厂商] ─▶ Posture + Coverage（每维度 complete/partial/unsupported）
 策略 YAML ─▶ Resolve(设备) ─▶ assess.Policy（变量已展开）
                          ─▶ assess.Engine[*Posture]：语义检查 + 厂商文本规则
                          ─▶ 豁免标注 ─▶ 报告 / 合规矩阵
-全量 Posture ─▶ survey：分布 + 共识 ─▶ 草案策略
+所选目标及其 Posture、覆盖度 ─▶ survey：分布 + 共识 ─▶ 草案策略
 ```
 
 1. **语义层（主体）**：每个厂商一个 `Extractor`，把配置解码成 `baseline.Posture`。检查只读 Posture，所以"NTP 服务器须为 A>B"只写一次，覆盖所有厂商。提取器负责厂商默认值（H3C 未写 `ssh server enable` 即关闭；NX-OS 未写 `no feature ssh` 即开启），检查不关心。
@@ -29,9 +29,13 @@
 - **可用性**：`Line.Usable()` 区分实际可登录的线路（H3C 未设密码的 password 线路、VTY 不允许任何协议时不可登录），避免对无效线路误报；`Account.CanLogin()` 同理。
 - **秘密**：密钥只记 `Keyed`，团体名是 `secret.Secret`。
 
-## 覆盖度：不支持 ≠ 违规
+## 巡检的证据与结果
 
-每个提取器声明自己支持的维度。netops `assess.Engine` 在规则 `Requires` 的维度不完整时跳过规则并记 `insufficient_evidence`；报告把它呈现为"不支持"。提取器遇到属于某维度却无法解析的语句，把该维度降为 partial（依赖它的检查同样跳过），并记录只含前导关键字的 Issue，`coverage` 命令按次数聚合，指导补全提取器。
+`workflow.Source.Scan` 为每个选中目标保留身份和来源。可用目标绑定同一次扫描的读取函数。范围内的每种生效策略先完成编译和参数校验，再由 `netops/batch` 并发读取配置。失联、冲突和不可解析的目标带原因进入报告。离线索引和回执校验由 netops 负责，net-connector 负责设备会话，本模块只消费备份。
+
+提取器通过 `Extractor.Facets()` 声明能力。已知厂商即使缺少配置也能区分不支持的维度和未采到的证据。外厂商文本规则标为 `unsupported`。适用规则所需证据不全标为 `incomplete`，规则自身失败标为 `error`。同一设备可同时有违规和未完成的检查。来源、各规则状态、发现、豁免和已遮蔽的生效参数随报告保存。
+
+`Posture.ManagementPaths`、`Time.Sources` 和 `NAC.DomainBindings` 分别解析管理登录链、每个 NTP 对端的有效源接口和实际生效的认证域，供检查与调查共用。Comware 无线模板复用 wireless 的离线配置解码。SSH 检查依配置证据判断服务及线路的入口限制。接口发现按设备、规则汇总，逐个记录资源和证据，展示时限制示例数。
 
 ## 策略：分层、变量、例外
 
@@ -43,7 +47,8 @@
 
 ## 自举
 
-`survey` 对全量 Posture 的可参数化设置（NTP、syslog、AAA 服务器、Trap 接收者、时区、802.1X 域、源接口）按全局、地区、站点统计分布，用 netops `drift.Consensus` 按 quorum 求共识；没有该设置的设备也计入分母，避免"335 台中 1 台配置即 100% 共识"。草案策略：全局共识进 default 层；与上级不同的地区/站点共识生成对应层；各地区共识恰为地区名时生成 `${region}`。源接口因站点与厂商而异，只统计不起草。离群设备即整改或豁免候选。
+`survey` 对 NTP、syslog、AAA、Trap、时区、认证域与源接口按全局、地区、站点统计。适用设备全部进入分母，仅证据完整且有效值一致的设备投票。来源缺失、已知未配置、同机路径混合与显式不支持分别计数。平票没有胜者。站点继承关系取自设备清单，区域模板须由全部相关区域的共识支撑，并保留站点例外。源接口只做调查。
+
 
 ## 商用产品借鉴
 

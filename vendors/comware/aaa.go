@@ -80,7 +80,7 @@ func schemeServer(w token.Words) (baseline.Server, bool) {
 func (x *extraction) domain(n *parse.Node, w token.Words, undo bool) {
 	if w.At(1) == "default" {
 		if w.At(2) == "enable" && !undo {
-			x.p.AAA.Default = w.At(3)
+			x.p.AAA.Default, x.defaultDomainLine = w.At(3), n.Line.Number
 		}
 		return
 	}

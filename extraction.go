@@ -69,6 +69,20 @@ func (t *Tally) Result(p *Posture) Extraction {
 			entries[f] = evidence.StatusComplete
 		}
 	}
+	if entries[FacetLine] == evidence.StatusPartial {
+		if t.supported[FacetManagementPaths] {
+			entries[FacetManagementPaths] = evidence.StatusPartial
+		}
+		if t.supported[FacetSSHAccess] && p.Services.SSH.State.Enabled() && p.Services.SSH.Access == AccessUnknown && p.Services.SSH.ACL == "" {
+			entries[FacetSSHAccess] = evidence.StatusPartial
+		}
+	}
+	if t.supported[FacetSSHAccess] && p.Services.SSH.State.Enabled() && p.SSHAccess() == AccessUnknown {
+		entries[FacetSSHAccess] = evidence.StatusPartial
+		ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: cmp.Or(p.Services.SSH.AccessLine, p.Services.SSH.Line)}
+		issues = append(issues, evidence.Issue{Code: "ssh_access_unknown", Source: &ref,
+			Fields: []evidence.Field{{Key: "facet", Value: string(FacetSSHAccess)}}})
+	}
 	for _, f := range slices.Sorted(maps.Keys(t.issues)) {
 		issues = append(issues, t.issues[f]...)
 	}
@@ -89,6 +103,8 @@ func (t *Tally) Result(p *Posture) Extraction {
 type Extractor interface {
 	// Vendor returns the extractor name, also its dialect facet name.
 	Vendor() string
+	// Facets returns the management dimensions this extractor can observe.
+	Facets() []evidence.Dimension
 	// Dialect returns the configuration dialect to parse with.
 	Dialect() config.Dialect
 	// Extract builds the posture of d from doc.

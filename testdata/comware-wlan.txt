@@ -1,0 +1,32 @@
+#
+ domain default enable campus
+#
+wlan service-template active
+ client-security authentication-mode mac
+ mac-authentication domain guests
+ service-template enable
+#
+wlan service-template fallback
+ client-security authentication-mode dot1x
+ service-template enable
+#
+wlan service-template staging
+ client-security authentication-mode mac
+ mac-authentication domain staged
+ service-template enable
+#
+wlan service-template retired
+ client-security authentication-mode mac
+ mac-authentication domain retired
+#
+wlan ap-group campus-aps
+ ap-model radio-model
+  radio 1
+   service-template active vlan 10
+   service-template retired
+#
+wlan ap lab-ap model radio-model
+ radio 1
+  service-template fallback
+  service-template active
+#

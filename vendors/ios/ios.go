@@ -11,6 +11,7 @@ import (
 
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 	"github.com/gatework/netops/secret"
 
@@ -43,6 +44,9 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "ios".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
+
 // Dialect returns the Cisco dialect with block keys masked.
 func (*Extractor) Dialect() config.Dialect {
 	d := config.Cisco()
@@ -53,10 +57,10 @@ func (*Extractor) Dialect() config.Dialect {
 }
 
 // Extract builds the posture of d from doc.
-func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
+func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	x := &extraction{
 		p:     &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}},
-		tally: baseline.NewTally(d.ID, Name, baseline.Facets()...),
+		tally: baseline.NewTally(d.ID, Name, e.Facets()...),
 		hosts: map[string]baseline.Server{}, keyed: map[string]bool{}, users: map[string]int{},
 	}
 	p := x.p
@@ -201,9 +205,6 @@ func (x *extraction) finish() {
 		x.p.Time.NTPState = baseline.StateEnabled
 	} else {
 		x.p.Time.NTPState = baseline.StateDisabled
-	}
-	for _, i := range x.p.Interfaces {
-		x.p.NAC.AddDomain(i.Domain)
 	}
 }
 
@@ -354,7 +355,9 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 			}
 			l.Idle = time.Duration(m)*time.Minute + time.Duration(s)*time.Second
 		case cw.Prefix("access-class"):
-			l.ACL = cw.At(1)
+			if !cw.Has("out") {
+				l.ACL, l.ACLLine = cw.At(1), c.Line.Number
+			}
 		case cw.Prefix("authorization", "commands"):
 			if set, ok := x.p.AAA.Set(cw.At(3)); ok {
 				l.CommandAuthorization = set.Commands.Remote()
@@ -471,7 +474,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 		}
 		t.NTP = append(t.NTP, s)
 	case w.Prefix("ntp", "source"):
-		t.Source = w.At(2)
+		t.Source, t.SourceLine = w.At(2), n.Line.Number
 	case w.Prefix("ntp", "authenticate"):
 		t.Auth = true
 	}

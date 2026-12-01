@@ -31,6 +31,9 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "nxos".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
+
 // Dialect returns the Cisco configuration dialect.
 func (*Extractor) Dialect() config.Dialect {
 	d := config.Cisco()
@@ -43,7 +46,7 @@ func (*Extractor) Dialect() config.Dialect {
 func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	x := &extraction{
 		p:     &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}},
-		tally: baseline.NewTally(d.ID, Name, baseline.Facets()...),
+		tally: baseline.NewTally(d.ID, Name, e.Facets()...),
 		hosts: map[string]baseline.Server{},
 		users: map[string]int{}, keyed: map[string]bool{}, groupOpts: map[string]groupOptions{},
 	}

@@ -46,7 +46,9 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 			}
 			l.Idle, l.IdleSet = time.Duration(m)*time.Minute, true
 		case "access-class":
-			l.ACL = cw.At(1)
+			if !cw.Has("out") {
+				l.ACL, l.ACLLine = cw.At(1), c.Line.Number
+			}
 		case "ipv6", "session-limit", "speed", "databits", "stopbits", "parity", "modem", "absolute-timeout":
 		default:
 			x.unknown(c, baseline.FacetLine)

@@ -208,9 +208,9 @@ func (p *Policy) value(d device.Device, name string) (any, error) {
 	return l.Default, nil
 }
 
-// selector parses device selector expressions, accepting "region=X" for
+// ParseSelector parses device selector expressions, accepting "region=X" for
 // "label:region=X".
-func selector(exprs []string) (device.Selector, error) {
+func ParseSelector(exprs ...string) (device.Selector, error) {
 	out := make([]string, len(exprs))
 	for i, e := range exprs {
 		out[i] = regionTerm.ReplaceAllString(e, "${1}label:region=")

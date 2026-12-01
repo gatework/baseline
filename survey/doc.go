@@ -1,10 +1,12 @@
-// Package survey bootstraps a baseline from the fleet as it is: it
-// measures, per setting, how devices are configured globally and per
-// region, finds the values most devices agree on, and drafts a policy
-// whose expectations are those agreements. Devices that disagree are the
-// outliers: candidates for remediation or for a waiver.
+// Package survey derives candidate policy settings from offline device
+// evidence, globally and by region and site. A device with complete evidence
+// casts one vote when its active paths agree on a value. Eligible devices with
+// absent settings, different values across paths, incomplete evidence or a
+// missing capture count towards the denominator. Devices whose vendor declares
+// a setting unsupported are excluded from its denominator.
 //
-// Values are compared in effective order, so a fleet whose NTP servers
-// agree as a set but not in order does not reach consensus on order.
-// Secrets (SNMP communities, keys) are never surveyed.
+// Ordered server lists retain their effective order. Tied values do not produce
+// expectations. Site exceptions are compared to the inventory's region and
+// survive regional templates. Source interfaces are reported as local settings.
+// Secrets such as community names and keys are never surveyed.
 package survey

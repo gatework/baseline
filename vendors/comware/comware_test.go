@@ -82,7 +82,7 @@ func TestExtractor_Extract(t *testing.T) {
 		{"vty 5 63 locked", p.Lines[2].Usable(), false},
 		{"dot1x", p.NAC.Dot1x, true},
 		{"dot1x method", p.NAC.Method, "eap"},
-		{"nac domains from ports", p.NAC.Domains, []string{"lab"}},
+		{"nac domains from ports", p.NAC.DomainBindings()[0].Domain, "lab"},
 		{"interfaces", len(p.Interfaces), 3},
 		{"edge port", p.Interfaces[0].Edge, true},
 		{"vlan 1 default", p.Interfaces[1].AccessVLAN, 1},
@@ -164,4 +164,29 @@ func equal(a, b any) bool {
 		return ok && slices.Equal(x, y)
 	}
 	return a == b
+}
+
+func TestEnabledBoundWLANAuthDomains(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("../../testdata/comware-wlan.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := extract(t, string(body))
+	got := ex.Posture.NAC.DomainBindings()
+	if !ex.Coverage.Status(baseline.FacetNAC).Complete() || len(got) != 2 {
+		t.Fatalf("coverage %s, bindings %+v", ex.Coverage.Status(baseline.FacetNAC), got)
+	}
+	want := []baseline.NACDomain{
+		{Domain: "guests", Method: "mac", Binding: "wlan service-template active", Line: 6, EnableLine: 7, BindingLine: 25},
+		{Domain: "campus", Method: "dot1x", Binding: "wlan service-template fallback", Line: 2, EnableLine: 11, BindingLine: 30},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("bindings %+v, want %+v", got, want)
+	}
+	// A dangling binding is missing evidence, even when other templates decode.
+	ex = extract(t, strings.Replace(string(body), "service-template retired\n#", "service-template undefined\n#", 1))
+	if ex.Coverage.Status(baseline.FacetNAC) != evidence.StatusPartial || len(ex.Issues) == 0 {
+		t.Fatal("missing referenced template did not degrade NAC coverage")
+	}
 }

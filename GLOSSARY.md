@@ -21,4 +21,8 @@
 | 地区（Region） | 主机名前缀的城市代码（sha、ckg、szx、huz），用于地区差异化基线 |
 | 站点（Site） | 地区 + 园区号，如 LAB1、TST2 |
 | 自举（Survey） | 统计现网配置分布，按 quorum 求共识，起草策略并列出离群设备 |
-| 合规矩阵（Matrix） | 设备 × 检查项的状态表：pass、fail、waived、unsupported、disabled、error |
+| 合规矩阵（Matrix） | 设备 × 检查项的状态表：pass、fail、waived、unsupported、disabled、incomplete、error |
+| 备份回执（Source） | 选中设备的可用状态、受控原因、采集时间、字节数和 SHA-256 |
+| 检查完整性（Complete） | 该设备适用且启用的规则都有结论。缺备份、解析不全、规则失败或中断会使检查不完整 |
+| 有效认证域（Domain binding） | 已启用的有线认证或已绑定且启用的 WLAN 服务模板实际使用的认证域 |
+| 共识分母（Eligible） | 当前范围中该项适用的设备数。显式不支持的设备排除，每台最多投一票 |
