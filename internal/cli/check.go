@@ -1,12 +1,13 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"text/tabwriter"
+
+	ncli "github.com/gatework/netops/cli"
 
 	"github.com/spf13/cobra"
 
@@ -18,10 +19,17 @@ import (
 
 func (a *app) checkCmd() *cobra.Command {
 	var format, failOn string
+	var machine bool
 	var limit int
 	cmd := &cobra.Command{
 		Use: "check", Short: shortCheck, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if machine {
+				if cmd.Flags().Changed("format") && format != "json" {
+					return fmt.Errorf("%w: --json 与 --format 冲突", ncli.ErrUsage)
+				}
+				format = "json"
+			}
 			threshold := assess.SeverityUnset
 			if failOn != "" {
 				s, err := assess.ParseSeverity(failOn)
@@ -52,12 +60,10 @@ func (a *app) checkCmd() *cobra.Command {
 			case "table":
 				renderSummary(out, rep, limit)
 			case "json":
-				enc := json.NewEncoder(out)
-				enc.SetIndent("", "  ")
-				if err := enc.Encode(struct {
+				if err := ncli.WriteCommandResult(cmd, struct {
 					report.Report
 					Source backup.Counts `json:"source"`
-				}{rep, counts}); err != nil {
+				}{rep, counts}, app.Evidence); err != nil {
 					return err
 				}
 			case "matrix":
@@ -74,6 +80,7 @@ func (a *app) checkCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&machine, "json", false, "输出 JSON")
 	cmd.Flags().StringVarP(&format, "format", "f", "table", flagFormat+"：table|json|matrix")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", flagFailOn+"（info|low|medium|high|critical）")
 	cmd.Flags().IntVar(&limit, "limit", 50, flagLimit)

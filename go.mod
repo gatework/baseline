@@ -9,6 +9,7 @@ require (
 )
 
 require (
+	github.com/gatework/net-connector v0.14.1
 	github.com/google/renameio/v2 v2.0.2 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/joho/godotenv v1.5.1 // indirect

@@ -9,10 +9,12 @@ import (
 	"time"
 
 	nboot "github.com/gatework/netops/bootstrap"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/term"
 
@@ -22,13 +24,10 @@ import (
 // Exit codes.
 const (
 	ExitOK         = 0
-	ExitFindings   = 1 // open findings at or above --fail-on
+	ExitFindings   = term.ExitFindings // open findings at or above --fail-on
 	ExitError      = 2
-	ExitIncomplete = 3 // some devices could not be checked
+	ExitIncomplete = term.ExitError // some devices could not be checked
 )
-
-// Version is the release of the command.
-const Version = "0.2.2"
 
 var (
 	errFindings   = errors.New("cli: findings at or above the threshold")
@@ -47,13 +46,15 @@ type Env struct {
 }
 
 type app struct {
-	noSettings bool
-	env        Env
-	config     string
-	source     string
-	policy     string
-	selects    []string
-	workers    int
+	environment   string
+	live, offline bool
+	noSettings    bool
+	env           Env
+	config        string
+	source        string
+	policy        string
+	selects       []string
+	workers       int
 }
 
 // Run executes the command line args and returns the exit code.
@@ -84,14 +85,20 @@ func Run(ctx context.Context, args []string, env Env) int {
 
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
-		Use: "baseline", Short: shortRoot, Long: longRoot, Version: Version,
+		Use: "baseline", Short: shortRoot, Long: longRoot, Version: ncli.Version(),
 		SilenceUsage: true, SilenceErrors: true,
 	}
 	f := root.PersistentFlags()
+	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
+	f.BoolVar(&a.offline, "offline", false, "只读取本地证据")
+	f.BoolVar(&a.live, "live", false, "实时读取运行配置")
+	root.MarkFlagsMutuallyExclusive("offline", "live")
+
 	f.StringVar(&a.config, "settings", "", "工具运行设置 YAML 文件")
 	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
 	f.StringVarP(&a.config, "config", "c", "", flagConfig)
 	f.StringVarP(&a.source, "source", "s", "", flagSource)
+	root.MarkFlagsMutuallyExclusive("source", "live")
 	f.StringVarP(&a.policy, "policy", "p", "", flagPolicy)
 	f.StringArrayVar(&a.selects, "select", nil, flagSelect)
 	f.IntVar(&a.workers, "workers", 0, flagWorkers)
@@ -128,7 +135,17 @@ func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 	if a.workers > 0 {
 		c.Workers = a.workers
 	}
-	return bootstrap.Build(c, slog.New(slog.DiscardHandler))
+	logger := slog.New(slog.DiscardHandler)
+	if a.source == "" && (a.environment != "" || c.Environment != "" || a.env.Environ["GATEWORK_ENVIRONMENT"] != "" || c.Source == "" || a.live) {
+		mode := cache.ModeAuto
+		if a.live {
+			mode = cache.ModeLive
+		} else if a.offline {
+			mode = cache.ModeOffline
+		}
+		return bootstrap.BuildEnvironment(ctx, c, nboot.Env{App: "baseline", Home: a.env.Home, Environ: a.env.Environ}, a.environment, mode, logger)
+	}
+	return bootstrap.Build(c, logger)
 }
 
 func (a *app) selector() (device.Selector, error) { return device.ParseSelector(a.selects...) }

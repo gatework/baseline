@@ -64,8 +64,19 @@ rules:
     packages: [./internal/cli/...]
     deny: [./internal/source/..., ./vendors/...]
 
-  - name: no transport, no retired kernels
+  - name: device transport enters through bootstrap
+    packages: [., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/...,
+               ./internal/token/..., ./internal/tz/..., ./internal/mgmt/..., ./internal/inventory/...,
+               ./internal/source/..., ./internal/workflow/...]
+    deny: [github.com/gatework/net-connector/..., github.com/gatework/expect/...]
+    transitive: true
+
+  - name: CLI and executable use bootstrap for device access
+    packages: [./internal/cli/..., ./cmd/...]
+    deny: [github.com/gatework/net-connector/..., github.com/gatework/expect/...]
+
+  - name: no retired kernels
     packages: [./...]
-    deny: [github.com/gatework/net-connector/..., github.com/gatework/go-expect/..., github.com/gatework/expect/...,
+    deny: [github.com/gatework/go-expect/...,
            github.com/gatework/go-netops/..., github.com/gatework/parser/...]
     transitive: true

@@ -44,11 +44,14 @@ func TestRun_checkJSON(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	var rep struct {
-		Devices []struct {
-			Device struct{ Name string } `json:"device"`
-		} `json:"devices"`
+		Schema string
+		Result struct {
+			Devices []struct {
+				Device struct{ Name string } `json:"device"`
+			} `json:"devices"`
+		}
 	}
-	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Devices) != 1 || rep.Devices[0].Device.Name != "LAB2-LEF01" {
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Schema != "baseline.check.v1" || len(rep.Result.Devices) != 1 || rep.Result.Devices[0].Device.Name != "LAB2-LEF01" {
 		t.Fatalf("report %+v %v", rep, err)
 	}
 	if strings.Contains(out, "EXAMPLEONLY") {

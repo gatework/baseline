@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/netops/assess"
 	textrule "github.com/gatework/netops/baseline"
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -36,7 +37,8 @@ const Name = "baseline"
 // paths resolve against the file's directory, "~" against the home
 // directory.
 type Config struct {
-	Source string `yaml:"source,omitempty"`
+	Environment string `yaml:"environment,omitempty"`
+	Source      string `yaml:"source,omitempty"`
 	// Policy is the baseline policy: a file path, or the policy document
 	// itself written inline under the key.
 	Policy Policy `yaml:"policy,omitempty"`
@@ -114,11 +116,12 @@ func LoadSettings(ctx context.Context, explicit string, environ map[string]strin
 
 // App is the wired application.
 type App struct {
-	Source  *source.Dir
-	Runner  *workflow.Runner
-	Catalog *assess.Catalog[*baseline.Posture]
-	Policy  *policy.Policy
-	Naming  *inventory.Naming
+	Source   interface{ Counts() backup.Counts }
+	Evidence map[string]ConfigurationEvidence
+	Runner   *workflow.Runner
+	Catalog  *assess.Catalog[*baseline.Posture]
+	Policy   *policy.Policy
+	Naming   *inventory.Naming
 }
 
 // Build wires the application for c. An empty policy path uses the empty
@@ -127,6 +130,13 @@ func Build(c Config, logger *slog.Logger) (*App, error) {
 	if c.Source == "" {
 		return nil, errors.New("bootstrap: no source directory")
 	}
+	return buildSource(c, logger, source.NewDir(c.Source))
+}
+
+func buildSource(c Config, logger *slog.Logger, src interface {
+	workflow.Source
+	Counts() backup.Counts
+}) (*App, error) {
 	pol, err := LoadPolicy(c.Policy)
 	if err != nil {
 		return nil, err
@@ -139,7 +149,6 @@ func Build(c Config, logger *slog.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	src := source.NewDir(c.Source)
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
 	})
