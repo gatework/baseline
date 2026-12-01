@@ -2,6 +2,14 @@ package cli
 
 import (
 	"context"
+	"fmt"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/gatework/netops/cache"
+	ncli "github.com/gatework/netops/cli"
+	"github.com/gatework/netops/term"
 
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -22,6 +30,60 @@ type receipt struct {
 	Vendor string        `json:"vendor,omitempty"`
 	Source report.Source `json:"source"`
 	Error  string        `json:"error,omitempty"`
+}
+
+// configurationEvidence describes only the configuration actually read. Manifest
+// values for an unreadable file remain available under the result's source.
+type configurationEvidence struct {
+	Attempt     *cache.Status   `json:"attempt,omitempty"`
+	Device      device.Device   `json:"device"`
+	Environment string          `json:"environment,omitempty"`
+	Source      cache.Source    `json:"source"`
+	ObservedAt  time.Time       `json:"observed_at,omitzero"`
+	Digest      evidence.Digest `json:"sha256,omitempty"`
+	Status      backup.Status   `json:"status"`
+	Reason      string          `json:"reason,omitempty"`
+}
+
+func (r receipt) evidence() configurationEvidence {
+	src := r.Source
+	f := configurationEvidence{Device: r.Device, Attempt: src.Attempt, Environment: src.Environment, Source: cache.SourceUnavailable, Status: src.Status, Reason: src.Reason}
+	if src.Status == backup.StatusAvailable && src.Digest != "" {
+		f.ObservedAt, f.Digest, f.Source = src.CapturedAt, src.Digest, src.Origin
+		if f.Source == "" {
+			f.Source = cache.SourceStored
+		}
+	}
+	return f
+}
+
+func (a *app) writeObserved(cmd *cobra.Command, value any, targets []receipt) error {
+	var rows []configurationEvidence
+	if a.json {
+		rows = make([]configurationEvidence, 0, len(targets))
+	}
+	for _, t := range targets {
+		f := t.evidence()
+		if f.Source == cache.SourceCollected && f.Reason != "" {
+			a.partialLive = a.partialLive || a.read.Live
+			if !a.json {
+				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), textReadFailure, term.SingleLine(t.Device.Label()), term.SingleLine(f.Reason)); err != nil {
+					return runError(err)
+				}
+			}
+		}
+		if a.json {
+			rows = append(rows, f)
+		} else if f.Source == cache.SourceFallback {
+			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), textFallback, term.SingleLine(t.Device.Label()), term.Time(f.ObservedAt), term.SingleLine(f.Reason)); err != nil {
+				return runError(err)
+			}
+		}
+	}
+	if a.json {
+		return runError(ncli.WriteCommandResult(cmd, value, rows))
+	}
+	return nil
 }
 
 func (a *app) extract(ctx context.Context) ([]workflow.Extracted, inventory, error) {

@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -13,54 +14,69 @@ import (
 	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/report"
 )
 
-// linkedPostures reads each selected configuration and its directly named peers
-// at most once. Only selected devices are evaluated or counted in the report.
-func (r *Runner) linkedPostures(ctx context.Context, all, selected []Target) ([]Extracted, error) {
-	read := func(targets []Target) ([]Extracted, error) {
-		return runTargets(ctx, targets, r.o, func(ctx context.Context, i int) Extracted { return r.extract(ctx, targets[i]) },
-			func(i int, code string) Extracted { return r.unavailable(targets[i], code) })
-	}
-	xs, err := read(selected)
-	if err != nil {
-		return xs, err
-	}
+// checkTargets evaluates a configuration as soon as its named peers are known.
+// Only devices still awaiting reciprocal evidence retain their parsed configuration.
+func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, policies []applied) ([]report.Device, error) {
 	index := newLinkIndex(all)
+	var mu sync.Mutex
+	seen := make(map[string]bool)
 	needed := make(map[string]bool)
-	for _, x := range xs {
-		if err := ctx.Err(); err != nil {
-			return xs, err
+	pending := make([]*Extracted, len(selected))
+	results, err := runTargets(ctx, selected, r.o, func(ctx context.Context, i int) report.Device {
+		x := r.extract(ctx, selected[i])
+		peers := make(map[string]bool)
+		mu.Lock()
+		index.observe(x, peers)
+		seen[x.Device.ID] = true
+		for id := range peers {
+			if !seen[id] {
+				needed[id] = true
+				pending[i] = &x
+			}
 		}
-		index.observe(x, needed)
+		if pending[i] == nil {
+			index.resolve(x.Extraction.Posture)
+		}
+		mu.Unlock()
+		if pending[i] != nil {
+			return report.Device{}
+		}
+		return r.evaluate(ctx, x, policies[i])
+	}, func(i int, code string) report.Device {
+		return r.evaluate(ctx, r.unavailable(selected[i], code), policies[i])
+	})
+	if err == nil {
+		var peers []Target
+		for _, t := range all {
+			if needed[t.Device.ID] && !seen[t.Device.ID] && t.Source.Status == backup.StatusAvailable {
+				peers = append(peers, t)
+			}
+		}
+		if len(peers) != 0 {
+			_, err = runTargets(ctx, peers, r.o, func(ctx context.Context, i int) struct{} {
+				x := r.extract(ctx, peers[i])
+				mu.Lock()
+				index.observe(x, nil)
+				mu.Unlock()
+				return struct{}{}
+			}, func(int, string) struct{} { return struct{}{} })
+		}
 	}
-	for _, x := range selected {
-		delete(needed, x.Device.ID)
+	for i, x := range pending {
+		if x == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			results[i] = r.evaluate(ctx, r.unavailable(selected[i], CodeCancelled), policies[i])
+			continue
+		}
+		index.resolve(x.Extraction.Posture)
+		results[i] = r.evaluate(ctx, *x, policies[i])
 	}
-	var peers []Target
-	for _, t := range all {
-		if needed[t.Device.ID] && t.Source.Status == backup.StatusAvailable {
-			peers = append(peers, t)
-		}
-	}
-	if len(peers) > 0 {
-		remote, err := read(peers)
-		if err != nil {
-			return xs, err
-		}
-		for _, x := range remote {
-			index.observe(x, nil)
-		}
-	}
-	for _, x := range xs {
-		if err := ctx.Err(); err != nil {
-			return xs, err
-		}
-		if p := x.Extraction.Posture; p != nil {
-			index.resolve(p)
-		}
-	}
-	return xs, nil
+	return results, err
 }
 
 // endpoint uses the immutable inventory ID and the shared interface comparison key.
@@ -179,6 +195,9 @@ func (idx linkIndex) claim(local device.Device, p baseline.Interface) (baseline.
 }
 
 func (idx linkIndex) resolve(p *baseline.Posture) {
+	if p == nil {
+		return
+	}
 	groups := make(map[string]baseline.PortLink)
 	for i := range p.Interfaces {
 		port := &p.Interfaces[i]

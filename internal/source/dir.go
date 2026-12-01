@@ -14,11 +14,18 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
-// Dir describes an offline backup directory.
-type Dir struct{ root string }
+// CleanConfig checks a single full-config command against the platform driver
+// and returns the exact configuration text the live reader would return.
+type CleanConfig func(platform, command string, body []string) (string, error)
+
+// Dir describes an offline backup or fixed snapshot directory.
+type Dir struct {
+	root  string
+	clean CleanConfig
+}
 
 // NewDir describes a backup directory without reading it.
-func NewDir(root string) *Dir { return &Dir{root: root} }
+func NewDir(root string, clean CleanConfig) *Dir { return &Dir{root: root, clean: clean} }
 
 // Scan binds every selected row to its own index so concurrent runs cannot
 // replace one another's source or lose selected rows with no readable file.
@@ -28,6 +35,9 @@ func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
 		return nil, err
 	}
 	records := index.Records()
+	if len(records) == 0 {
+		return d.snapshotTargets(ctx, index.Root())
+	}
 	out := make([]workflow.Target, 0, len(records))
 	for i, r := range records {
 		dev := device.Device{Name: r.Name, Mgmt: r.Host, Vendor: r.Vendor}

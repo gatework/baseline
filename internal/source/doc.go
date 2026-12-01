@@ -1,4 +1,5 @@
-// Package source reads device configurations from a backup directory: the
-// configuration files of one backup run and the plan.json manifest that
-// lists each device's name, address, vendor and file.
+// Package source indexes offline backup receipts and fixed command snapshots.
+// Fixed snapshots use recorded hostnames and, for Cisco's shared running-config
+// command, its response preamble to identify targets. Selected configurations
+// are checked against the snapshot receipt before the vendor cleaner runs.
 package source

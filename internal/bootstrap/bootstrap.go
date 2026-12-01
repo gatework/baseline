@@ -1,6 +1,8 @@
 package bootstrap
 
 import (
+	ncboot "github.com/gatework/net-connector/bootstrap"
+
 	"cmp"
 	"context"
 	"errors"
@@ -132,7 +134,7 @@ func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) 
 	if c.Source == "" {
 		return nil, errors.New("bootstrap: no source directory")
 	}
-	return buildSource(c, logger, now, source.NewDir(c.Source))
+	return buildSource(c, logger, now, source.NewDir(c.Source, ncboot.CleanConfig))
 }
 
 func buildSource(c Config, logger *slog.Logger, now func() time.Time, src workflow.Source) (*App, error) {

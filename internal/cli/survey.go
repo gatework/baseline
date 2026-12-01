@@ -51,12 +51,13 @@ func (a *app) surveyCmd() *cobra.Command {
 					return completion
 				}
 			}
-			if a.json {
-				err = writeResult(cmd, struct {
-					survey.Survey
-					inventory
-				}{s, selected})
-			} else {
+			if err := a.writeObserved(cmd, struct {
+				survey.Survey
+				inventory
+			}{s, selected}, selected.Targets); err != nil {
+				return err
+			}
+			if !a.json {
 				err = renderSurvey(cmd.OutOrStdout(), s)
 			}
 			if err != nil {

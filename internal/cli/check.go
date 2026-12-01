@@ -72,8 +72,12 @@ func (a *app) checkCmd() *cobra.Command {
 }
 
 func (a *app) writeCheck(cmd *cobra.Command, rep report.Report, format string, limit int) error {
-	if a.json {
-		return writeResult(cmd, rep)
+	targets := make([]receipt, 0, len(rep.Devices))
+	for _, d := range rep.Devices {
+		targets = append(targets, receipt{d.Device, d.Vendor, d.Source, d.Error})
+	}
+	if err := a.writeObserved(cmd, rep, targets); err != nil || a.json {
+		return err
 	}
 	out := cmd.OutOrStdout()
 	if format == "matrix" {

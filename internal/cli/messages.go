@@ -22,7 +22,7 @@ const (
 	flagJSON       = "输出版本化 JSON"
 	flagReport     = "读取已保存的 check JSON 报告"
 	flagConfig     = "配置文件（默认 $BASELINE_CONFIG、./baseline.yml、~/.gatework/baseline.yml）"
-	flagSource     = "配置备份目录（含 plan.json 或 <名称>-<IP>.txt）"
+	flagSource     = "固定读取配置备份目录或按设备保存的运行快照"
 	flagPolicy     = "基线策略文件"
 	flagSelect     = "设备选择器，可重复：名称通配、IP、网段、region=、site=、role=、vendor=、label:键=值"
 	flagFormat     = "输出格式"
@@ -61,6 +61,9 @@ const (
 	textPlatformDefault = "平台默认值"
 	textNone            = "无"
 
+	textReadFailure         = "设备 %s 已取得配置，本次采集部分失败（%s）\n"
+	textFallback            = "设备 %s 使用 %s 的历史配置，刷新失败（%s）\n"
+	errReportLive           = "--report 与 --live 不能同时使用"
 	textSource              = "备份来源：选中 %d，可读 %d，缺失 %d，无效 %d，冲突 %d\n"
 	textExplainStatus       = "  状态：%s  原因：%s\n"
 	textSourceRef           = "  备份：%s  状态：%s  原因：%s  时间：%s  SHA-256：%s\n"

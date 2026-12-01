@@ -20,6 +20,15 @@ bin/baseline check -s ./testdata/backup -f matrix > matrix.csv
 
 `explain snmp.v3_only` 同时显示策略状态和已启用 SNMP 代理的版本。即使该规则关闭，检查报告仍按版本保留配置行号或厂商默认值依据，供离线复查。
 
+在共享清单中选定设备后，普通检查优先使用环境缓存。使用 `--live` 强制采集，使用 `--offline` 断网检查。固定备份和按设备导出的运行快照都可交给 `--source`。回放会校验选中配置的回执和正文。
+
+```sh
+baseline check --environment dc1 --select 192.0.2.10 --offline --json
+baseline coverage --source ./snapshots --select 192.0.2.10
+```
+
+`check`、`coverage`、`survey` 和按设备执行的 `explain` 将配置证据写入 JSON 的 `.freshness[]`。每行包含设备、来源、观测时间和 SHA-256。自动刷新失败后采用旧配置时，`source` 为 `fallback`，`reason` 给出失败原因。缺失设备仍计入选中范围，检查不完整时退出码为 `1`。
+
 ### 有线端口准入
 
 只要备份中有一个二层物理口或聚合口配置了有线 802.1X 认证，`nac.ports` 就检查同一交换机所有可见的二层物理口，包含停用口、trunk 和聚合成员。仅开启全局开关、仅配置 MAC 认证或仅作为认证客户端的交换机均为不适用。配置证据不足以判定时显示待核实。已配置接口认证但全局开关关闭时，`nac.dot1x` 报告全局问题，`nac.ports` 同时列出认证无法生效和漏配的接口。

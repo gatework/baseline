@@ -26,12 +26,16 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 	for _, command := range []string{"check", "coverage", "survey"} {
 		code, out, _ := runStreams(t, command, "--source", fixtures, "--select", "192.0.2.99", "--json")
 		var doc struct {
-			Result struct {
+			Freshness []struct{ Source, Status, SHA256 string }
+			Result    struct {
 				Source struct{ Selected, Available, Missing int }
 			}
 		}
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			t.Fatal(err)
+		}
+		if len(doc.Freshness) != 1 || doc.Freshness[0].Source != "unavailable" || doc.Freshness[0].Status != "missing" || doc.Freshness[0].SHA256 != "" {
+			t.Fatalf("%s: missing configuration reported as usable: %+v", command, doc.Freshness)
 		}
 		c := doc.Result.Source
 		if code != cli.ExitIncomplete || c.Selected != 1 || c.Available != 0 || c.Missing != 1 {

@@ -13,7 +13,7 @@ import (
 
 func TestDir(t *testing.T) {
 	t.Parallel()
-	d := source.NewDir("../../testdata/backup")
+	d := source.NewDir("../../testdata/backup", nil)
 	devices, err := d.Scan(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -37,11 +37,11 @@ func TestDir_scanWithoutManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "A-B-SW01-192.0.2.7.txt"), []byte("#\n sysname A\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	devices, err := source.NewDir(dir).Scan(t.Context())
+	devices, err := source.NewDir(dir, nil).Scan(t.Context())
 	if err != nil || len(devices) != 1 || devices[0].Device.Name != "A-B-SW01" || devices[0].Device.Vendor != "" {
 		t.Fatalf("devices %+v %v", devices, err)
 	}
-	if empty, err := source.NewDir(t.TempDir()).Scan(t.Context()); err != nil || len(empty) != 0 {
+	if empty, err := source.NewDir(t.TempDir(), nil).Scan(t.Context()); err != nil || len(empty) != 0 {
 		t.Errorf("empty dir: %v", err)
 	}
 }

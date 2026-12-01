@@ -35,13 +35,13 @@ func (a *app) coverageCmd() *cobra.Command {
 			out := bufio.NewWriter(cmd.OutOrStdout())
 			facets := baseline.Facets()
 			rows := rep.Coverage(facets)
+			if err := a.writeObserved(cmd, struct {
+				inventory
+				Rows []report.CoverageRow `json:"rows"`
+			}{selected, rows}, selected.Targets); err != nil {
+				return err
+			}
 			if a.json {
-				if err := writeResult(cmd, struct {
-					inventory
-					Rows []report.CoverageRow `json:"rows"`
-				}{selected, rows}); err != nil {
-					return err
-				}
 				return incompleteExtraction(xs)
 			}
 			c := selected.Source

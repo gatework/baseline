@@ -147,6 +147,24 @@ type applied struct {
 
 // Check resolves and validates every selected policy before opening a configuration.
 func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report, error) {
+	return r.check(ctx, sel, "")
+}
+
+// CheckDevice constrains an explanation to one exact inventory identity before
+// performing any acquisition. Duplicate names must be disambiguated by selector.
+func (r *Runner) CheckDevice(ctx context.Context, sel device.Selector, name string) (report.Report, error) {
+	if name == "" {
+		return report.Report{}, ErrNoTargets
+	}
+	return r.check(ctx, sel, name)
+}
+
+// MatchesDevice accepts an exact inventory name, ID or management address.
+func MatchesDevice(d device.Device, name string) bool {
+	return strings.EqualFold(d.Name, name) || d.ID == name || (d.Mgmt.IsValid() && d.Mgmt.String() == name)
+}
+
+func (r *Runner) check(ctx context.Context, sel device.Selector, name string) (report.Report, error) {
 	all, err := r.allTargets(ctx)
 	if err != nil {
 		return report.Report{}, err
@@ -154,6 +172,15 @@ func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report,
 	ts, err := selectedTargets(all, sel)
 	if err != nil {
 		return report.Report{}, err
+	}
+	if name != "" {
+		ts = slices.DeleteFunc(ts, func(t Target) bool { return !MatchesDevice(t.Device, name) })
+		if len(ts) == 0 {
+			return report.Report{}, ErrNoTargets
+		}
+		if len(ts) > 1 {
+			return report.Report{}, fmt.Errorf("workflow: multiple devices match %q", name)
+		}
 	}
 	now := r.o.Now()
 	policies := make([]applied, len(ts))
@@ -172,15 +199,10 @@ func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report,
 		}
 		policies[i] = applied{resolved, p}
 	}
-	xs, readErr := r.linkedPostures(ctx, all, ts)
-	if readErr != nil && ctx.Err() == nil {
-		return report.Report{}, readErr
+	results, err := r.checkTargets(ctx, all, ts, policies)
+	if err != nil && ctx.Err() == nil {
+		return report.Report{}, err
 	}
-	results, err := runTargets(ctx, ts, r.o, func(ctx context.Context, i int) report.Device {
-		return r.evaluate(ctx, xs[i], policies[i])
-	}, func(i int, code string) report.Device {
-		return r.evaluate(ctx, r.unavailable(ts[i], code), policies[i])
-	})
 	return report.New(now, r.checks, results), err
 }
 

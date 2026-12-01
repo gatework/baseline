@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/pflag"
 
 	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
+
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/cachecmd"
 	"github.com/gatework/netops/cli/settings"
@@ -49,12 +49,12 @@ type Env struct {
 }
 
 type app struct {
-	envFile, environment   string
-	live, offline          bool
+	envFile                string
+	read                   ncli.ReadOptions
 	env                    Env
 	config, source, policy string
 	noSettings, json       bool
-	selects                []string
+	partialLive            bool
 	workers                int
 }
 
@@ -75,6 +75,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		return term.ExitInterrupted
+	case a.partialLive && (err == nil || errors.Is(err, errFindings)):
+		return ExitIncomplete
 	case err == nil:
 		return ExitOK
 	case errors.Is(err, errFindings):
@@ -99,16 +101,13 @@ func (a *app) root() *cobra.Command {
 	})
 	f := root.PersistentFlags()
 	f.StringVar(&a.envFile, "env-file", "", "设备凭据文件")
-	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
-	f.BoolVar(&a.offline, "offline", false, "只读取本地证据")
-	f.BoolVar(&a.live, "live", false, "实时读取运行配置")
-	root.MarkFlagsMutuallyExclusive("offline", "live")
+	a.read.BindPersistent(root)
 
 	f.StringVarP(&a.config, "settings", "c", "", flagConfig)
 	f.BoolVar(&a.noSettings, "no-settings", false, flagNoSettings)
 	f.StringVarP(&a.source, "source", "s", "", flagSource)
 	f.StringVarP(&a.policy, "policy", "p", "", flagPolicy)
-	f.StringArrayVar(&a.selects, "select", nil, flagSelect)
+	f.Lookup("select").Usage = flagSelect
 	f.IntVar(&a.workers, "workers", 0, flagWorkers)
 	f.BoolVar(&a.json, "json", false, flagJSON)
 	root.MarkFlagsMutuallyExclusive("source", "live")
@@ -159,21 +158,15 @@ func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.source == "" && (a.environment != "" || c.Environment != "" || a.env.Environ["GATEWORK_ENVIRONMENT"] != "" || c.Source == "" || a.live) {
-		mode := cache.ModeAuto
-		if a.live {
-			mode = cache.ModeLive
-		} else if a.offline {
-			mode = cache.ModeOffline
-		}
-		return bootstrap.BuildEnvironment(ctx, c, nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}, a.environment, a.envFile, mode, nil, a.env.Now)
+	if a.source == "" && (a.read.Environment != "" || c.Environment != "" || a.env.Environ["GATEWORK_ENVIRONMENT"] != "" || c.Source == "" || a.read.Live) {
+		return bootstrap.BuildEnvironment(ctx, c, nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}, a.read.Environment, a.envFile, a.read.Mode(), nil, a.env.Now)
 	}
 	return bootstrap.BuildAt(c, nil, a.env.Now)
 }
 
 func (a *app) cacheCmd() *cobra.Command {
 	return cachecmd.Command(func(cmd *cobra.Command) (cachecmd.Scope, error) {
-		if a.live || a.source != "" {
+		if a.read.Live || a.source != "" {
 			return cachecmd.Scope{}, fmt.Errorf("%w: 环境缓存操作与 --live 或 --source 冲突", ncli.ErrUsage)
 		}
 		cfg, err := a.load(cmd.Context())
@@ -181,7 +174,7 @@ func (a *app) cacheCmd() *cobra.Command {
 			return cachecmd.Scope{}, err
 		}
 		env := nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}
-		profile, err := env.ReadEnvironment(cmd.Context(), a.environment, cfg.Environment)
+		profile, err := env.ReadEnvironment(cmd.Context(), a.read.Environment, cfg.Environment)
 		if err != nil {
 			return cachecmd.Scope{}, err
 		}
@@ -196,7 +189,7 @@ func (a *app) cacheCmd() *cobra.Command {
 	})
 }
 
-func (a *app) selector() (device.Selector, error) { return policy.ParseSelector(a.selects...) }
+func (a *app) selector() (device.Selector, error) { return policy.ParseSelector(a.read.Select...) }
 
 func runError(err error) error {
 	if err == nil || errors.Is(err, policy.ErrInvalid) {

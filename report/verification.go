@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/secret"
 	"github.com/gatework/netops/store/backup"
@@ -15,13 +16,16 @@ import (
 
 // Source describes the selected backup and the receipt used to verify it.
 type Source struct {
-	Cached     bool            `json:"cached,omitempty"`
-	File       string          `json:"file,omitempty"`
-	Status     backup.Status   `json:"status"`
-	Reason     string          `json:"reason,omitempty"`
-	CapturedAt time.Time       `json:"captured_at,omitzero"`
-	Digest     evidence.Digest `json:"sha256,omitempty"`
-	Bytes      int64           `json:"bytes,omitempty"`
+	Attempt     *cache.Status   `json:"attempt,omitempty"`
+	Environment string          `json:"environment,omitempty"`
+	Origin      cache.Source    `json:"origin,omitempty"`
+	Cached      bool            `json:"cached,omitempty"`
+	File        string          `json:"file,omitempty"`
+	Status      backup.Status   `json:"status"`
+	Reason      string          `json:"reason,omitempty"`
+	CapturedAt  time.Time       `json:"captured_at,omitzero"`
+	Digest      evidence.Digest `json:"sha256,omitempty"`
+	Bytes       int64           `json:"bytes,omitempty"`
 }
 
 // Verification distinguishes a known violation from an incomplete inspection.

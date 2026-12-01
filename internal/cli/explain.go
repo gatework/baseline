@@ -22,7 +22,7 @@ import (
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline"
-	"github.com/gatework/baseline/policy"
+	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
 )
 
@@ -162,6 +162,9 @@ func (a *app) explainCmd() *cobra.Command {
 	var name, file, port string
 	cmd := &cobra.Command{Use: "explain CHECK", Short: shortExplain, Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if file != "" && a.read.Live {
+				return errors.New(errReportLive)
+			}
 			id := assess.RuleID(args[0])
 			if cmd.Flags().Changed("interface") && (id != "nac.ports" || strings.TrimSpace(port) == "" || name == "") {
 				return errors.New(errInterfaceContext)
@@ -207,11 +210,10 @@ func (a *app) explainCmd() *cobra.Command {
 }
 
 func (a *app) writeExplanation(cmd *cobra.Command, x explanation) error {
-	if a.json {
-		if err := writeResult(cmd, x); err != nil {
-			return err
-		}
-	} else {
+	if err := a.writeObserved(cmd, x, []receipt{{Device: x.Device, Source: x.Source, Error: x.Error}}); err != nil {
+		return err
+	}
+	if !a.json {
 		out := bufio.NewWriter(cmd.OutOrStdout())
 		renderDeclaration(out, x.Check)
 		renderExplanation(out, x)
@@ -236,7 +238,7 @@ func (a *app) explainReport(ctx context.Context, name, path string) (report.Repo
 		checks, err := a.declarations(ctx)
 		return report.Report{Checks: checks}, err
 	}
-	sel, err := policy.ParseSelector(name)
+	sel, err := a.selector()
 	if err != nil {
 		return report.Report{}, err
 	}
@@ -244,14 +246,14 @@ func (a *app) explainReport(ctx context.Context, name, path string) (report.Repo
 	if err != nil {
 		return report.Report{}, err
 	}
-	rep, err := app.Runner.Check(ctx, sel)
+	rep, err := app.Runner.CheckDevice(ctx, sel, name)
 	return rep, runError(err)
 }
 
 func findDevice(devices []report.Device, sel device.Selector, name string) (*report.Device, error) {
 	var match *report.Device
 	for i, d := range devices {
-		if !sel.Match(d.Device) || (!strings.EqualFold(d.Device.Name, name) && d.Device.ID != name) {
+		if !sel.Match(d.Device) || !workflow.MatchesDevice(d.Device, name) {
 			continue
 		}
 		if match != nil {

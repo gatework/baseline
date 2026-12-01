@@ -2,6 +2,7 @@ package workflow_test
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -149,4 +150,20 @@ func TestCheckReciprocalSwitchLinks(t *testing.T) {
 	if full.Devices[1].Source.Digest != ref.Digest || full.Devices[0].Source.Digest == ref.Digest {
 		t.Fatal("peer evidence does not reference the remote backup")
 	}
+	// A named device and an explicit selection must agree before any acquisition.
+	before := make([]int32, len(st.rows))
+	for i, row := range st.rows {
+		before[i] = row.reads.Load()
+	}
+	for _, name := range []string{"LAB-SW02", "LAB-SW0"} {
+		if _, err := r.CheckDevice(t.Context(), sel, name); !errors.Is(err, workflow.ErrNoTargets) {
+			t.Fatalf("selected %q outside exact target: %v", name, err)
+		}
+	}
+	for i, row := range st.rows {
+		if row.reads.Load() != before[i] {
+			t.Fatalf("unexpected acquisition for %s", row.name)
+		}
+	}
+
 }
