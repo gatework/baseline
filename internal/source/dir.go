@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
+	"sync"
 
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -14,59 +16,120 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
-// Dir describes an offline backup directory.
-type Dir struct{ root string }
+// ErrNoConfigs reports a directory without an indexed configuration.
+var ErrNoConfigs = fmt.Errorf("source: no configurations found: %w", fs.ErrNotExist)
+
+// Dir opens an independent index and verification record for each scan.
+type Dir struct {
+	root         string
+	mu           sync.RWMutex
+	index        *backup.Directory
+	verification *backup.Verification
+	rows         []rowIdentity
+}
+
+// Naming may enrich site, role and labels. These inventory fields identify
+// the original selected rows even when several records share an address.
+type rowIdentity struct {
+	id, name, vendor string
+	mgmt             netip.Addr
+}
+
+func identity(d device.Device) rowIdentity { return rowIdentity{d.ID, d.Name, d.Vendor, d.Mgmt} }
 
 // NewDir describes a backup directory without reading it.
 func NewDir(root string) *Dir { return &Dir{root: root} }
 
-// Scan binds every selected row to its own index so concurrent runs cannot
-// replace one another's source or lose selected rows with no readable file.
+// Scan binds every manifest row to its own scan, including unavailable rows.
 func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
 	index, err := backup.Open(ctx, d.root)
 	if err != nil {
 		return nil, err
 	}
+	inv, err := batchInventory(index.Root())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	records := index.Records()
-	out := make([]workflow.Target, 0, len(records))
+	devices := make([]device.Device, len(records))
 	for i, r := range records {
-		dev := device.Device{Name: r.Name, Mgmt: r.Host, Vendor: r.Vendor}
+		devices[i] = r.Device()
 		if !r.Host.IsValid() {
-			dev.ID = fmt.Sprintf("row-%d", i+1)
+			devices[i].ID = fmt.Sprintf("row-%d", i+1)
 		}
-		target := workflow.Target{Device: dev.Normalize(), Source: report.Source{
-			Status: r.Status, Reason: r.Reason, File: r.File, CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest),
-		}}
+	}
+	if inv != nil {
+		devices, err = collectedDevices(ctx, inv, devices)
+		if err != nil {
+			return nil, err
+		}
+	}
+	proof := index.Verification()
+	out := make([]workflow.Target, len(records))
+	rows := make([]rowIdentity, len(records))
+	for i, r := range records {
+		rows[i] = identity(devices[i])
+		out[i] = workflow.Target{Device: devices[i], Source: provenance(r)}
 		if r.Status == backup.StatusAvailable {
-			src := target.Source
-			target.Read = func(ctx context.Context) (string, report.Source, error) {
-				result := src
-				text, at, ok, err := index.Read(ctx, r.Host, 64<<20)
-				if err != nil || !ok {
-					if err == nil {
-						err = fs.ErrNotExist
-					}
-					switch {
-					case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-						return "", result, err
-					case errors.Is(err, fs.ErrNotExist):
-						result.Status, result.Reason = backup.StatusMissing, "file_missing"
-					case errors.Is(err, backup.ErrIntegrity):
-						result.Status, result.Reason = backup.StatusInvalid, "integrity_mismatch"
-					default:
-						result.Status, result.Reason = backup.StatusInvalid, workflow.CodeRead
-					}
-					return "", result, err
+			out[i].Read = func(ctx context.Context) (string, report.Source, error) {
+				text, verified, err := proof.Read(ctx, r.Host)
+				if err != nil && ctx.Err() != nil {
+					return "", provenance(r), err
 				}
-				if result.Digest == "" {
+				result := provenance(verified)
+				if err == nil && result.Digest == "" {
 					result.Digest = evidence.DigestString(text)
-					result.CapturedAt = at
 				}
-				result.Bytes = int64(len(text))
-				return text, result, nil
+				return text, result, err
 			}
 		}
-		out = append(out, target)
 	}
+	d.mu.Lock()
+	d.index, d.verification, d.rows = index, proof, rows
+	d.mu.Unlock()
 	return out, nil
+}
+
+func provenance(r backup.Record) report.Source {
+	return report.Source{Status: r.Status, Reason: r.Reason, File: r.File,
+		CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest)}
+}
+
+// Counts describes the last successful source scan.
+func (d *Dir) Counts() backup.Counts {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.index == nil {
+		return backup.Counts{}
+	}
+	return d.index.Counts()
+}
+
+// VerifiedObservations reports the configurations read during the last scan.
+// A nil selection includes invalid manifest rows that have no device identity.
+func (d *Dir) VerifiedObservations(ctx context.Context, devices []device.Device) (backup.Observations, error) {
+	d.mu.RLock()
+	proof, rows := d.verification, d.rows
+	d.mu.RUnlock()
+	if proof == nil {
+		return backup.Observations{}, ErrNoConfigs
+	}
+	if devices == nil {
+		return proof.Observations(ctx, nil)
+	}
+	requested := make(map[rowIdentity]int, len(devices))
+	for _, dev := range devices {
+		requested[identity(dev)]++
+	}
+	// Verification visits the immutable index in the same order as Scan.
+	var i int
+	return proof.Observations(ctx, func(backup.Record) bool {
+		id := rows[i]
+		i++
+		if requested[id] == 0 {
+			return false
+		}
+		requested[id]--
+		return true
+	})
 }

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/iface"
@@ -19,7 +20,7 @@ import (
 // at most once. Only selected devices are evaluated or counted in the report.
 func (r *Runner) linkedPostures(ctx context.Context, all, selected []Target) ([]Extracted, error) {
 	read := func(targets []Target) ([]Extracted, error) {
-		return runTargets(ctx, targets, r.o, func(ctx context.Context, i int) Extracted { return r.extract(ctx, targets[i]) },
+		return runTargets(ctx, targets, r.o, batch.Events[Extracted]{}, func(ctx context.Context, i int) Extracted { return r.extract(ctx, targets[i]) },
 			func(i int, code string) Extracted { return r.unavailable(targets[i], code) })
 	}
 	xs, err := read(selected)

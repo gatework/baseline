@@ -17,6 +17,7 @@ import (
 	"github.com/gatework/netops/assess"
 	textrule "github.com/gatework/netops/baseline"
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/store"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -38,7 +39,15 @@ const Name = "baseline"
 // paths resolve against the file's directory, "~" against the home
 // directory.
 type Config struct {
-	Source string `yaml:"source,omitempty"`
+	MaxAge    time.Duration `yaml:"-"`
+	Source    string        `yaml:"source,omitempty"`
+	Inventory string        `yaml:"inventory,omitempty"`
+	BackupDir string        `yaml:"backup_dir,omitempty"`
+	SSH       struct {
+		Port       uint16 `yaml:"port,omitempty"`
+		KnownHosts string `yaml:"known_hosts,omitempty"`
+	} `yaml:"ssh,omitempty"`
+	settingsPath string
 	// Policy is the baseline policy: a file path, or the policy document
 	// itself written inline under the key.
 	Policy Policy `yaml:"policy,omitempty"`
@@ -92,7 +101,7 @@ func Discover(explicit string, environ map[string]string, home string) string {
 // discovered file must exist; an explicit one is reported when missing.
 func Load(ctx context.Context, path, home string) (Config, error) {
 	if path == "" {
-		return Config{}, nil
+		return LoadSettings(ctx, "", nil, home, true)
 	}
 	return LoadSettings(ctx, path, nil, home, false)
 }
@@ -101,21 +110,28 @@ func Load(ctx context.Context, path, home string) (Config, error) {
 func LoadSettings(ctx context.Context, explicit string, environ map[string]string, home string, disabled bool) (Config, error) {
 	env := nbootstrap.Env{App: Name, Home: home, Environ: environ}
 	document, err := env.ReadSettings(ctx, explicit, disabled)
-	if err != nil || document.Path == "" {
+	if err != nil {
 		return Config{}, err
 	}
 	var c Config
-	if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
-		return Config{}, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
+	if document.Path != "" {
+		if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
+			return Config{}, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
+		}
 	}
 	dir := filepath.Dir(document.Path)
-	c.Source = nbootstrap.ResolvePath(c.Source, dir, home)
+	c.settingsPath = document.Path
+	c.SSH.KnownHosts = nbootstrap.ResolvePath(c.SSH.KnownHosts, dir, home)
+	c.Inventory = nbootstrap.ResolvePath(c.Inventory, dir, home)
+	c.BackupDir = cmp.Or(nbootstrap.ResolvePath(c.BackupDir, dir, home), env.CollectionDir())
+	c.Source = cmp.Or(nbootstrap.ResolvePath(c.Source, dir, home), store.LatestDir(c.BackupDir))
 	c.Policy.Path = nbootstrap.ResolvePath(c.Policy.Path, dir, home)
 	return c, nil
 }
 
 // App is the wired application.
 type App struct {
+	Source  *source.Dir
 	Runner  *workflow.Runner
 	Catalog *assess.Catalog[*baseline.Posture]
 	Policy  *policy.Policy
@@ -124,10 +140,24 @@ type App struct {
 
 // Build wires the application for c. An empty policy path uses the empty
 // policy: every check with its default parameters.
-func Build(c Config, logger *slog.Logger) (*App, error) { return BuildAt(c, logger, time.Now) }
+func Build(c Config, logger *slog.Logger) (*App, error) {
+	return BuildAt(c, logger, time.Now)
+}
 
 // BuildAt constructs an application with the supplied inspection clock.
 func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) {
+	naming, err := c.namingRules()
+	if err != nil {
+		return nil, err
+	}
+	return build(c, logger, naming, now)
+}
+
+func (c Config) namingRules() (*inventory.Naming, error) {
+	return inventory.NewNaming(cmp.Or(c.Naming.Pattern, inventory.DefaultPattern), c.Naming.Roles)
+}
+
+func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time) (*App, error) {
 	if c.Source == "" {
 		return nil, errors.New("bootstrap: no source directory")
 	}
@@ -139,10 +169,6 @@ func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) 
 	if err != nil {
 		return nil, err
 	}
-	naming, err := inventory.NewNaming(cmp.Or(c.Naming.Pattern, inventory.DefaultPattern), c.Naming.Roles)
-	if err != nil {
-		return nil, err
-	}
 	src := source.NewDir(c.Source)
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
@@ -151,7 +177,7 @@ func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &App{Runner: runner, Catalog: catalog, Policy: pol, Naming: naming}, nil
+	return &App{Source: src, Runner: runner, Catalog: catalog, Policy: pol, Naming: naming}, nil
 }
 
 // LoadPolicy reads the policy: inline, from its path, or the empty policy.

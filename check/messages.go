@@ -67,7 +67,7 @@ const (
 	detailSourceMismatch  = "源接口 %s 不符合 %s"
 	detailTimezoneUnset   = "未配置时区"
 	detailTimezone        = "时区 %s 偏移 %s，期望 %s"
-	detailCommunity       = "命中策略禁止的 SNMP 团体名"
+	detailCommunity       = "团体名命中策略禁用列表"
 	detailWriteCommunity  = "存在可写团体"
 	detailCommunityNoACL  = "团体未绑定 ACL（第 %d 行）"
 	detailCommunityBadACL = "团体绑定的 ACL %s 未定义"

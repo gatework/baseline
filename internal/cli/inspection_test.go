@@ -25,15 +25,23 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 	t.Parallel()
 	for _, command := range []string{"check", "coverage", "survey"} {
 		code, out, _ := runStreams(t, command, "--source", fixtures, "--select", "192.0.2.99", "--json")
+		type receipt struct {
+			Source struct{ Selected, Available, Missing int }
+		}
 		var doc struct {
-			Result struct {
-				Source struct{ Selected, Available, Missing int }
-			}
+			Result    json.RawMessage
+			Freshness receipt
 		}
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
 			t.Fatal(err)
 		}
-		c := doc.Result.Source
+		selected := doc.Freshness
+		if command != "coverage" {
+			if err := json.Unmarshal(doc.Result, &selected); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := selected.Source
 		if code != cli.ExitIncomplete || c.Selected != 1 || c.Available != 0 || c.Missing != 1 {
 			t.Errorf("%s: code %d, source %+v", command, code, c)
 		}
@@ -114,7 +122,7 @@ func TestExplainSavedWiredInterface(t *testing.T) {
 			Subject:  assess.NewSubject("device", hostname).Child("ports", "nac"),
 			Fields:   []evidence.Field{{Key: "interface", Value: ports[0].Name}, {Key: "interface", Value: ports[3].Name}},
 			Evidence: append(slices.Clone(ports[0].Evidence), ports[3].Evidence...)}, Waiver: &report.Waiver{ID: "training"}}}}
-	rep := report.New(time.Unix(0, 0), []report.Check{{ID: "nac.ports", Severity: assess.SeverityMedium}}, []report.Device{d})
+	rep := report.NewWithChecks(time.Unix(0, 0), []report.Check{{ID: "nac.ports", Severity: assess.SeverityMedium}}, []report.Device{d})
 	saved := filepath.Join(t.TempDir(), "check.json")
 	writeSnapshot := func() {
 		t.Helper()

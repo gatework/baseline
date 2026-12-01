@@ -1,3 +1,3 @@
-// Package mgmt holds what the extractors of appliances (firewalls, load
-// balancers) share: their facet set and dialect building blocks.
+// Package mgmt supplies appliance facet sets and configuration masking
+// shared by vendor extractors.
 package mgmt

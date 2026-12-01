@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,14 +51,11 @@ func TestRun_checkJSON(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	var rep struct {
-		Schema string
-		Result struct {
-			Devices []struct {
-				Device struct{ Name string } `json:"device"`
-			} `json:"devices"`
-		}
+		Devices []struct {
+			Device struct{ Name string } `json:"device"`
+		} `json:"devices"`
 	}
-	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Schema != "baseline.check.v1" || len(rep.Result.Devices) != 1 || rep.Result.Devices[0].Device.Name != "LAB2-LEF01" {
+	if err := decodeResult([]byte(out), &rep); err != nil || len(rep.Devices) != 1 || rep.Devices[0].Device.Name != "LAB2-LEF01" {
 		t.Fatalf("report %+v %v", rep, err)
 	}
 	if strings.Contains(out, "EXAMPLEONLY") {
@@ -101,11 +99,11 @@ func TestRun_surveyAndCoverage(t *testing.T) {
 
 func TestRun_explain(t *testing.T) {
 	t.Parallel()
-	code, out := run(t, "explain", "ntp.servers", "-c", "", "-s", fixtures, "--device", "LAB1-10-SW01")
+	code, out := run(t, "explain", "ntp.servers", "-c", "", "-s", fixtures, "--select", "LAB1-10-SW01")
 	if code != cli.ExitOK || !strings.Contains(out, "order") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if code, _ := run(t, "explain", "no.such", "-c", ""); code != cli.ExitUsage {
+	if code, _ := run(t, "explain", "no.such", "-c", ""); code != cli.ExitError {
 		t.Errorf("unknown check exit %d", code)
 	}
 }
@@ -117,13 +115,28 @@ func TestRun_helpIsChinese(t *testing.T) {
 		if code != cli.ExitOK {
 			t.Fatalf("%v: exit %d", args, code)
 		}
-		for _, english := range []string{"Usage:", "Flags:", "Available Commands", "(default", " string ", " int ", "help for"} {
+		for _, english := range []string{"Usage:", "Flags:", "Available Commands", "(default", " string ", " int ", "help for", "Generate the autocompletion"} {
 			if strings.Contains(out, english) {
 				t.Errorf("%v: help contains %q:\n%s", args, english, out)
 			}
 		}
 	}
-	if code, out := run(t, "check", "--bogus"); code != cli.ExitUsage || !strings.Contains(out, "未知参数 --bogus") {
+	if code, out := run(t, "check", "--bogus"); code != cli.ExitError || !strings.Contains(out, "未知参数 --bogus") {
 		t.Errorf("usage error: %d %s", code, out)
 	}
+}
+
+func decodeResult(data []byte, out any) error {
+	var doc struct {
+		Schema    string
+		Result    json.RawMessage
+		Generated string
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	if doc.Schema != "baseline.check.v1" || doc.Generated == "" {
+		return fmt.Errorf("unexpected result schema %q", doc.Schema)
+	}
+	return json.Unmarshal(doc.Result, out)
 }

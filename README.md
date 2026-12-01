@@ -1,22 +1,63 @@
 # baseline
 
-从离线备份检查多厂商设备的管理面配置，覆盖 AAA、syslog、NTP、时区、SNMP、VTY/Console、管理服务和 SSH 访问控制、本地账户、802.1X/MAC 认证、接口与厂商最佳实践。每份报告同时给出已发现的违规和检查是否完整。
+多厂商网络设备配置基线检查。把每台设备的配置提取成厂商无关的**管理面模型**，再按**可分层、可例外、可自举**的策略检查：
 
-## 日常巡检
+3A（TACACS+/RADIUS、方法列表、命令授权与计费、主备服务器）· syslog · NTP（含主备次序）· 时区 · SNMP · VTY/Console · 管理服务（Telnet/HTTP/SSHv1）与 SSH ACL · 本地账户 · 802.1X/MAC 认证 · 接口 · 厂商最佳实践。
 
-在本仓库执行以下命令。示例备份有 4 个目标，其中 1 个缺少配置。第一次检查会写出报告并返回 1。
+## 快速开始
 
 ```sh
 make build
-bin/baseline check -s ./testdata/backup --json > report.json
-bin/baseline explain nac.ports --device LAB1-10-SW01 --interface Gi1/0/2 --report report.json
-bin/baseline coverage -s ./testdata/backup --select region=lab
-bin/baseline survey -s ./testdata/backup --draft policy.draft.yml
-bin/baseline check -s ./testdata/backup -p policy.draft.yml --select 'LAB1-*' --fail-on high
-bin/baseline check -s ./testdata/backup -f matrix > matrix.csv
+export PATH="$PWD/bin:$PATH"
+# 1. 看各厂商覆盖了哪些维度
+baseline coverage -s ./testdata/backup
+# 2. 从现网自举一份草案策略（并列出离群设备）
+baseline survey -s ./testdata/backup --draft policy.draft.yml
+# 3. 审阅草案，写进 ~/.gatework/baseline.yml 后，不必再带参数
+baseline check --fail-on high
+baseline report --select 192.0.2.10 --topic snmp --export SNMP合规.xlsx
+baseline collection status
+baseline check -f matrix > matrix.csv      # 设备 × 检查项合规矩阵
+baseline check -f json   > report.json     # 完整报告
+baseline explain ntp.servers --select hostname=LAB1-10-SW01
 ```
 
-`explain --report` 读取当次的配置摘要、策略层、生效参数、检查状态、违规与豁免。接口问题保留每个受影响的接口及配置行号。报告可移至其他机器复查。一次性的实时复算可用 `explain CHECK --device NAME -s DIR`。这里的复算从本地备份读取配置。
+上述示例使用本次构建的 `bin/baseline` 和源码目录中的合成备份。
+
+配置文件按 `$BASELINE_CONFIG` → `./baseline.yml` → `~/.gatework/baseline.yml` 查找（gatework 各工具统一布局，见 netops `bootstrap`）。`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里；`-s`、`-p` 覆盖文件中的值。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
+
+数据源是配置备份目录：`plan.json`（含 host/name/vendor/backup_filename）加 `<名称>-<IP>.txt`；没有 `plan.json` 时按文件名扫描并按内容识别厂商。
+
+默认情况下，完成检查返回 0。设置 `--fail-on` 后，存在达到阈值的未豁免问题时返回 3。参数或配置错误返回 2。运行失败、缺失设备备份、规则执行出错或适用检查项的证据不足返回 1，仍可导出已有结果。用户中断返回 130。
+
+## 按专项、设备查看与导出
+
+```sh
+baseline checks --topics
+baseline checks --topic snmp
+baseline check --topic snmp,ntp
+baseline check --select hostname=LAB1-10-SW01 --topic aaa
+baseline check --check service.ssh_acl --details
+baseline check --select site=LAB1 --export LAB1-基线.xlsx
+baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
+```
+
+`baseline check` 与 `baseline report` 使用同一份合规报告。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
+
+默认摘要展示设备结论、检查项通过率及最多五个优先处理项。顺序由未豁免问题的实际严重级、影响设备数决定，同一设备同一检查项只计一台。`--details` 显示逐项统计、按严重级排列的问题和失败设备。`--limit 0` 展开全部问题。
+
+检查项通过率等于通过项数除以通过与未通过项数之和，每台设备的每条规则计一次。豁免、停用、平台不适用及证据不足的检查项均排除在分母外。全部不可判定时显示“暂无评分”。设备有未豁免问题即为不合规，规则执行错误和证据缺口可在明细中查看。
+
+`--export 文件.xlsx` 导出本次范围内的全部结果，包括采集失败的设备及已豁免的问题。`--limit` 只影响终端。Excel 的“设备总览”“检查项汇总”“设备检查明细”“问题明细”均可按列筛选并冻结表头。导出文件仅当前用户可读写。旧的 `-f json` 与 `-f matrix` 可继续用于自动化。
+
+## 复查已保存的报告
+
+```sh
+baseline check -s ./testdata/backup --json > report.json
+baseline explain nac.ports --report report.json --select hostname=LAB1-10-SW01 --interface Gi1/0/2
+```
+
+`explain --report` 读取当次的配置摘要、策略层、生效参数、检查状态、违规与豁免。接口问题保留每个受影响的接口及配置行号。报告可移至其他机器复查。从备份重新核查可用 `explain CHECK --device NAME -s DIR`。
 
 `explain snmp.v3_only` 同时显示策略状态和已启用 SNMP 代理的版本。即使该规则关闭，检查报告仍按版本保留配置行号或厂商默认值依据，供离线复查。
 
@@ -34,19 +75,7 @@ IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端
 
 `survey` 默认只展示分布。`--draft FILE` 写出草案，`--draft -` 在标准输出只写 YAML。每个设置以选中且适用的设备为分母，未采到、证据不全、未配置的设备都留在分母。同一设备存在多个不同有效值时单独计数。仅在票数唯一领先且达到 `--quorum` 时起草该期望。部署前应审阅草案和站点例外。
 
-配置文件按 `--settings/-c`、`$BASELINE_CONFIG`、`./baseline.yml`、`~/.gatework/baseline.yml` 的顺序查找。`-s`、`-p` 可覆盖来源和策略，`--no-settings` 跳过默认设置。策略可内联，也可引用独立文件。参见 [设置示例](examples/baseline.yml) 和 [策略示例](examples/policy.yml)。
-
-## 自动化脚本迁移
-
-| 退出码 | 含义 |
-| --- | --- |
-| 0 | 在所选范围完成命令；设置阈值时没有达到阈值的未豁免违规 |
-| 1 | 执行失败、范围为空，或结果不完整。报告保留已取得的证据 |
-| 2 | 命令参数或生效策略无效，诊断写至标准错误 |
-| 3 | 检查完整，存在达到 `--fail-on` 阈值的未豁免违规 |
-| 130 | 用户中断 |
-
-从 v0.2.x 迁移时，调整脚本中对 1 和 3 的判断。范围内同时有违规和不完整证据时返回 1。`--json` 和 `--format json` 输出含 `schema`、`generated`、`result` 的文档。检查报告使用 `baseline.check.v1`，详情位于 `.result.devices`，范围计数位于 `.result.source`。每台的 `verification.compliance` 可为 `compliant`、`noncompliant`、`unknown` 或 `not_applicable`，`verification.complete` 独立标识结果是否完整。
+使用 `--json` 时，`coverage` 的覆盖度行位于 `.result`，所选设备和备份回执位于 `.freshness`。`survey` 的调查结果位于 `.result.survey`，同一对象中的 `source` 和 `targets` 记录选择范围。配合 `--draft -` 时，JSON 的 `.result.draft` 保存 YAML 草案。
 
 ## 厂商覆盖
 
@@ -85,3 +114,37 @@ IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端
 `baseline settings show --json` 显示配置来源和路径。用 `baseline settings validate FILE` 检查 YAML 字段及类型。
 
 `baseline settings import FILE --dry-run` 预览默认位置；去掉 `--dry-run` 后，命令在 `~/.gatework/baseline.yml` 建立指向源文件的符号链接。源文件须保留在原处，重复导入同一文件可直接成功，替换已有配置需要 `--replace`。
+
+## 在线采集、备份和检查
+
+在 baseline.yml 中设置设备清单路径，也可通过命令行传入。清单使用 netops 格式：
+
+```yaml
+defaults: {platform: h3c}
+devices:
+  - {name: LAB1-10-SW01, mgmt: 192.0.2.11, role: access}
+  - {name: LAB2-LEF01, mgmt: 192.0.2.21, platform: cisco_nxos, role: leaf}
+```
+
+准备设备 SSH 主机密钥（~/.ssh/known_hosts）和登录凭据。共享凭据使用
+NC_DEVICE_USERNAME、NC_DEVICE_PASSWORD，也支持按平台设置。可使用进程环境，
+或在设置文件旁放置权限为 0600 的 .env。
+
+```sh
+baseline check --collect --inventory devices.yml --collection-dir ./backups
+# 在 baseline.yml 配置 inventory 和 policy 后
+baseline check --collect
+# 仅采集选中设备，稍后离线重放
+baseline collect --select role=access
+baseline check --collect --select '10.0.0.0/8,vendor=H3C,model=S55*' --exclude '10.2.3.10-39' --exclude 'hostname=LAB-*'
+baseline check
+```
+
+`--select` 和 `--exclude` 可用于采集、专项检查和备份状态查询。一个表达式内的不同字段须同时满足，重复传入的表达式命中其一即可。所有命中排除条件的设备都会跳过。仅指定 `--exclude` 时从全清单开始筛选。厂商与型号使用清单或归档中的已知属性。
+
+在线检查先按选择器筛选设备，再通过 SSH 读取运行配置。每次生成一个私有批次目录，
+原始配置按 `hostname-IP.txt` 命名，缺少主机名时使用 `config-IP.txt`。批次还写入设备清单、plan.json 和含 SHA-256 的 summary.json。备份可能含凭据。
+默认采集目录是 `~/.local/share/gatework/baseline/latest`。`baseline check` 从这里读取最近一次已结束且取得配置的采集。目录中的设备范围与该次选择器一致。取消或整批失败会保留上次入口，部分失败的批次保留逐设备回执。用 `GATEWORK_COLLECTIONS_DIR` 更改公共根目录，或用 `--source` 读取指定旧备份。进度写到 stderr。
+JSON 报告的 `result.collection.path` 指向本次独立批次，可用于日后重放。部分设备失败时仍检查成功设备并返回退出码 1。
+
+在线运行期间按 Ctrl+C，终端用一行汇总当前阶段成功、执行中断、未开始和此前失败的设备数量。程序收尾后以 130 退出；已保存的配置可从本批目录离线读取。

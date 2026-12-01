@@ -30,7 +30,7 @@ func TestDevice_Status(t *testing.T) {
 			t.Errorf("%s: got %s, want %s", id, got, s)
 		}
 	}
-	r := report.New(time.Unix(0, 0), []report.Check{{ID: "a"}}, []report.Device{d, {Device: device.Device{ID: "x"}, Error: "read_failed"}})
+	r := report.NewWithChecks(time.Unix(0, 0), []report.Check{{ID: "a"}}, []report.Device{d, {Device: device.Device{ID: "x"}, Error: "read_failed"}})
 	if d := r.Devices[0]; d.Verification.Complete || d.Verification.Compliance != report.Noncompliant {
 		t.Fatalf("open finding with failed rule: %+v", d.Verification)
 	}
@@ -65,7 +65,7 @@ func TestWiredRuleApplicabilityAndPartialResults(t *testing.T) {
 		if tc.finding != nil {
 			d.Results = []report.Result{*tc.finding}
 		}
-		r := report.New(time.Unix(0, 0), []report.Check{{ID: "nac.ports"}}, []report.Device{d})
+		r := report.NewWithChecks(time.Unix(0, 0), []report.Check{{ID: "nac.ports"}}, []report.Device{d})
 		if got := r.Devices[0]; got.Status("nac.ports") != tc.status || got.Verification != tc.verification || r.ByCheck()[0].Counts[tc.status] != 1 {
 			t.Errorf("%s: status %s, verification %+v", tc.name, got.Status("nac.ports"), got.Verification)
 		}

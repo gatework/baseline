@@ -11,6 +11,7 @@ import (
 
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/secret"
 )
 
 var (
@@ -51,6 +52,13 @@ type Resolved struct {
 // the waivers in force on d at now. known lists every check ID, against
 // which enable and disable globs expand.
 func (p *Policy) Resolve(d device.Device, now time.Time, known []assess.RuleID) (Resolved, error) {
+	return p.ResolveFor(d, now, known, nil)
+}
+
+// ResolveFor resolves the full effective policy as Resolve does. It keeps
+// active and expired waivers whose check patterns overlap selected. An
+// empty selection keeps all waivers that match the device.
+func (p *Policy) ResolveFor(d device.Device, now time.Time, known, selected []assess.RuleID) (Resolved, error) {
 	r := Resolved{Policy: assess.Policy{Rules: map[assess.RuleID]assess.RulePolicy{}}, ParamLayers: map[assess.RuleID]map[string]string{}, EnabledBy: map[assess.RuleID]string{}}
 	for _, l := range p.layers {
 		if !l.applies(d) {
@@ -79,7 +87,7 @@ func (p *Policy) Resolve(d device.Device, now time.Time, known []assess.RuleID) 
 	}
 	today := now.Format(dateLayout)
 	for _, w := range p.waivers {
-		if !w.scope.Match(d) {
+		if !w.scope.Match(d) || len(selected) > 0 && !slices.ContainsFunc(selected, w.matchesCheck) {
 			continue
 		}
 		if w.Expires < today {
@@ -110,16 +118,50 @@ func applyRule(r *Resolved, id assess.RuleID, rp assess.RulePolicy, layer string
 
 // Waiver returns the waiver in force that accepts f.
 func (r Resolved) Waiver(f assess.Finding) (Waiver, bool) {
+	return r.WaiverWithPreviousSubject(f, nil)
+}
+
+// WaiverWithPreviousSubject accepts old subject patterns after a rule has
+// changed its public subject kind. The lookup is called only if a matching
+// rule has a subject-specific waiver. Declaration order determines precedence.
+func (r Resolved) WaiverWithPreviousSubject(f assess.Finding, lookup func() (kind string, path secret.Secret)) (Waiver, bool) {
+	var previousKind string
+	var previous secret.Secret
 	for _, w := range r.waivers {
-		if !slices.ContainsFunc(w.Checks, func(g string) bool { return idMatch(g, f.Rule) }) {
+		if !w.matchesCheck(f.Rule) {
 			continue
 		}
-		if w.Subject != "" && !wildcard(w.Subject, f.Subject.String()) {
-			continue
+		if w.Subject != "" {
+			if lookup != nil {
+				previousKind, previous = lookup()
+				lookup = nil
+			}
+			if !matchesSubject(w.Subject, f.Subject, previousKind, previous) {
+				continue
+			}
 		}
 		return w, true
 	}
 	return Waiver{}, false
+}
+
+func (w Waiver) matchesCheck(id assess.RuleID) bool {
+	return slices.ContainsFunc(w.Checks, func(g string) bool { return idMatch(g, id) })
+}
+
+func matchesSubject(pattern string, current assess.Subject, previousKind string, previous secret.Secret) bool {
+	if previous.Empty() {
+		return wildcard(pattern, current.String())
+	}
+	// Old and unqualified globs retain their historical match set. A
+	// pattern naming the new kind matches only the public locator, even
+	// if a credential happens to contain the same path fragment.
+	parts := current.Parts()
+	if len(parts) > 0 && strings.Contains(pattern, "/"+parts[len(parts)-1].Kind+":") &&
+		!strings.Contains(pattern, "/"+previousKind+":") {
+		return wildcard(pattern, current.String())
+	}
+	return wildcard(pattern, previous.Reveal())
 }
 
 func (l Layer) applies(d device.Device) bool {
@@ -230,9 +272,14 @@ func (p *Policy) value(d device.Device, name string) (any, error) {
 func ParseSelector(exprs ...string) (device.Selector, error) {
 	out := make([]string, len(exprs))
 	for i, e := range exprs {
-		out[i] = regionTerm.ReplaceAllString(e, "${1}label:region=")
+		out[i] = NormalizeSelector(e)
 	}
 	return device.ParseSelector(out...)
+}
+
+// NormalizeSelector expands the region naming-rule label for the shared device selector.
+func NormalizeSelector(expr string) string {
+	return regionTerm.ReplaceAllString(expr, "${1}label:region=")
 }
 
 // idMatch matches a check ID against a glob such as "ntp.*".

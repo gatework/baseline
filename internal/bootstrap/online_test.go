@@ -1,0 +1,147 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gatework/netops/device"
+)
+
+func TestCollectAndReplayPartialBatch(t *testing.T) {
+	dir := t.TempDir()
+	c := Config{Inventory: filepath.Join(dir, "devices.yml"), BackupDir: filepath.Join(dir, "backups"), Workers: 1}
+	const inventoryYAML = `defaults: {platform: h3c}
+devices:
+  - {name: sw1, mgmt: 192.0.2.11, labels: {team: ops}, role: edge}
+  - {name: sw2, mgmt: 192.0.2.12, labels: {team: ops}, role: edge}
+  - {name: sw3, mgmt: 192.0.2.13}
+`
+	if err := os.WriteFile(c.Inventory, []byte(inventoryYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile("../../testdata/backup/LAB1-10-SW01-192.0.2.11.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel, err := device.ParseSelector("label:team=ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, result, err := collect(t.Context(), c, sel, time.Now(), CollectionEvents{}, func(_ context.Context, d device.Device) (string, error) {
+		switch d.Name {
+		case "sw1":
+			return string(body), nil
+		case "sw2":
+			return "partial data", errors.New("failed")
+		default:
+			t.Errorf("unselected device %s", d.Name)
+			return "", errors.New("unselected")
+		}
+	})
+	if err != nil || len(result.Failed) != 1 {
+		t.Fatalf("collection %+v: %v", result, err)
+	}
+	if want := filepath.Join(c.BackupDir, "latest"); result.Latest != want {
+		t.Fatalf("partial batch published at %q, want %q", result.Latest, want)
+	}
+	c.Source = result.Latest
+	replay, err := Build(c, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []*App{app, replay} {
+		report, err := a.Runner.Check(t.Context(), sel)
+		if err != nil || len(report.Devices) != 2 || len(report.Failed()) != 1 || report.Devices[0].Device.Role != "edge" || len(report.Devices[0].Results) == 0 {
+			t.Fatalf("invalid check or replay: %v", err)
+		}
+		if counts := a.Source.Counts(); counts.Available != 1 || counts.Missing != 1 {
+			t.Fatalf("counts %+v", counts)
+		}
+	}
+	file := filepath.Join(result.Path, "sw1-192.0.2.11.txt")
+	info, err := os.Stat(file)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("backup permissions: %v", err)
+	}
+	saved, err := os.ReadFile(file)
+	if err != nil || string(saved) != string(body) {
+		t.Fatal("backup differs")
+	}
+	if _, err := os.Stat(filepath.Join(result.Path, "sw2-192.0.2.12.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("partial data published")
+	}
+	if err := os.WriteFile(file, []byte(strings.Repeat("x", len(saved))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := replay.Runner.Check(t.Context(), sel)
+	if err != nil || len(report.Failed()) != 2 {
+		t.Fatal("tampered file accepted", err)
+	}
+}
+
+func TestCollectionFailureAndCancellationKeepLastBatch(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{Inventory: filepath.Join(dir, "devices.yml"), BackupDir: dir, Workers: 1}
+	if err := os.WriteFile(cfg.Inventory, []byte("devices: [{name: sw, mgmt: 192.0.2.1, platform: h3c}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	var first string
+	for _, outcome := range []string{"complete", "failed", "cancelled"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		_, result, err := collect(ctx, cfg, device.Selector{}, at, CollectionEvents{}, func(context.Context, device.Device) (string, error) {
+			switch outcome {
+			case "complete":
+				return "sysname sw", nil
+			case "cancelled":
+				cancel()
+				return "", ctx.Err()
+			default:
+				return "", errors.New("no reply")
+			}
+		})
+		cancel()
+		if outcome == "complete" {
+			first = filepath.Base(result.Path)
+		} else if result.Latest != "" {
+			t.Fatalf("%s published a new latest", outcome)
+		}
+		if outcome == "cancelled" && !errors.Is(err, context.Canceled) || outcome != "cancelled" && err != nil {
+			t.Fatalf("%s: %v", outcome, err)
+		}
+		if target, err := os.Readlink(filepath.Join(dir, "latest")); err != nil || target != first {
+			t.Fatalf("%s: latest = %q, %v", outcome, target, err)
+		}
+	}
+}
+
+func TestConfigReuseRetainsObservationTimeAndRetriesFailedTargets(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	c := Config{Inventory: filepath.Join(root, "devices.yml"), BackupDir: root, Workers: 1}
+	if err := os.WriteFile(c.Inventory, []byte("devices: [{name: sw, mgmt: 192.0.2.1, platform: h3c}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	n := 0
+	read := func(context.Context, device.Device) (string, error) { n++; return "sysname sw", nil }
+	_, first, err := collect(t.Context(), c, device.Selector{}, now, CollectionEvents{}, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.MaxAge = time.Hour
+	_, next, err := collect(t.Context(), c, device.Selector{}, now.Add(time.Minute), CollectionEvents{}, read)
+	if err != nil || n != 1 || len(next.Receipts) != 1 || next.Receipts[0].Source != "reused" || next.Receipts[0].Finished != first.Receipts[0].Finished {
+		t.Fatalf("reuse: dials=%d err=%v receipts=%+v", n, err, next.Receipts)
+	}
+	_, _, err = collect(t.Context(), c, device.Selector{}, now.Add(2*time.Hour), CollectionEvents{}, read)
+	if err != nil || n != 2 {
+		t.Fatalf("expired evidence: dials=%d err=%v", n, err)
+	}
+}
