@@ -1,6 +1,7 @@
 package mgmt
 
 import (
+	"iter"
 	"regexp"
 
 	"github.com/gatework/netops/evidence"
@@ -13,7 +14,22 @@ import (
 func Facets() []evidence.Dimension {
 	return []evidence.Dimension{
 		baseline.FacetAAA, baseline.FacetLogging, baseline.FacetNTP, baseline.FacetClock, baseline.FacetSNMP,
-		baseline.FacetService, baseline.FacetAccount, baseline.FacetACL,
+		baseline.FacetService, baseline.FacetTelnet, baseline.FacetSSHAccess, baseline.FacetManagementPaths, baseline.FacetAccount, baseline.FacetACL,
+	}
+}
+
+// Listeners yields the administrative protocol listeners in a stable order
+// for appliance extractors that build source grants per protocol.
+func Listeners(s *baseline.Services) iter.Seq2[string, *baseline.Service] {
+	return func(yield func(string, *baseline.Service) bool) {
+		for _, l := range []struct {
+			proto   string
+			service *baseline.Service
+		}{{"ssh", &s.SSH}, {"telnet", &s.Telnet}, {"http", &s.HTTP}, {"https", &s.HTTPS}, {"netconf", &s.NETCONF}} {
+			if !yield(l.proto, l.service) {
+				return
+			}
+		}
 	}
 }
 

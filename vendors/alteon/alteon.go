@@ -2,12 +2,13 @@ package alteon
 
 import (
 	"context"
+	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 	"github.com/gatework/netops/secret"
 
@@ -34,6 +35,9 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "alteon".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return mgmt.Facets() }
+
 // Dialect returns the Alteon dump dialect.
 func (*Extractor) Dialect() config.Dialect {
 	return config.Dialect{
@@ -46,8 +50,9 @@ func (*Extractor) Dialect() config.Dialect {
 }
 
 // Extract builds the posture of d from doc.
-func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
+func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}}
+	p.NAC.Wired = baseline.WiredOther
 	p.AAA.Default = "system"
 	p.Logging.State = baseline.StateEnabled
 	p.Time.NTPState = baseline.StateDisabled
@@ -58,7 +63,7 @@ func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Docu
 	}
 	// The administrator account always exists.
 	p.Accounts = []baseline.Account{{Name: "admin", Admin: true, Roles: []string{"admin"}}}
-	x := &extraction{p: p, local: true}
+	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), local: true, grants: map[string]mgmt.SourceList{}}
 	for i, n := range doc.Root().Children {
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
@@ -66,14 +71,15 @@ func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Docu
 		x.section(n)
 	}
 	x.finish()
-	return baseline.NewTally(d.ID, Name, mgmt.Facets()...).Result(p), nil
+	return x.tally.Result(p), nil
 }
 
 type extraction struct {
 	p             *baseline.Posture
-	mgmtProtos    []string // protocols that /c/sys/access/mgmt/add restricts
-	tacacs, local bool     // TACACS+ on; local fallback enabled
-	snmpWrite     bool     // "snmp w": communities are writable
+	tally         *baseline.Tally
+	grants        map[string]mgmt.SourceList // /c/sys/access/mgmt/add sources by protocol
+	tacacs, local bool                       // TACACS+ on; local fallback enabled
+	snmpWrite     bool                       // "snmp w": communities are writable
 }
 
 // section dispatches one menu path.
@@ -96,12 +102,21 @@ func (x *extraction) section(n *parse.Node) {
 	case "/c/sys/ssnmp":
 		snmp(p, n)
 	case "/c/sys/access":
-		x.snmpWrite = access(p, n)
+		x.access(n)
 	case "/c/sys/access/mgmt/add":
-		x.mgmtProtos = append(x.mgmtProtos, strings.Split(path[len(path)-1], "|")...)
-		acl := p.ACLs[aclMgmt]
-		acl.Name, acl.Rules = aclMgmt, acl.Rules+1
-		p.ACLs[aclMgmt] = acl
+		mode := baseline.AccessUnknown
+		if len(path) == 4 {
+			mask, err := netip.ParseAddr(path[2])
+			if err == nil && mask.Is4() {
+				mode = mgmt.AddressAccess(path[1])
+				if mode == baseline.AccessRestricted && mask.IsUnspecified() {
+					mode = baseline.AccessUnrestricted
+				}
+			}
+		}
+		for proto := range strings.SplitSeq(path[len(path)-1], "|") {
+			x.grants[proto] = x.grants[proto].With(mode, n.Line.Number)
+		}
 	case "/c/sys/access/sshd/on":
 		svc.SSH.State, svc.SSH.Line = baseline.StateEnabled, n.Line.Number
 	case "/c/sys/access/sshd/sshv1":
@@ -124,14 +139,20 @@ func (x *extraction) section(n *parse.Node) {
 // finish applies the management ACL and builds the login method set.
 func (x *extraction) finish() {
 	p, svc := x.p, &x.p.Services
-	for proto, s := range map[string]*baseline.Service{"ssh": &svc.SSH, "https": &svc.HTTPS, "http": &svc.HTTP, "telnet": &svc.Telnet} {
-		if slices.Contains(x.mgmtProtos, proto) {
-			s.ACL = aclMgmt
+	for proto, s := range mgmt.Listeners(svc) {
+		if acl, restricted := x.grants[proto].Apply(s, aclMgmt); restricted {
+			p.ACLs[aclMgmt] = acl
 		}
 	}
+	var snmp baseline.Service
+	acl, snmpRestricted := x.grants["snmp"].Apply(&snmp, aclMgmt)
+	if snmpRestricted {
+		p.ACLs[aclMgmt] = acl
+	}
 	for j := range p.SNMP.Communities {
-		if slices.Contains(x.mgmtProtos, "snmp") {
+		if snmpRestricted {
 			p.SNMP.Communities[j].ACL = aclMgmt
+			p.SNMP.Communities[j].ACLLine = p.ACLs[aclMgmt].Line
 		}
 		p.SNMP.Communities[j].Write = p.SNMP.Communities[j].Write || x.snmpWrite
 	}
@@ -152,20 +173,29 @@ func toggle(s *baseline.Service, arg string, n *parse.Node) {
 	}
 }
 
-// access decodes /c/sys/access: "snmp r|w|d" sets SNMP read-only,
-// read-write or disabled. It reports read-write, which applies to the
-// communities defined later in /c/sys/ssnmp.
-func access(p *baseline.Posture, n *parse.Node) (write bool) {
+// access selects the effective SNMP agent mode and its source statement.
+func (x *extraction) access(n *parse.Node) {
+	s := &x.p.SNMP
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
-		if !cw.Prefix("snmp") || cw.At(1) == "d" {
+		if !cw.Prefix("snmp") {
 			continue
 		}
-		p.SNMP.State = baseline.StateEnabled
-		p.SNMP.Versions = []string{"v1", "v2c"}
-		write = write || cw.At(1) == "w"
+		mode := cw.At(1)
+		x.snmpWrite = mode == "w"
+		s.Versions, s.VersionLines = nil, nil
+		switch mode {
+		case "r", "w":
+			s.State = baseline.StateEnabled
+			s.RecordVersion("v1", c.Line.Number)
+			s.RecordVersion("v2c", c.Line.Number)
+		case "d":
+			s.State = baseline.StateDisabled
+		default:
+			s.State = baseline.StateUnset
+			x.tally.Unrecognized(baseline.FacetSNMP, c.Line.Number, "snmp")
+		}
 	}
-	return write
 }
 
 func ntp(p *baseline.Posture, n *parse.Node) {

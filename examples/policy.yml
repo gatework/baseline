@@ -28,7 +28,6 @@ layers:
       clock.timezone: {params: {offset: "+08:00"}}
       # The 802.1X domain is the region name (lab, tst).
       nac.domain: {params: {domain: "${region}"}}
-      nac.ports: {params: {exempt_descriptions: ["*AP*", "*uplink*", "*printer*"]}}
       account.forbidden: {params: {names: [h3c, test*, guest, cisco, huawei]}}
       line.idle_timeout: {params: {max_minutes: 15}}
     disable:
@@ -36,17 +35,27 @@ layers:
       - ntp.auth
       - text.*.banner     # Example policy does not require a banner
 
+  # Document approved exceptions with an identifying layer and a narrow scope.
+  - name: lab-printer-ports
+    scope: ["LAB1-10-SW01"]
+    checks:
+      nac.ports: {params: {exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]}}
+
+  - name: lab-staging-switch
+    scope: ["192.0.2.240"]
+    disable: ["nac.dot1x", "nac.ports"]
+
   - name: datacenter
     scope: ["role=leaf", "role=spine", "role=border"]
-    disable: ["nac.*", "iface.vlan1"]
+    disable: ["nac.dot1x", "iface.vlan1"]
 
   - name: distribution
     scope: ["role=core", "role=aggregation", "role=router"]
-    disable: ["nac.ports", "nac.dot1x", "iface.edge", "iface.vlan1"]
+    disable: ["nac.dot1x", "iface.edge", "iface.vlan1"]
 
   - name: wireless-controllers
     scope: ["role=wlc"]
-    disable: ["nac.*", "iface.*", "text.comware.stp", "text.comware.dhcp_snooping"]
+    disable: ["iface.*", "text.comware.stp", "text.comware.dhcp_snooping"]
 
   - name: appliances
     # Firewalls and load balancers authorize and account commands their own

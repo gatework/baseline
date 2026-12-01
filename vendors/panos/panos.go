@@ -7,6 +7,7 @@ import (
 
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 	"github.com/gatework/netops/secret"
 
@@ -31,6 +32,9 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "panos".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return mgmt.Facets() }
+
 // Dialect returns the flat set-format dialect.
 func (*Extractor) Dialect() config.Dialect {
 	return config.Dialect{
@@ -41,8 +45,9 @@ func (*Extractor) Dialect() config.Dialect {
 }
 
 // Extract builds the posture of d from doc.
-func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
+func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}}
+	p.NAC.Wired = baseline.WiredOther
 	p.AAA.Default = "system"
 	p.Logging.State = baseline.StateEnabled
 	p.SNMP.State = baseline.StateEnabled
@@ -50,7 +55,7 @@ func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Docu
 	svc.Telnet.State, svc.HTTP.State, svc.SSHv1.State, svc.NETCONF.State = baseline.StateDisabled,
 		baseline.StateDisabled, baseline.StateDisabled, baseline.StateDisabled
 	svc.SSH.State, svc.HTTPS.State = baseline.StateEnabled, baseline.StateEnabled
-	x := &extraction{p: p, profiles: map[string]baseline.Method{}, servers: map[string]map[string]*baseline.Server{},
+	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), profiles: map[string]baseline.Method{}, servers: map[string]map[string]*baseline.Server{},
 		users: map[string]int{}}
 	for i, n := range doc.Root().Children {
 		if i%256 == 0 && ctx.Err() != nil {
@@ -59,17 +64,18 @@ func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Docu
 		x.statement(n)
 	}
 	x.finish()
-	return baseline.NewTally(d.ID, Name, mgmt.Facets()...).Result(p), nil
+	return x.tally.Result(p), nil
 }
 
 type extraction struct {
 	p           *baseline.Posture
+	tally       *baseline.Tally
 	systemAuth  string                                 // authentication profile of administrators
 	profiles    map[string]baseline.Method             // authentication profile to its server profile
 	servers     map[string]map[string]*baseline.Server // server profile to servers by name
 	order       map[string][]string                    // server names by profile, in order
 	users       map[string]int
-	permitted   int
+	permitted   mgmt.SourceList
 	communities []string
 }
 
@@ -120,7 +126,11 @@ func (x *extraction) system(n *parse.Node, w token.Words) {
 	case w.Prefix("snmp-setting", "snmp-system", "contact"):
 		p.SNMP.Contact = strings.Join(w.From(3), " ")
 	case w.Prefix("permitted-ip"):
-		x.permitted++
+		for _, source := range w.From(1) {
+			if source != "[" && source != "]" {
+				x.permitted = x.permitted.With(mgmt.AddressAccess(source), n.Line.Number)
+			}
+		}
 	}
 }
 
@@ -162,8 +172,9 @@ func (x *extraction) ntp(n *parse.Node, w token.Words) {
 func (x *extraction) snmpAccess(n *parse.Node, w token.Words) {
 	s := &x.p.SNMP
 	v := w.At(3)
-	if !slices.Contains(s.Versions, v) {
-		s.Versions = append(s.Versions, v)
+	if !s.RecordVersion(v, n.Line.Number) {
+		x.tally.Unrecognized(baseline.FacetSNMP, n.Line.Number, "snmp-setting access-setting")
+		return
 	}
 	if name, ok := w.After("snmp-community-string"); ok && !slices.Contains(x.communities, name) {
 		x.communities = append(x.communities, name)
@@ -257,11 +268,15 @@ func (x *extraction) finish() {
 		login = baseline.MethodList{m, {Kind: baseline.MethodLocal}}
 	}
 	p.AAA.Sets = []baseline.MethodSet{{Name: "system", Login: login, Authorization: login}}
-	if x.permitted > 0 {
-		p.ACLs[aclPermitted] = baseline.ACL{Name: aclPermitted, Rules: x.permitted}
-		p.Services.SSH.ACL, p.Services.HTTPS.ACL, p.Services.HTTP.ACL = aclPermitted, aclPermitted, aclPermitted
+	for _, svc := range []*baseline.Service{&p.Services.SSH, &p.Services.HTTPS, &p.Services.HTTP} {
+		if acl, restricted := x.permitted.Apply(svc, aclPermitted); restricted {
+			p.ACLs[aclPermitted] = acl
+		}
+	}
+	if p.HasACL(aclPermitted) {
 		for i := range p.SNMP.Communities {
 			p.SNMP.Communities[i].ACL = aclPermitted
+			p.SNMP.Communities[i].ACLLine = p.ACLs[aclPermitted].Line
 		}
 	}
 	if len(p.Time.NTP) == 0 {

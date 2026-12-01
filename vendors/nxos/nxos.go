@@ -5,6 +5,7 @@ import (
 	"context"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
@@ -31,6 +32,9 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "nxos".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
+
 // Dialect returns the Cisco configuration dialect.
 func (*Extractor) Dialect() config.Dialect {
 	d := config.Cisco()
@@ -43,12 +47,32 @@ func (*Extractor) Dialect() config.Dialect {
 func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	x := &extraction{
 		p:     &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}},
-		tally: baseline.NewTally(d.ID, Name, baseline.Facets()...),
+		tally: baseline.NewTally(d.ID, Name, e.Facets()...),
 		hosts: map[string]baseline.Server{},
 		users: map[string]int{}, keyed: map[string]bool{}, groupOpts: map[string]groupOptions{},
 	}
 	p := x.p
 	p.AAA.Default = "default"
+	p.NAC.Wired = baseline.WiredSwitch
+	x.hardware = strings.ToUpper(d.Model)
+	x.version = d.Version
+	x.defaultDown = true
+	for _, n := range doc.Root().Children {
+		switch n.Text {
+		case "system default switchport":
+			x.defaultAccess = true
+		case "no system default switchport":
+			x.defaultAccess = false
+		case "system default switchport shutdown":
+			x.defaultDown = true
+		case "no system default switchport shutdown":
+			x.defaultDown = false
+		default:
+			if strings.HasPrefix(n.Text, "version ") {
+				x.version = token.Split(n.Text).At(1)
+			}
+		}
+	}
 	p.Logging.State = baseline.StateEnabled
 	p.Services.SSH.State = baseline.StateEnabled
 	for _, s := range []*baseline.Service{&p.Services.Telnet, &p.Services.SSHv1, &p.Services.HTTP,
@@ -66,12 +90,14 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 }
 
 type extraction struct {
-	p       *baseline.Posture
-	tally   *baseline.Tally
-	hosts   map[string]baseline.Server // tacacs-server/radius-server host by protocol+address
-	users   map[string]int             // account index by name
-	keyed   map[string]bool            // global key per protocol
-	members []member
+	hardware, version          string
+	defaultAccess, defaultDown bool
+	p                          *baseline.Posture
+	tally                      *baseline.Tally
+	hosts                      map[string]baseline.Server // tacacs-server/radius-server host by protocol+address
+	users                      map[string]int             // account index by name
+	keyed                      map[string]bool            // global key per protocol
+	members                    []member
 	// groupOpts holds the use-vrf and source-interface of each aaa group.
 	groupOpts map[string]groupOptions
 	lines     []*parse.Node
@@ -97,7 +123,7 @@ func (x *extraction) statement(n *parse.Node) {
 	case "version":
 		x.p.Version = w.At(1)
 	case "feature":
-		x.feature(w, no)
+		x.feature(n, w, no)
 	case "nxapi":
 		if w.At(1) == "http" {
 			x.p.Services.HTTP.State, x.p.Services.HTTP.Line = baseline.StateEnabled, n.Line.Number
@@ -131,13 +157,11 @@ func (x *extraction) statement(n *parse.Node) {
 		if w.At(1) == "tacacs" || w.At(1) == "radius" {
 			return
 		}
-	case "dot1x":
-		x.p.NAC.Dot1x = !no
 	}
 }
 
 // feature records "[no] feature X" switches.
-func (x *extraction) feature(w token.Words, no bool) {
+func (x *extraction) feature(n *parse.Node, w token.Words, no bool) {
 	state := baseline.StateEnabled
 	if no {
 		state = baseline.StateDisabled
@@ -145,15 +169,15 @@ func (x *extraction) feature(w token.Words, no bool) {
 	s := &x.p.Services
 	switch w.At(1) {
 	case "telnet":
-		s.Telnet.State = state
+		s.Telnet.State, s.Telnet.Line = state, n.Line.Number
 	case "ssh":
-		s.SSH.State = state
+		s.SSH.State, s.SSH.Line = state, n.Line.Number
 	case "nxapi":
-		s.HTTPS.State = state
+		s.HTTPS.State, s.HTTPS.Line = state, n.Line.Number
 	case "netconf":
-		s.NETCONF.State = state
+		s.NETCONF.State, s.NETCONF.Line = state, n.Line.Number
 	case "dot1x":
-		x.p.NAC.Dot1x = !no
+		x.p.NAC.Dot1x, x.p.NAC.Dot1xLine, x.p.NAC.Line = !no, n.Line.Number, n.Line.Number
 	}
 }
 

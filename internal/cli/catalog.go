@@ -3,15 +3,13 @@ package cli
 import (
 	"context"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-
-	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/check"
 	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/report"
 )
 
-// loadCatalog builds the catalog without a source, for listing checks.
-func loadCatalog(ctx context.Context, a *app) (*assess.Catalog[*baseline.Posture], error) {
+// declarations loads policy-defined text checks even when no source was selected.
+func (a *app) declarations(ctx context.Context) ([]report.Check, error) {
 	c, err := a.load(ctx)
 	if err != nil {
 		return nil, err
@@ -20,7 +18,13 @@ func loadCatalog(ctx context.Context, a *app) (*assess.Catalog[*baseline.Posture
 	if err != nil {
 		return nil, err
 	}
-	return bootstrap.Catalog(pol)
+	catalog, err := bootstrap.Catalog(pol)
+	if err != nil {
+		return nil, err
+	}
+	checks := make([]report.Check, 0, len(catalog.IDs()))
+	for _, m := range catalog.Metas() {
+		checks = append(checks, report.Declaration(m, check.SensitiveParam))
+	}
+	return checks, nil
 }
-
-func noSelector() device.Selector { return device.Selector{} }

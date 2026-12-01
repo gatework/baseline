@@ -77,3 +77,41 @@ func TestExtractor_Extract(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminHostSSHSource(t *testing.T) {
+	t.Parallel()
+	const grant = "admin host 198.51.100.0/24 ssh"
+	for _, tt := range []struct {
+		name, grants string
+		mode         baseline.AccessMode
+		complete     bool
+	}{
+		{"any overrides subnet", grant + "\nadmin host any ssh", baseline.AccessUnrestricted, true},
+		{"address range", "admin host range 192.0.2.1 192.0.2.15 ssh", baseline.AccessRestricted, true},
+		{"unknown source", "admin host undecoded ssh", baseline.AccessUnknown, false},
+		{"missing evidence", "", baseline.AccessUnknown, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			x := hillstone.New()
+			doc, err := config.Parse(t.Context(), strings.Replace(sample, grant, tt.grants, 1), x.Dialect(), parse.Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ex, err := x.Extract(t.Context(), device.Device{ID: "fw"}, doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := ex.Posture.Services.SSH
+			if ex.Posture.SSHAccess() != tt.mode || ex.Coverage.Status(baseline.FacetSSHAccess).Complete() != tt.complete {
+				t.Fatalf("SSH %+v, coverage %s", s, ex.Coverage.Status(baseline.FacetSSHAccess))
+			}
+			if tt.complete {
+				line, ok := doc.Content().Line(s.AccessLine)
+				if !ok || !strings.HasPrefix(line.Text, "admin host ") || s.Line == s.AccessLine {
+					t.Fatalf("wrong source grant evidence at line %d", s.AccessLine)
+				}
+			}
+		})
+	}
+}

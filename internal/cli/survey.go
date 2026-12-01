@@ -1,10 +1,16 @@
 package cli
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/survey"
 )
@@ -12,59 +18,88 @@ import (
 func (a *app) surveyCmd() *cobra.Command {
 	var quorum float64
 	var draft string
-	cmd := &cobra.Command{
-		Use: "survey", Short: shortSurvey, Args: cobra.NoArgs,
+	cmd := &cobra.Command{Use: "survey", Short: shortSurvey, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := a.build(cmd.Context())
+			if err := survey.ValidateQuorum(quorum); err != nil {
+				return err
+			}
+			if draft == "-" && a.json {
+				return errors.New(errQuorumDraft)
+			}
+			xs, selected, err := a.extract(cmd.Context())
 			if err != nil {
 				return err
 			}
-			sel, err := a.selector()
-			if err != nil {
-				return err
-			}
-			xs, err := app.Runner.Extract(cmd.Context(), sel)
-			if err != nil {
-				return err
-			}
-			var samples []survey.Sample
+			samples := make([]survey.Sample, 0, len(xs))
 			for _, x := range xs {
-				if x.Error == "" {
-					samples = append(samples, survey.Sample{Device: x.Device, Vendor: x.Vendor, Posture: x.Extraction.Posture})
-				}
+				samples = append(samples, survey.Sample{Device: x.Device, Vendor: x.Vendor, Posture: x.Extraction.Posture, Coverage: x.Extraction.Coverage})
 			}
-			s := survey.Build(samples, quorum)
-			out := cmd.OutOrStdout()
-			for _, d := range s.Distributions {
-				consensus := textNoConsensus
-				if d.Reached {
-					consensus = d.Consensus
-				}
-				fmt.Fprintf(out, textDistTitle, d.Check, d.Scope, d.Total, d.Absent, sanitize(consensus), d.Share*100)
-				for _, v := range d.Values[:min(len(d.Values), 5)] {
-					fmt.Fprintf(out, textDistRow, v.Count, sanitize(v.Value), strings.Join(v.Devices, ", "))
-				}
-			}
-			if len(samples) == 0 || len(samples) != len(xs) {
-				fmt.Fprintf(cmd.ErrOrStderr(), "读取 %d/%d 台设备，跳过策略草稿生成\n", len(samples), len(xs))
-				return errIncomplete
-			}
-			body, err := s.Draft()
+			s, err := survey.Build(samples, quorum)
 			if err != nil {
 				return err
 			}
-			if draft == "-" {
-				fmt.Fprintf(out, "\n%s", body)
-				return nil
+			var completion error
+			if slices.ContainsFunc(selected.Targets, func(r receipt) bool { return r.Error != "" }) ||
+				slices.ContainsFunc(s.Distributions, func(d survey.Distribution) bool { return d.Unknown > 0 }) {
+				completion = errIncomplete
 			}
-			if err := a.env.WriteFile(draft, body); err != nil {
+			if draft != "" {
+				if err := a.writeDraft(cmd, draft, s); err != nil {
+					return err
+				}
+				if draft == "-" {
+					return completion
+				}
+			}
+			if a.json {
+				err = writeResult(cmd, struct {
+					survey.Survey
+					inventory
+				}{s, selected})
+			} else {
+				err = renderSurvey(cmd.OutOrStdout(), s)
+			}
+			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, textDraftSaved, draft)
-			return nil
+			return completion
 		},
 	}
 	cmd.Flags().Float64Var(&quorum, "quorum", 0.6, flagQuorum)
-	cmd.Flags().StringVar(&draft, "draft", "policy.draft.yml", flagDraft)
+	cmd.Flags().StringVar(&draft, "draft", "", flagDraft)
 	return cmd
+}
+
+func (a *app) writeDraft(cmd *cobra.Command, path string, s survey.Survey) error {
+	body, err := s.Draft()
+	if err != nil {
+		return err
+	}
+	if path == "-" {
+		_, err = cmd.OutOrStdout().Write(body)
+		return runError(err)
+	}
+	if err := a.env.WriteFile(path, body); err != nil {
+		return runError(err)
+	}
+	_, err = fmt.Fprintf(cmd.ErrOrStderr(), textDraftSaved, term.SingleLine(path))
+	return runError(err)
+}
+
+func renderSurvey(out io.Writer, s survey.Survey) error {
+	b := bufio.NewWriter(out)
+	for _, d := range s.Distributions {
+		consensus := textNoConsensus
+		switch {
+		case d.Tied:
+			consensus = textTied
+		case d.Reached:
+			consensus = d.Consensus
+		}
+		fmt.Fprintf(b, textDistTitle, d.Check, term.SingleLine(d.Scope), d.Eligible, d.Observed, d.Mixed, d.Absent, d.Unknown, d.Unsupported, term.SingleLine(consensus), d.Share*100)
+		for _, v := range d.Values[:min(len(d.Values), 5)] {
+			fmt.Fprintf(b, textDistRow, v.Count, term.SingleLine(v.Value), term.SingleLine(strings.Join(v.Devices, ", ")))
+		}
+	}
+	return runError(b.Flush())
 }

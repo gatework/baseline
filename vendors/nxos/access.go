@@ -1,6 +1,7 @@
 package nxos
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,8 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 	switch w.At(1) {
 	case "vty":
 		l.Kind = baseline.LineVTY
+		l.Range = strings.Join(w.From(2), " ")
+		l.ProtocolLine = x.p.Services.Telnet.Line
 		l.Protocols = []string{}
 		if x.p.Services.SSH.State.Enabled() {
 			l.Protocols = append(l.Protocols, "ssh")
@@ -46,7 +49,9 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 			}
 			l.Idle, l.IdleSet = time.Duration(m)*time.Minute, true
 		case "access-class":
-			l.ACL = cw.At(1)
+			if !cw.Has("out") {
+				l.ACL, l.ACLLine = cw.At(1), c.Line.Number
+			}
 		case "ipv6", "session-limit", "speed", "databits", "stopbits", "parity", "modem", "absolute-timeout":
 		default:
 			x.unknown(c, baseline.FacetLine)
@@ -91,48 +96,55 @@ func (x *extraction) acl(n *parse.Node, w token.Words) {
 	x.p.ACLs[w.At(2)] = baseline.ACL{Name: w.At(2), Rules: rules, Line: n.Line.Number}
 }
 
-// iface decodes an "interface NAME" block.
+// iface decodes Ethernet mode, bundle membership and physical authenticator settings.
 func (x *extraction) iface(n *parse.Node, w token.Words) {
-	name := strings.Join(w.From(1), " ")
-	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number}
+	name := strings.Join(w.From(1), "")
+	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number, Control: baseline.ControlBypass}
 	physical := i.Kind == baseline.InterfacePhysical
-	if physical || i.Kind == baseline.InterfaceAggregate || i.Kind == baseline.InterfaceVLAN ||
-		i.Kind == baseline.InterfaceLoopback || i.Kind == baseline.InterfaceMgmt {
+	switch i.Kind {
+	case baseline.InterfacePhysical, baseline.InterfaceAggregate:
 		i.Mode = baseline.PortRouted
+		if x.defaultAccess {
+			i.Mode = baseline.PortAccess
+		}
+	case baseline.InterfaceVLAN, baseline.InterfaceLoopback, baseline.InterfaceMgmt:
+		i.Mode = baseline.PortRouted
+	case baseline.InterfaceOther:
 	}
-	// Ethernet ports are shut down by default; the configuration shows
-	// "no shutdown" for every port that is up.
-	i.Shutdown = physical
+	i.Shutdown = physical && x.defaultDown
+	var auth portAuth
+	var bundleMode string
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
-		switch {
-		case cw.Prefix("shutdown"):
-			i.Shutdown = true
-		case cw.Prefix("no", "shutdown"):
-			i.Shutdown = false
-		case cw.Prefix("description"):
-			i.Description = strings.Join(cw.From(1), " ")
-		case len(cw) == 1 && cw.At(0) == "switchport":
-			if i.Mode == baseline.PortRouted {
-				i.Mode = baseline.PortAccess
-			}
-		case cw.Prefix("no", "switchport"):
-			i.Mode = baseline.PortRouted
-		case cw.Prefix("switchport", "mode"):
-			switch cw.At(2) {
-			case "trunk":
-				i.Mode = baseline.PortTrunk
-			case "access":
-				i.Mode = baseline.PortAccess
-			}
-		case cw.Prefix("switchport", "access", "vlan"):
-			i.AccessVLAN = cw.Int("vlan")
-		case cw.Prefix("channel-group"):
-			i.Member = true
-		case cw.Prefix("spanning-tree", "port", "type") && strings.HasPrefix(cw.At(3), "edge"):
-			i.Edge = true
-		case cw.Prefix("dot1x"):
-			i.Dot1x = true
+		no := cw.At(0) == "no"
+		if no {
+			cw = cw.From(1)
+		}
+		if cw.At(0) == "dot1x" {
+			x.portAuth(&i, &auth, c, cw, no)
+			continue
+		}
+		x.portSetting(&i, &bundleMode, c, cw, no)
+	}
+	// NX-OS creates an authenticator when port-control auto takes effect, unless explicitly supplicant-only.
+	switch auth.pae {
+	case "":
+		i.Dot1x = i.Control == baseline.ControlAuto
+		i.Dot1xLine = cmp.Or(i.ControlLine, auth.paeLine)
+	case "both", "authenticator":
+		i.Dot1x, i.Dot1xLine = true, auth.paeLine
+	case "supplicant":
+		i.Dot1xLine = auth.paeLine
+	default:
+		i.Dot1xLine = auth.paeLine
+		if i.Control == baseline.ControlAuto {
+			i.Control, i.ControlLine = baseline.ControlUnknown, auth.paeLine
+		}
+	}
+	if i.Member && x.memberProfile() {
+		i.Aggregation = baseline.AuthNotSupported
+		if (bundleMode == "" || bundleMode == "on") && auth.multiHost {
+			i.Aggregation = baseline.AuthOnMember
 		}
 	}
 	if i.Mode == baseline.PortAccess && i.AccessVLAN == 0 {
@@ -141,9 +153,110 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 	x.p.Interfaces = append(x.p.Interfaces, i)
 }
 
+func (x *extraction) portSetting(i *baseline.Interface, bundleMode *string, c *parse.Node, cw token.Words, no bool) {
+	switch {
+	case cw.At(0) == "shutdown":
+		i.Shutdown = !no
+	case cw.At(0) == "description":
+		i.Description, i.DescriptionLine = strings.Join(cw.From(1), " "), c.Line.Number
+		if no {
+			i.Description = ""
+		}
+	case cw.At(0) == "switchport":
+		x.switchport(i, c, cw, no)
+	case cw.At(0) == "channel-group":
+		i.Member, i.MemberLine, i.Aggregate = !no, c.Line.Number, ""
+		if !no && cw.Int("channel-group") > 0 {
+			i.Aggregate = "port-channel" + cw.At(1)
+			*bundleMode, _ = cw.After("mode")
+		}
+	case cw.Prefix("vpc", "peer-link") && i.Kind == baseline.InterfaceAggregate:
+		i.Link = baseline.PortLink{}
+		if !no {
+			i.Link = baseline.PortLink{Kind: baseline.LinkVPC, Line: c.Line.Number}
+		}
+	case cw.At(0) == "vpc" && cw.Int("vpc") > 0 && !no && x.memberProfile():
+		i.Aggregation = baseline.AuthNotSupported
+	case cw.Prefix("spanning-tree", "port", "type"):
+		i.Edge = !no && cw.At(3) == "edge"
+	}
+}
+
+// The N9K 10.2 guide supports authentication on static multi-host members.
+func (x *extraction) memberProfile() bool {
+	return strings.HasPrefix(x.hardware, "N9K-") && strings.HasPrefix(x.version, "10.2(")
+}
+
+type portAuth struct {
+	pae       string
+	paeLine   int
+	multiHost bool
+}
+
+func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node, w token.Words, no bool) {
+	switch w.At(1) {
+	case "port-control":
+		i.ControlLine = c.Line.Number
+		switch {
+		case no, w.At(2) == "force-authorized":
+			i.Control = baseline.ControlBypass
+		case w.At(2) == "auto":
+			i.Control = baseline.ControlAuto
+		case w.At(2) == "force-unauthorized" || w.At(2) == "forced-unauthorized":
+			i.Control = baseline.ControlBlocked
+		default:
+			i.Control = baseline.ControlUnknown
+			x.unknown(c, baseline.FacetNAC)
+		}
+	case "pae":
+		a.pae, a.paeLine = "", c.Line.Number
+		if !no {
+			a.pae = w.At(2)
+			switch a.pae {
+			case "authenticator", "both", "supplicant":
+			default:
+				a.pae = "unknown"
+				x.unknown(c, baseline.FacetNAC)
+			}
+		}
+	case "mac-auth-bypass":
+		i.MACAuth, i.MACAuthLine = !no, c.Line.Number
+	case "host-mode":
+		a.multiHost = !no && w.At(2) == "multi-host"
+	}
+}
+
+func (x *extraction) switchport(i *baseline.Interface, c *parse.Node, w token.Words, no bool) {
+	switch {
+	case len(w) == 1:
+		if no {
+			i.Mode = baseline.PortRouted
+		} else if i.Mode == baseline.PortRouted {
+			i.Mode = baseline.PortAccess
+		}
+	case w.At(1) == "mode":
+		switch {
+		case no, w.At(2) == "access":
+			i.Mode = baseline.PortAccess
+		case w.At(2) == "trunk":
+			i.Mode = baseline.PortTrunk
+		default:
+			i.Mode = baseline.PortUnknown
+			x.unknown(c, baseline.FacetInterface)
+		}
+	case w.Prefix("switchport", "access", "vlan"):
+		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line.Number
+		if no {
+			i.AccessVLAN = 0
+		}
+	}
+}
+
 func interfaceKind(name string) baseline.InterfaceKind {
 	lower := strings.ToLower(name)
 	switch {
+	case strings.Contains(lower, "."):
+		return baseline.InterfaceOther
 	case strings.HasPrefix(lower, "mgmt"):
 		return baseline.InterfaceMgmt
 	case strings.HasPrefix(lower, "port-channel"):

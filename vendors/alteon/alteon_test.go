@@ -6,6 +6,7 @@ import (
 
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/baseline"
@@ -52,5 +53,28 @@ func TestExtractor_Extract(t *testing.T) {
 				t.Errorf("got %v, want %v", tt.got, tt.want)
 			}
 		})
+	}
+}
+
+func TestEffectiveSNMPAccess(t *testing.T) {
+	t.Parallel()
+	x := alteon.New()
+	for mode, state := range map[string]baseline.State{"r": baseline.StateEnabled, "d": baseline.StateDisabled, "unknown": baseline.StateUnset} {
+		doc, err := config.Parse(t.Context(), "/c/sys/access\n\tsnmp w\n\tsnmp "+mode+"\n/c/sys/ssnmp\n\trcomm example\n", x.Dialect(), parse.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ex, err := x.Extract(t.Context(), device.Device{ID: "lab"}, doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := ex.Posture.SNMP
+		facts := s.ActiveVersions()
+		if s.State != state || s.Communities[0].Write || (ex.Coverage.Status(baseline.FacetSNMP) == evidence.StatusPartial) != (mode == "unknown") {
+			t.Errorf("mode %s: state %s, write %t, coverage %s", mode, s.State, s.Communities[0].Write, ex.Coverage.Status(baseline.FacetSNMP))
+		}
+		if state.Enabled() && (len(facts) != 2 || len(facts[0].Lines) != 1 || facts[0].Lines[0] != 3) || !state.Enabled() && len(facts) != 0 {
+			t.Errorf("mode %s: versions %+v", mode, facts)
+		}
 	}
 }

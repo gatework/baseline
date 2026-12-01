@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"bufio"
 	"cmp"
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
-	"text/tabwriter"
+
+	"strconv"
+
+	"github.com/gatework/netops/term"
 
 	"github.com/spf13/cobra"
 
@@ -20,59 +23,61 @@ func (a *app) coverageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "coverage", Short: shortCoverage, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := a.build(cmd.Context())
-			if err != nil {
-				return err
-			}
-			sel, err := a.selector()
-			if err != nil {
-				return err
-			}
-			xs, err := app.Runner.Extract(cmd.Context(), sel)
+			xs, selected, err := a.extract(cmd.Context())
 			if err != nil {
 				return err
 			}
 			devices := make([]report.Device, 0, len(xs))
 			for _, x := range xs {
-				devices = append(devices, report.Device{Device: x.Device, Vendor: cmp.Or(x.Vendor, x.Error), Error: x.Error,
-					Coverage: x.Extraction.Coverage, Issues: x.Extraction.Issues})
+				devices = append(devices, x.DeviceResult())
 			}
 			rep := report.New(a.env.Now(), nil, devices)
-			out := cmd.OutOrStdout()
+			out := bufio.NewWriter(cmd.OutOrStdout())
 			facets := baseline.Facets()
+			rows := rep.Coverage(facets)
+			if a.json {
+				if err := writeResult(cmd, struct {
+					inventory
+					Rows []report.CoverageRow `json:"rows"`
+				}{selected, rows}); err != nil {
+					return err
+				}
+				return incompleteExtraction(xs)
+			}
+			c := selected.Source
+			fmt.Fprintf(out, textSource, c.Selected, c.Available, c.Missing, c.Invalid, c.Conflicts)
 			names := make([]string, len(facets))
 			for i, f := range facets {
 				names[i] = string(f)
 			}
-			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintf(tw, textCoverage, strings.Join(names, "\t"))
-			rows := rep.Coverage(facets)
+			table := term.NewTable(append([]string{textVendor, textDevice}, names...)...)
+
 			for _, row := range rows {
 				cells := make([]string, len(facets))
 				for i, f := range facets {
 					cells[i] = coverageCell(row.Facets[f], row.Devices)
 				}
-				fmt.Fprintf(tw, "%s\t%d\t%s\n", row.Vendor, row.Devices, strings.Join(cells, "\t"))
+				table.Add(append([]string{row.Vendor, strconv.Itoa(row.Devices)}, cells...)...)
 			}
-			if err := tw.Flush(); err != nil {
-				return err
+			if _, err := table.Render(out, 0); err != nil {
+				return runError(err)
 			}
 			for _, row := range rows {
 				if len(row.Issues) == 0 {
 					continue
 				}
-				fmt.Fprintf(out, textIssues, row.Vendor)
+				fmt.Fprintf(out, textIssues, term.SingleLine(row.Vendor))
 				keys := slices.SortedFunc(maps.Keys(row.Issues), func(x, y string) int {
 					return cmp.Or(cmp.Compare(row.Issues[y], row.Issues[x]), cmp.Compare(x, y))
 				})
 				for _, k := range keys[:min(len(keys), 20)] {
-					fmt.Fprintf(out, textIssueRow, row.Issues[k], sanitize(k))
+					fmt.Fprintf(out, textIssueRow, row.Issues[k], term.SingleLine(k))
 				}
 			}
-			if len(rep.Failed()) > 0 {
-				return errIncomplete
+			if err := out.Flush(); err != nil {
+				return runError(err)
 			}
-			return nil
+			return incompleteExtraction(xs)
 		},
 	}
 }
@@ -86,6 +91,6 @@ func coverageCell(counts map[evidence.Status]int, total int) string {
 	case counts[evidence.StatusUnsupported] == total:
 		return "-"
 	}
-	return fmt.Sprintf("%d✓/%d~/%d-", counts[evidence.StatusComplete], counts[evidence.StatusPartial],
-		counts[evidence.StatusUnsupported])
+	return fmt.Sprintf("%d✓/%d~/%d-/%d?", counts[evidence.StatusComplete], counts[evidence.StatusPartial],
+		counts[evidence.StatusUnsupported], counts[evidence.StatusFailed]+counts[evidence.StatusNotRequested])
 }

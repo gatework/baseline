@@ -11,6 +11,7 @@ import (
 
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 	"github.com/gatework/netops/secret"
 
@@ -43,6 +44,9 @@ func New() *Extractor { return &Extractor{} }
 // Vendor returns "ios".
 func (*Extractor) Vendor() string { return Name }
 
+// Facets returns the management dimensions this extractor supports.
+func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
+
 // Dialect returns the Cisco dialect with block keys masked.
 func (*Extractor) Dialect() config.Dialect {
 	d := config.Cisco()
@@ -53,10 +57,10 @@ func (*Extractor) Dialect() config.Dialect {
 }
 
 // Extract builds the posture of d from doc.
-func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
+func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	x := &extraction{
 		p:     &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}},
-		tally: baseline.NewTally(d.ID, Name, baseline.Facets()...),
+		tally: baseline.NewTally(d.ID, Name, e.Facets()...),
 		hosts: map[string]baseline.Server{}, keyed: map[string]bool{}, users: map[string]int{},
 	}
 	p := x.p
@@ -68,13 +72,7 @@ func (*Extractor) Extract(ctx context.Context, d device.Device, doc *config.Docu
 	for _, s := range []*baseline.Service{&p.Services.Telnet, &p.Services.HTTP, &p.Services.HTTPS, &p.Services.NETCONF} {
 		s.State = baseline.StateDisabled
 	}
-	for _, n := range doc.Root().Children {
-		if len(n.Children) > 0 && strings.HasPrefix(n.Text, "interface ") {
-			x.switching = x.switching || slices.ContainsFunc(n.Children, func(c *parse.Node) bool {
-				return strings.HasPrefix(c.Text, "switchport")
-			})
-		}
-	}
+	x.wiredRole(doc)
 	for i, n := range doc.Root().Children {
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
@@ -95,6 +93,7 @@ type extraction struct {
 	lines     []*parse.Node
 	newModel  bool
 	switching bool
+	centec    bool
 	sshV2     bool
 }
 
@@ -146,7 +145,7 @@ func (x *extraction) statement(n *parse.Node) {
 		x.iface(n, w)
 	case "dot1x":
 		if w.Prefix("dot1x", "system-auth-control") {
-			x.p.NAC.Dot1x, x.p.NAC.Line = !no, n.Line.Number
+			x.p.NAC.Dot1x, x.p.NAC.Dot1xLine, x.p.NAC.Line = !no, n.Line.Number, n.Line.Number
 		}
 	}
 }
@@ -184,16 +183,7 @@ func (x *extraction) finish() {
 			}
 		}
 	}
-	for _, n := range x.lines {
-		l := x.decodeLine(n)
-		set, _ := x.p.AAA.Management(l.MethodSet)
-		l.CommandAuthorization = l.CommandAuthorization || set.Commands.Remote()
-		l.CommandAccounting = l.CommandAccounting || set.CommandAccounting.Remote()
-		x.p.Lines = append(x.p.Lines, l)
-		if l.Kind == baseline.LineVTY && l.Usable() && l.Allows("telnet") {
-			x.p.Services.Telnet.State, x.p.Services.Telnet.Line = baseline.StateEnabled, l.Line
-		}
-	}
+	x.finishLines()
 	if x.sshV2 {
 		x.p.Services.SSHv1.State = baseline.StateDisabled
 	}
@@ -201,9 +191,6 @@ func (x *extraction) finish() {
 		x.p.Time.NTPState = baseline.StateEnabled
 	} else {
 		x.p.Time.NTPState = baseline.StateDisabled
-	}
-	for _, i := range x.p.Interfaces {
-		x.p.NAC.AddDomain(i.Domain)
 	}
 }
 
@@ -318,19 +305,25 @@ func protocol(word string) string {
 	return word
 }
 
-// decodeLine decodes "line con 0" and "line vty 0 4" blocks.
-func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
+// defaultLine establishes platform defaults before reading any line subcommands.
+func (x *extraction) defaultLine(n *parse.Node) baseline.Line {
 	w := token.Split(n.Text)
 	l := baseline.Line{Range: strings.Join(w.From(2), " "), Idle: defaultIdle, IdleSet: true, Line: n.Line.Number}
+	l.Kind = baseline.LineConsole
 	switch w.At(1) {
 	case "vty":
 		l.Kind = baseline.LineVTY
-		l.Protocols = []string{"ssh", "telnet"}
+		l.Protocols = x.defaultTransports()
+		l.ProtocolUnknown = l.Protocols == nil
 	case "aux":
 		l.Kind = baseline.LineAux
-	default:
-		l.Kind = baseline.LineConsole
 	}
+	return l
+}
+
+// decodeLine decodes "line con 0" and "line vty 0 4" blocks.
+func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
+	l := x.defaultLine(n)
 	login, local, password := false, false, false
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
@@ -344,7 +337,11 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 		case cw.Prefix("password"), cw.Prefix("line-password"):
 			password = true
 		case cw.Prefix("transport", "input"):
-			l.Protocols = transports(cw.From(2))
+			l.Protocols, l.ProtocolUnknown = transports(cw.From(2))
+			l.ProtocolLine = c.Line.Number
+		case cw.Prefix("no", "transport", "input"), cw.Prefix("default", "transport", "input"):
+			l.Protocols, l.ProtocolLine = x.defaultTransports(), c.Line.Number
+			l.ProtocolUnknown = l.Protocols == nil
 		case cw.Prefix("exec-timeout"):
 			m, err1 := strconv.Atoi(cw.At(1))
 			s, err2 := strconv.Atoi(cmp.Or(cw.At(2), "0"))
@@ -354,7 +351,9 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 			}
 			l.Idle = time.Duration(m)*time.Minute + time.Duration(s)*time.Second
 		case cw.Prefix("access-class"):
-			l.ACL = cw.At(1)
+			if !cw.Has("out") {
+				l.ACL, l.ACLLine = cw.At(1), c.Line.Number
+			}
 		case cw.Prefix("authorization", "commands"):
 			if set, ok := x.p.AAA.Set(cw.At(3)); ok {
 				l.CommandAuthorization = set.Commands.Remote()
@@ -366,9 +365,7 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 		}
 	}
 	switch {
-	case x.newModel:
-		l.Auth = baseline.LineAuthAAA
-	case local:
+	case x.newModel || local:
 		// "login local" without new-model checks the local database.
 		l.Auth = baseline.LineAuthAAA
 	case login:
@@ -379,17 +376,28 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 	return l
 }
 
-func transports(w token.Words) []string {
+func (x *extraction) defaultTransports() []string {
+	if x.centec {
+		return nil
+	}
+	return []string{"ssh", "telnet"}
+}
+
+func transports(w token.Words) ([]string, bool) {
 	out := []string{}
+	unknown := len(w) == 0
 	for _, t := range w {
 		switch t {
 		case "all":
-			return []string{"ssh", "telnet"}
+			return []string{"ssh", "telnet"}, false
 		case "ssh", "telnet":
 			out = append(out, t)
+		case "none":
+		default:
+			unknown = true
 		}
 	}
-	return out
+	return out, unknown
 }
 
 // account decodes "username NAME [privilege N] [password|secret T X]".
@@ -471,7 +479,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 		}
 		t.NTP = append(t.NTP, s)
 	case w.Prefix("ntp", "source"):
-		t.Source = w.At(2)
+		t.Source, t.SourceLine = w.At(2), n.Line.Number
 	case w.Prefix("ntp", "authenticate"):
 		t.Auth = true
 	}
@@ -496,12 +504,12 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, no bool) {
 	case w.Prefix("snmp-server", "community"):
 		s.Communities = append(s.Communities, community(n, w))
 		s.State = baseline.StateEnabled
-		addVersion(s, "v2c")
+		s.RecordVersion("v2c", n.Line.Number)
 	case w.Prefix("snmp-server", "user"):
 		u := baseline.SNMPUser{Name: w.At(2), Auth: w.Has("auth"), Privacy: w.Has("priv"), Line: n.Line.Number}
 		if w.Has("v3") {
 			s.Users = append(s.Users, u)
-			addVersion(s, "v3")
+			s.RecordVersion("v3", n.Line.Number)
 		}
 		s.State = baseline.StateEnabled
 	case w.Prefix("snmp-server", "host"):
@@ -528,17 +536,10 @@ func community(n *parse.Node, w token.Words) baseline.Community {
 			c.Write = true
 		case "ro", "read-only":
 		default:
-			c.ACL = rest[i]
+			c.ACL, c.ACLLine = rest[i], n.Line.Number
 		}
 	}
 	return c
-}
-
-func addVersion(s *baseline.SNMP, v string) {
-	if !slices.Contains(s.Versions, v) {
-		s.Versions = append(s.Versions, v)
-		slices.Sort(s.Versions)
-	}
 }
 
 // ip decodes ip http/ssh switches and named access lists.
@@ -567,54 +568,246 @@ func (x *extraction) ip(n *parse.Node, w token.Words, no bool) {
 	}
 }
 
-// iface decodes an "interface NAME" block.
+// wiredRole resolves switching defaults before interpreting ports in configuration order.
+func (x *extraction) wiredRole(doc *config.Document) {
+	p := x.p
+	x.centec = strings.EqualFold(p.Device.Vendor, "centec") || strings.EqualFold(p.Device.Platform, "centec")
+	model := strings.ToUpper(p.Device.Model)
+	routed := false
+	for _, n := range doc.Root().Children {
+		w := token.Split(n.Text)
+		switch w.At(0) {
+		case "switch":
+			if w.At(2) == "provision" && w.At(3) != "" {
+				x.switching = true
+				if model == "" {
+					model = strings.ToUpper(w.At(3))
+				}
+			}
+		case "interface":
+			x.switching = x.switching || slices.ContainsFunc(n.Children, func(c *parse.Node) bool {
+				return c.Text == "switchport" || strings.HasPrefix(c.Text, "switchport ")
+			})
+			if interfaceKind(w.At(1)) == baseline.InterfacePhysical {
+				routed = routed || slices.ContainsFunc(n.Children, func(c *parse.Node) bool {
+					return c.Text == "no switchport" || strings.HasPrefix(c.Text, "ip address ")
+				})
+			}
+		case "version":
+			p.Version = w.At(1)
+		}
+	}
+	catalyst := strings.HasPrefix(model, "C9300") || strings.HasPrefix(model, "C9500")
+	x.switching = x.switching || catalyst
+	switch {
+	case x.centec:
+		p.NAC.Wired = baseline.WiredUnknown
+	case x.switching:
+		p.NAC.Wired = baseline.WiredSwitch
+	case routed || p.Device.Role == "router":
+		p.NAC.Wired = baseline.WiredOther
+	default:
+		p.NAC.Wired = baseline.WiredUnknown
+	}
+	if strings.HasPrefix(model, "C9500") && (p.Version == "17.6" || strings.HasPrefix(p.Version, "17.6.")) {
+		p.NAC.Aggregation = baseline.AuthNotSupported
+	}
+}
+
+func (x *extraction) finishLines() {
+	for _, n := range x.lines {
+		l := x.decodeLine(n)
+		set, _ := x.p.AAA.Management(l.MethodSet)
+		l.CommandAuthorization = l.CommandAuthorization || set.Commands.Remote()
+		l.CommandAccounting = l.CommandAccounting || set.CommandAccounting.Remote()
+		x.p.Lines = append(x.p.Lines, l)
+		if l.Kind == baseline.LineVTY && l.Usable() && l.Allows("telnet") {
+			x.p.Services.Telnet.State, x.p.Services.Telnet.Line = baseline.StateEnabled, cmp.Or(l.ProtocolLine, l.Line)
+		}
+	}
+	if x.p.Services.Telnet.State != baseline.StateEnabled {
+		vty := x.p.LinesOf(baseline.LineVTY)
+		if (x.centec && len(vty) == 0) || slices.ContainsFunc(vty, func(l baseline.Line) bool { return l.ProtocolUnknown }) {
+			x.p.Services.Telnet.State = baseline.StateUnset
+		}
+	}
+}
+
+// iface decodes an individual interface. Admission control and the PAE role are
+// independent; an automatic MAC-only authenticator has no wired 802.1X PAE.
 func (x *extraction) iface(n *parse.Node, w token.Words) {
-	name := strings.Join(w.From(1), " ")
-	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number}
+	name := strings.Join(w.From(1), "")
+	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number, Control: baseline.ControlBypass}
 	switch i.Kind {
 	case baseline.InterfacePhysical, baseline.InterfaceAggregate:
 		i.Mode = baseline.PortRouted
 		if x.switching {
 			i.Mode = baseline.PortAccess
+		} else if x.p.NAC.Wired == baseline.WiredUnknown {
+			i.Mode = baseline.PortUnknown
 		}
 	case baseline.InterfaceVLAN, baseline.InterfaceLoopback, baseline.InterfaceMgmt:
 		i.Mode = baseline.PortRouted
 	case baseline.InterfaceOther:
 	}
+	var auth portAuth
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
-		switch {
-		case cw.Prefix("shutdown"):
-			i.Shutdown = true
-		case cw.Prefix("description"):
-			i.Description = strings.Join(cw.From(1), " ")
-		case cw.Prefix("no", "switchport"):
-			i.Mode = baseline.PortRouted
-		case cw.Prefix("switchport", "mode", "trunk"):
-			i.Mode = baseline.PortTrunk
-		case cw.Prefix("switchport", "mode", "access"):
-			i.Mode = baseline.PortAccess
-		case cw.Prefix("switchport", "access", "vlan"):
-			i.AccessVLAN = cw.Int("vlan")
-		case cw.Prefix("channel-group"):
-			i.Member = true
-		case cw.Prefix("spanning-tree", "portfast"):
-			i.Edge = !cw.Has("disable")
-		case cw.Prefix("dot1x", "pae", "authenticator"), cw.Prefix("authentication", "port-control"):
-			i.Dot1x = true
-		case cw.Prefix("mab"):
-			i.MACAuth = true
+		no := cw.At(0) == "no"
+		if no {
+			cw = cw.From(1)
+		}
+		if !x.portAuth(&i, &auth, c, cw, no) {
+			x.portSetting(&i, c, cw, no)
 		}
 	}
+	auth.resolve(&i)
 	if i.Mode == baseline.PortAccess && i.AccessVLAN == 0 {
 		i.AccessVLAN = 1
 	}
 	x.p.Interfaces = append(x.p.Interfaces, i)
 }
 
+type portAuth struct {
+	pae                               string
+	paeLine, legacyLine               int
+	openLine, noDot1xLine, policyLine int
+}
+
+// resolve combines independently configured PAE, control, and authentication method selection.
+func (a portAuth) resolve(i *baseline.Interface) {
+	i.Dot1xLine = a.paeLine
+	switch a.pae {
+	case "":
+		i.Dot1x = a.legacyLine > 0
+		i.Dot1xLine = cmp.Or(a.legacyLine, a.paeLine)
+	case "both", "authenticator":
+		i.Dot1x = true
+	case "supplicant":
+		i.Dot1x = false
+	default:
+		i.Dot1x = false
+		if i.Control == baseline.ControlAuto {
+			i.Control, i.ControlLine = baseline.ControlUnknown, a.paeLine
+		}
+	}
+	if a.openLine > 0 {
+		i.Control, i.ControlLine = baseline.ControlBypass, a.openLine
+	}
+	if a.noDot1xLine > 0 {
+		i.Dot1x, i.Dot1xLine = false, a.noDot1xLine
+	}
+	if a.policyLine > 0 && i.Control != baseline.ControlBypass && i.Control != baseline.ControlBlocked {
+		// An IBNS control subscriber policy determines which methods run.
+		i.Control, i.ControlLine = baseline.ControlUnknown, a.policyLine
+	}
+}
+
+func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node, w token.Words, no bool) bool {
+	line := c.Line.Number
+	switch {
+	case w.Prefix("dot1x", "pae"):
+		a.pae, a.paeLine = "", line
+		if !no {
+			a.pae = w.At(2)
+			switch a.pae {
+			case "authenticator", "both", "supplicant":
+			default:
+				a.pae = "unknown"
+				x.tally.Unrecognized(baseline.FacetNAC, line, token.Keyword(c, x.p.Config.Dialect()))
+			}
+		}
+	case w.At(1) == "port-control" && (w.At(0) == "dot1x" || w.At(0) == "authentication" || w.At(0) == "access-session"):
+		i.ControlLine, a.legacyLine = line, 0
+		switch {
+		case no, w.At(2) == "force-authorized":
+			i.Control = baseline.ControlBypass
+		case w.At(2) == "auto":
+			i.Control = baseline.ControlAuto
+			if w.At(0) == "dot1x" {
+				a.legacyLine = line
+			}
+		case w.At(2) == "force-unauthorized":
+			i.Control = baseline.ControlBlocked
+		default:
+			i.Control = baseline.ControlUnknown
+			x.tally.Unrecognized(baseline.FacetNAC, line, token.Keyword(c, x.p.Config.Dialect()))
+		}
+	case w.At(0) == "mab":
+		i.MACAuth, i.MACAuthLine = !no, line
+	case w.Prefix("authentication", "order"):
+		a.noDot1xLine = 0
+		if !no && !w.Has("dot1x") {
+			a.noDot1xLine = line
+		}
+	case w.Prefix("authentication", "open"):
+		a.openLine = 0
+		if !no {
+			a.openLine = line
+		}
+	case w.Prefix("access-session", "closed"):
+		a.openLine = 0
+		if no {
+			a.openLine = line
+		}
+	case w.Prefix("service-policy", "type", "control", "subscriber"):
+		a.policyLine = 0
+		if !no {
+			a.policyLine = line
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, no bool) {
+	switch {
+	case w.At(0) == "shutdown":
+		i.Shutdown = !no
+	case w.At(0) == "description":
+		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
+		if no {
+			i.Description = ""
+		}
+	case w.Prefix("ip", "address") && !no:
+		i.Mode = baseline.PortRouted
+	case len(w) == 1 && w.At(0) == "switchport":
+		if no {
+			i.Mode = baseline.PortRouted
+		} else if i.Mode == baseline.PortRouted {
+			i.Mode = baseline.PortAccess
+		}
+	case w.Prefix("switchport", "mode"):
+		switch {
+		case no, w.At(2) == "access":
+			i.Mode = baseline.PortAccess
+		case w.At(2) == "trunk":
+			i.Mode = baseline.PortTrunk
+		default:
+			i.Mode = baseline.PortUnknown
+			x.tally.Unrecognized(baseline.FacetInterface, c.Line.Number, token.Keyword(c, x.p.Config.Dialect()))
+		}
+	case w.Prefix("switchport", "access", "vlan"):
+		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line.Number
+		if no {
+			i.AccessVLAN = 0
+		}
+	case w.At(0) == "channel-group":
+		i.Member, i.MemberLine, i.Aggregate = !no, c.Line.Number, ""
+		if !no && w.Int("channel-group") > 0 {
+			i.Aggregate = "Port-channel" + w.At(1)
+		}
+	case w.Prefix("spanning-tree", "portfast"):
+		i.Edge = !no && !w.Has("disable")
+	}
+}
+
 func interfaceKind(name string) baseline.InterfaceKind {
 	lower := strings.ToLower(name)
 	switch {
+	case strings.Contains(lower, "."):
+		return baseline.InterfaceOther
 	case strings.HasPrefix(lower, "port-channel"):
 		return baseline.InterfaceAggregate
 	case strings.HasPrefix(lower, "vlan"):

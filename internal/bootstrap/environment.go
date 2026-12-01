@@ -5,64 +5,47 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sync"
+	"time"
 
+	"github.com/gatework/baseline/internal/workflow"
+	"github.com/gatework/baseline/report"
 	ncboot "github.com/gatework/net-connector/bootstrap"
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/store/archive"
+
 	"github.com/gatework/netops/store/backup"
 )
 
 type networkSource struct {
-	configs  *ncboot.Configurations
-	mode     cache.Mode
-	mu       sync.Mutex
-	observed map[string]ConfigurationEvidence
+	configs *ncboot.Configurations
+	mode    cache.Mode
 }
 
-// ConfigurationEvidence records the configuration used for one device check.
-type ConfigurationEvidence struct {
-	archive.Observation
-	Failure failure.Code `json:"failure,omitempty"`
-}
-
-func (s *networkSource) Devices(context.Context) ([]device.Device, error) {
-	return s.configs.Inventory.All(), nil
-}
-func (s *networkSource) Config(ctx context.Context, d device.Device) (string, error) {
-	obs, err := s.configs.Read(ctx, d, s.mode)
-	row := ConfigurationEvidence{Observation: obs}
-	row.Text = ""
-	if err != nil {
-		row.Failure = failure.Primary(err)
-	} else if obs.RefreshError != nil {
-		row.Failure = failure.Primary(obs.RefreshError)
+func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
+	devices := s.configs.Inventory.All()
+	targets := make([]workflow.Target, 0, len(devices))
+	for _, d := range devices {
+		src := report.Source{Status: backup.StatusAvailable}
+		targets = append(targets, workflow.Target{Device: d, Source: src, Read: func(ctx context.Context) (string, report.Source, error) {
+			obs, err := s.configs.Read(ctx, d, s.mode)
+			if err != nil {
+				src.Status, src.Reason = backup.StatusMissing, string(failure.Primary(err))
+				return "", src, err
+			}
+			src.Digest, src.CapturedAt, src.Cached, src.Bytes = obs.Digest, obs.RecordedAt, obs.Cached, int64(len(obs.Text))
+			if obs.RefreshError != nil {
+				src.Reason = string(failure.Primary(obs.RefreshError))
+			}
+			return obs.Text, src, nil
+		}})
 	}
-	s.mu.Lock()
-	s.observed[d.ID] = row
-	s.mu.Unlock()
-	return obs.Text, err
-}
-func (s *networkSource) Counts() backup.Counts {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out backup.Counts
-	for _, v := range s.observed {
-		if v.Digest.Valid() {
-			out.Add(backup.StatusAvailable)
-		} else {
-			out.Add(backup.StatusMissing)
-		}
-	}
-	return out
+	return targets, nil
 }
 
 // BuildEnvironment wires the shared inventory and configuration archive into
 // the same baseline runner used for backup directories.
-func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, name, envFile string, mode cache.Mode, logger *slog.Logger) (*App, error) {
+func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, name, envFile string, mode cache.Mode, logger *slog.Logger, now func() time.Time) (*App, error) {
 	profile, err := env.ReadEnvironment(ctx, name, c.Environment)
 	if err != nil {
 		return nil, err
@@ -75,10 +58,5 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, name, envFil
 	if err != nil {
 		return nil, err
 	}
-	s := &networkSource{configs: configs, mode: mode, observed: map[string]ConfigurationEvidence{}}
-	app, err := buildSource(c, logger, s)
-	if err == nil {
-		app.Evidence = s.observed
-	}
-	return app, err
+	return buildSource(c, logger, now, &networkSource{configs: configs, mode: mode})
 }

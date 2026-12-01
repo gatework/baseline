@@ -10,13 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/gatework/netops/assess"
 	textrule "github.com/gatework/netops/baseline"
 	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -24,6 +24,7 @@ import (
 	"github.com/gatework/baseline/internal/source"
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/policy"
+	"github.com/gatework/baseline/survey"
 	"github.com/gatework/baseline/vendors"
 	"github.com/gatework/baseline/vendors/comware"
 	"github.com/gatework/baseline/vendors/nxos"
@@ -116,27 +117,25 @@ func LoadSettings(ctx context.Context, explicit string, environ map[string]strin
 
 // App is the wired application.
 type App struct {
-	Source   interface{ Counts() backup.Counts }
-	Evidence map[string]ConfigurationEvidence
-	Runner   *workflow.Runner
-	Catalog  *assess.Catalog[*baseline.Posture]
-	Policy   *policy.Policy
-	Naming   *inventory.Naming
+	Runner  *workflow.Runner
+	Catalog *assess.Catalog[*baseline.Posture]
+	Policy  *policy.Policy
+	Naming  *inventory.Naming
 }
 
 // Build wires the application for c. An empty policy path uses the empty
 // policy: every check with its default parameters.
-func Build(c Config, logger *slog.Logger) (*App, error) {
+func Build(c Config, logger *slog.Logger) (*App, error) { return BuildAt(c, logger, time.Now) }
+
+// BuildAt constructs an application with the supplied inspection clock.
+func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) {
 	if c.Source == "" {
 		return nil, errors.New("bootstrap: no source directory")
 	}
-	return buildSource(c, logger, source.NewDir(c.Source))
+	return buildSource(c, logger, now, source.NewDir(c.Source))
 }
 
-func buildSource(c Config, logger *slog.Logger, src interface {
-	workflow.Source
-	Counts() backup.Counts
-}) (*App, error) {
+func buildSource(c Config, logger *slog.Logger, now func() time.Time, src workflow.Source) (*App, error) {
 	pol, err := LoadPolicy(c.Policy)
 	if err != nil {
 		return nil, err
@@ -149,13 +148,15 @@ func buildSource(c Config, logger *slog.Logger, src interface {
 	if err != nil {
 		return nil, err
 	}
+
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
+		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredPorts: check.WiredPorts,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &App{Source: src, Runner: runner, Catalog: catalog, Policy: pol, Naming: naming}, nil
+	return &App{Runner: runner, Catalog: catalog, Policy: pol, Naming: naming}, nil
 }
 
 // LoadPolicy reads the policy: inline, from its path, or the empty policy.

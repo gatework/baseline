@@ -7,4 +7,8 @@
 // "ip http secure-server", telnet is enabled exactly when a usable VTY
 // accepts it. Physical interfaces are access ports when the device is a
 // switch (some interface uses switchport) and routed otherwise.
+// IOS wired checks distinguish an authenticator PAE, MAC bypass and port
+// control. Catalyst 9500 IOS XE 17.6 excludes EtherChannel ports from 802.1X.
+// Centec shares explicitly observable CLI syntax; its default VTY transport
+// and wired 802.1X platform profile remain unknown.
 package ios
