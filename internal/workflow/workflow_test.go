@@ -42,16 +42,17 @@ func (f fakeSource) Scan(context.Context) ([]workflow.Target, error) {
 type fakeExtractor struct{}
 
 func (fakeExtractor) Facets() []evidence.Dimension {
-	return []evidence.Dimension{baseline.FacetService}
+	return []evidence.Dimension{baseline.FacetService, baseline.FacetTelnet}
 }
 func (fakeExtractor) Vendor() string          { return "fake" }
 func (fakeExtractor) Dialect() config.Dialect { return config.Comware() }
 func (fakeExtractor) Extract(_ context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc}
+	p.Services.Telnet.State = baseline.StateDisabled
 	if len(doc.Normalized()) > 0 && doc.Normalized()[0] == "telnet server enable" {
 		p.Services.Telnet.State = baseline.StateEnabled
 	}
-	return baseline.NewTally(d.ID, "fake", baseline.FacetService).Result(p), nil
+	return baseline.NewTally(d.ID, "fake", fakeExtractor{}.Facets()...).Result(p), nil
 }
 
 type fakeVendors struct{}

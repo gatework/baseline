@@ -7,10 +7,12 @@ import (
 
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/iface"
 	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/report"
 )
 
 // TestPrivateCorpus checks a real backup directory kept outside the
@@ -60,7 +62,13 @@ func TestPrivateCorpus(t *testing.T) {
 			}
 		}
 		for _, is := range x.Extraction.Issues {
-			issues[x.Vendor+" "+is.Fields[1].Value]++
+			keyword := is.Code
+			for _, f := range is.Fields {
+				if f.Key == "keyword" {
+					keyword = f.Value
+				}
+			}
+			issues[x.Vendor+" "+keyword]++
 		}
 	}
 	if len(failures) != 0 {
@@ -94,8 +102,65 @@ func TestPrivateCorpus(t *testing.T) {
 	if bad > 0 {
 		t.Errorf("%d of %d evidence references have the wrong digest or line", bad, refs)
 	}
-	t.Logf("verified evidence references %d", refs)
+	t.Logf("verified finding evidence references %d", refs)
+	verifyPortReceipts(t, rep, lines)
 	for _, s := range rep.ByCheck() {
 		t.Logf("%-40s %v", s.Check.ID, s.Counts)
+	}
+}
+
+// Review physical port counts independently of device-level finding counts.
+// References to a reciprocal peer must resolve to that peer's verified receipt.
+func verifyPortReceipts(t *testing.T, rep report.Report, lines map[evidence.Digest]int) {
+	t.Helper()
+	digests := make(map[string]evidence.Digest)
+	for _, d := range rep.Devices {
+		if d.Source.Status == backup.StatusAvailable {
+			digests[d.Device.ID] = d.Source.Digest
+		}
+	}
+	counts := map[string]map[string]int{}
+	refs, bad := 0, 0
+	for _, d := range rep.Devices {
+		a := d.PortAccess
+		if a == nil {
+			continue
+		}
+		v := d.Device.Vendor
+		if counts[v] == nil {
+			counts[v] = make(map[string]int)
+		}
+		seen := make(map[string]bool, len(a.Ports))
+		failures := 0
+		for _, port := range a.Ports {
+			key := iface.Key(port.Name)
+			if key == "" || seen[key] || len(port.Evidence) == 0 {
+				bad++
+			}
+			seen[key] = true
+			counts[v][port.State]++
+			if port.State == baseline.PortFail {
+				failures++
+			}
+			for _, ref := range port.Evidence {
+				refs++
+				if digests[ref.Device] != ref.Digest || ref.Line < 1 || ref.Line > lines[ref.Digest] {
+					bad++
+				}
+			}
+		}
+		reported := 0
+		for _, res := range d.Results {
+			if res.Finding.Rule == "nac.ports" {
+				reported += len(res.Finding.Fields)
+			}
+		}
+		if reported != failures {
+			bad++
+		}
+	}
+	t.Logf("wired port dispositions by platform %v; verified port references %d", counts, refs)
+	if bad > 0 {
+		t.Errorf("wired port or receipt mismatches %d", bad)
 	}
 }

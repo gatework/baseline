@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/tz"
@@ -169,7 +170,9 @@ func communityACL(in Input) []assess.Finding {
 		case c.ACL == "":
 			out = append(out, found(p, sub, c.Line, fixSNMP, detailCommunityNoACL, c.Line))
 		case !p.HasACL(c.ACL):
-			out = append(out, found(p, sub, c.Line, fixSNMP, detailCommunityBadACL, c.ACL))
+			f := found(p, sub, c.Line, fixSNMP, detailCommunityBadACL, c.ACL)
+			f.Evidence = appendLines(f.Evidence, p, c.ACLLine)
+			out = append(out, f)
 		}
 	}
 	return out
@@ -177,19 +180,26 @@ func communityACL(in Input) []assess.Finding {
 
 func v3Only(in Input) []assess.Finding {
 	p := in.Model
-	if p.SNMP.State != baseline.StateEnabled {
-		return nil
-	}
 	var weak []string
-	for _, v := range p.SNMP.Versions {
-		if v != "v3" {
-			weak = append(weak, v)
+	var refs []evidence.SourceRef
+	var defaults []evidence.Field
+	for _, fact := range p.SNMP.ActiveVersions() {
+		if fact.Version == "v3" {
+			continue
+		}
+		weak = append(weak, fact.Version)
+		if fact.VendorDefault {
+			defaults = append(defaults, evidence.Field{Key: "vendor_default", Value: fact.Version})
+		} else {
+			refs = appendLines(refs, p, fact.Lines...)
 		}
 	}
 	if len(weak) == 0 {
 		return nil
 	}
-	return []assess.Finding{found(p, device(p).Child("snmp", "version"), 0, fixSNMP, detailVersions, strings.Join(weak, ", "))}
+	f := found(p, device(p).Child("snmp", "version"), 0, fixSNMP, detailVersions, strings.Join(weak, ", "))
+	f.Evidence, f.Fields = refs, defaults
+	return []assess.Finding{f}
 }
 
 func v3Privacy(in Input) []assess.Finding {

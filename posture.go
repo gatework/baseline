@@ -1,6 +1,7 @@
 package baseline
 
 import (
+	"slices"
 	"time"
 
 	"github.com/gatework/netops/config"
@@ -30,6 +31,8 @@ type Posture struct {
 	// Config is the parsed configuration the posture was extracted from,
 	// for vendor text rules and evidence. It is shared read-only.
 	Config *config.Document `json:"-"`
+	// PortAccess is the resolved assessment shared by the rule and its report.
+	PortAccess *PortAssessment `json:"-"`
 }
 
 // LinesOf returns the lines of kind k in configured order.
@@ -96,21 +99,24 @@ type Timezone struct {
 
 // SNMP is the agent configuration.
 type SNMP struct {
-	State       State       `json:"state"`
-	Versions    []string    `json:"versions,omitempty"` // "v1", "v2c", "v3"
-	Communities []Community `json:"communities,omitempty"`
-	Users       []SNMPUser  `json:"users,omitempty"`
-	TrapHosts   []Server    `json:"trap_hosts,omitempty"`
-	Location    string      `json:"location,omitempty"`
-	Contact     string      `json:"contact,omitempty"`
+	// VersionLines identify declarations establishing support for each observed version.
+	VersionLines map[string][]int `json:"version_lines,omitempty"`
+	State        State            `json:"state"`
+	Versions     []string         `json:"versions,omitempty"` // "v1", "v2c", "v3"
+	Communities  []Community      `json:"communities,omitempty"`
+	Users        []SNMPUser       `json:"users,omitempty"`
+	TrapHosts    []Server         `json:"trap_hosts,omitempty"`
+	Location     string           `json:"location,omitempty"`
+	Contact      string           `json:"contact,omitempty"`
 }
 
 // Community is an SNMPv1/v2c community. Its name is a credential.
 type Community struct {
-	Name  secret.Secret `json:"name"`
-	Write bool          `json:"write,omitempty"`
-	ACL   string        `json:"acl,omitempty"`
-	Line  int           `json:"line,omitempty"`
+	ACLLine int           `json:"acl_line,omitempty"`
+	Name    secret.Secret `json:"name"`
+	Write   bool          `json:"write,omitempty"`
+	ACL     string        `json:"acl,omitempty"`
+	Line    int           `json:"line,omitempty"`
 }
 
 // SNMPUser is an SNMPv3 user.
@@ -119,4 +125,48 @@ type SNMPUser struct {
 	Auth    bool   `json:"auth"`
 	Privacy bool   `json:"privacy"`
 	Line    int    `json:"line,omitempty"`
+}
+
+// RecordVersion adds a supported SNMP version and the line establishing it.
+// A zero line denotes a platform default. Unknown protocol names are rejected.
+func (s *SNMP) RecordVersion(version string, line int) bool {
+	switch version {
+	case "v1", "v2c", "v3":
+	default:
+		return false
+	}
+	if !slices.Contains(s.Versions, version) {
+		s.Versions = append(s.Versions, version)
+		slices.Sort(s.Versions)
+	}
+	if line <= 0 {
+		return true
+	}
+	if s.VersionLines == nil {
+		s.VersionLines = make(map[string][]int)
+	}
+	if !slices.Contains(s.VersionLines[version], line) {
+		s.VersionLines[version] = append(s.VersionLines[version], line)
+	}
+	return true
+}
+
+// SNMPVersion records one active agent protocol and its basis in the backup.
+type SNMPVersion struct {
+	Version       string `json:"version"`
+	Lines         []int  `json:"lines,omitempty"`
+	VendorDefault bool   `json:"vendor_default,omitempty"`
+}
+
+// ActiveVersions returns evidence for an enabled agent, independently of policy.
+func (s *SNMP) ActiveVersions() []SNMPVersion {
+	if !s.State.Enabled() {
+		return nil
+	}
+	facts := make([]SNMPVersion, 0, len(s.Versions))
+	for _, v := range s.Versions {
+		lines := s.VersionLines[v]
+		facts = append(facts, SNMPVersion{Version: v, Lines: slices.Clone(lines), VendorDefault: len(lines) == 0})
+	}
+	return facts
 }

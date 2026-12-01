@@ -9,6 +9,8 @@ import (
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/secret"
 	"github.com/gatework/netops/store/backup"
+
+	"github.com/gatework/baseline"
 )
 
 // Source describes the selected backup and the receipt used to verify it.
@@ -44,7 +46,7 @@ func (d Device) verification() Verification {
 			ran = true
 		case StatusIncomplete, StatusError:
 			v.Complete = false
-		case StatusUnsupported, StatusDisabled, StatusFail, StatusWaived:
+		case StatusUnsupported, StatusDisabled, StatusNotApplicable, StatusFail, StatusWaived:
 		}
 	}
 	switch {
@@ -61,6 +63,28 @@ func (d Device) verification() Verification {
 func (d Device) outcome(o assess.RuleOutcome) Status {
 	switch o.State {
 	case assess.RuleRan:
+		switch {
+		case o.Rule == "line.vty_ssh_only" && d.Coverage.Status(baseline.FacetLine) == evidence.StatusPartial:
+			return StatusIncomplete
+		case o.Rule == "nac.dot1x" && d.WiredDeployment != nil:
+			switch d.WiredDeployment.Status {
+			case baseline.PortsNotApplicable:
+				return StatusNotApplicable
+			case baseline.PortsUnknown:
+				return StatusIncomplete
+			}
+		case o.Rule == "nac.dot1x" && d.Wired == baseline.WiredOther:
+			return StatusNotApplicable
+		case o.Rule == "nac.dot1x" && d.Wired == baseline.WiredUnknown:
+			return StatusIncomplete
+		case o.Rule == "nac.ports" && d.PortAccess != nil:
+			if d.PortAccess.Incomplete() {
+				return StatusIncomplete
+			}
+			if d.PortAccess.Status == baseline.PortsNotApplicable {
+				return StatusNotApplicable
+			}
+		}
 		return StatusPass
 	case assess.RuleDisabled:
 		return StatusDisabled

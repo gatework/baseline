@@ -190,3 +190,68 @@ func TestEnabledBoundWLANAuthDomains(t *testing.T) {
 		t.Fatal("missing referenced template did not degrade NAC coverage")
 	}
 }
+
+func TestWiredControlAndIRFEvidence(t *testing.T) {
+	t.Parallel()
+	p := extract(t, " dot1x\n#\n mac-authentication\n#\nirf-port 1/1\n port group interface GE1/0/2\n#\n"+
+		"interface GigabitEthernet1/0/1\n shutdown\n undo shutdown\n dot1x\n dot1x port-control authorized-force\n"+
+		" mac-authentication\n undo mac-authentication\n#\ninterface GigabitEthernet1/0/2\n port link-aggregation group 7\n#\n").Posture
+	i, j := p.Interfaces[0], p.Interfaces[1]
+	if p.NAC.Wired != baseline.WiredSwitch || p.NAC.Dot1xLine != 1 || i.Shutdown || !i.Dot1x || i.Dot1xLine != 11 ||
+		i.MACAuth || i.Control != baseline.ControlBypass || i.ControlLine != 12 ||
+		j.Link.Kind != baseline.LinkIRF || j.Link.Line != 6 || j.Aggregate != "Bridge-Aggregation7" {
+		t.Fatalf("wired %+v / %+v / %+v", p.NAC, i, j)
+	}
+}
+
+func TestWiredProfilesAndManagementEvidence(t *testing.T) {
+	t.Parallel()
+	x := comware.New()
+	doc, err := config.Parse(t.Context(), " version 7.1.070, Release 6343P08\n#\n snmp-agent sys-info version all\n"+
+		" snmp-agent community read example-only acl 2000\n#\nline class vty\n protocol inbound ssh\n#\nline vty 0 4\n#\n"+
+		"interface GigabitEthernet1/0/1\n port link-aggregation group 1\n#\n", x.Dialect(), parse.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		model, vendor string
+		role          baseline.WiredRole
+		agg           baseline.AggregateAuth
+	}{
+		{"S5130S-28P-EI", "h3c", baseline.WiredSwitch, baseline.AuthNotSupported},
+		{"S5560X-30C-EI", "h3c", baseline.WiredSwitch, baseline.AuthOnGroup},
+		{"", "h3c", baseline.WiredSwitch, ""},
+		{"", "h3c_wireless", baseline.WiredOther, ""},
+	} {
+		ex, err := x.Extract(t.Context(), device.Device{ID: "sw", Model: tc.model, Vendor: tc.vendor}, doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := ex.Posture
+		if p.NAC.Wired != tc.role || p.NAC.Aggregation != tc.agg || !slices.Equal(p.SNMP.VersionLines["v2c"], []int{3}) ||
+			p.SNMP.Communities[0].ACLLine != 4 || p.Lines[0].ProtocolLine != 7 {
+			t.Errorf("%s %s: NAC %+v, SNMP evidence %v, line %+v", tc.model, tc.vendor, p.NAC, p.SNMP.VersionLines, p.Lines[0])
+		}
+	}
+}
+
+func TestPortSecurityUsesEffectiveMode(t *testing.T) {
+	t.Parallel()
+	const global = " port-security enable\n#\ninterface GigabitEthernet1/0/1\n"
+	for _, tc := range []struct {
+		commands string
+		eap, mac bool
+	}{
+		{" dot1x\n", false, false},
+		{" port-security port-mode userlogin-secure\n", true, false},
+		{" port-security port-mode userlogin-secure-or-mac\n", true, true},
+		{" port-security port-mode userlogin-secure\n undo port-security port-mode\n dot1x\n", false, false},
+		{" port-security port-mode mac-authentication\n dot1x\n", false, true},
+	} {
+		p := extract(t, global+tc.commands+"#\n").Posture
+		i := p.Interfaces[0]
+		if p.NAC.Dot1x != tc.eap || i.Dot1x != tc.eap || i.MACAuth != tc.mac {
+			t.Errorf("%q gives global %v port %v MAC %v", tc.commands, p.NAC.Dot1x, i.Dot1x, i.MACAuth)
+		}
+	}
+}

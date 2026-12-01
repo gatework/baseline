@@ -77,6 +77,7 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 		case w.Prefix("set", "authentication", "password"):
 			l.PasswordSet = true
 		case w.Prefix("protocol", "inbound"):
+			l.ProtocolLine, l.ProtocolUnknown = c.Line.Number, false
 			switch w.At(2) {
 			case "all":
 				l.Protocols = []string{"ssh", "telnet"}
@@ -85,6 +86,7 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 			case "pad":
 				l.Protocols = []string{}
 			default:
+				l.Protocols, l.ProtocolUnknown = nil, true
 				x.unknown(c, baseline.FacetLine)
 			}
 		case w.Prefix("idle-timeout"):

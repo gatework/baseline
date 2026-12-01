@@ -14,7 +14,7 @@ import (
 func Facets() []evidence.Dimension {
 	return []evidence.Dimension{
 		baseline.FacetAAA, baseline.FacetLogging, baseline.FacetNTP, baseline.FacetClock, baseline.FacetSNMP,
-		baseline.FacetService, baseline.FacetSSHAccess, baseline.FacetManagementPaths, baseline.FacetAccount, baseline.FacetACL,
+		baseline.FacetService, baseline.FacetTelnet, baseline.FacetSSHAccess, baseline.FacetManagementPaths, baseline.FacetAccount, baseline.FacetACL,
 	}
 }
 

@@ -54,7 +54,9 @@ type Line struct {
 	MethodSet string `json:"method_set,omitempty"`
 	// Protocols lists the inbound protocols allowed, such as "ssh" and
 	// "telnet"; nil means not applicable (console).
-	Protocols []string `json:"protocols,omitempty"`
+	Protocols       []string `json:"protocols,omitempty"`
+	ProtocolUnknown bool     `json:"protocol_unknown,omitempty"`
+	ProtocolLine    int      `json:"protocol_line,omitempty"`
 	// Idle is the idle timeout; 0 with IdleSet means never.
 	Idle    time.Duration `json:"idle,omitempty"`
 	IdleSet bool          `json:"idle_set,omitempty"`

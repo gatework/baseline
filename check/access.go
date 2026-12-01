@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 )
@@ -15,7 +16,7 @@ func lineRules() []Rule {
 	f := facets(baseline.FacetLine)
 	return []Rule{
 		assess.Check(meta("line.vty_aaa", titleLineVTYAAA, assess.SeverityHigh, assess.CategorySecurity, f), vtyAAA),
-		assess.Check(meta("line.vty_ssh_only", titleLineVTYSSHOnly, assess.SeverityMedium, assess.CategorySecurity, f),
+		assess.Check(meta("line.vty_ssh_only", titleLineVTYSSHOnly, assess.SeverityMedium, assess.CategorySecurity, facets(baseline.FacetVTYTransports)),
 			vtySSHOnly),
 		assess.Check(meta("line.idle_timeout", titleLineIdle, assess.SeverityLow, assess.CategorySecurity, f,
 			assess.Integer("max_minutes", 15)), idleTimeout),
@@ -37,7 +38,7 @@ func serviceRules() []Rule {
 		})
 	}
 	return []Rule{
-		off("service.telnet", titleServiceTelnet, assess.SeverityHigh, "telnet", func(s baseline.Services) baseline.Service { return s.Telnet }),
+		assess.Check(meta("service.telnet", titleServiceTelnet, assess.SeverityHigh, assess.CategorySecurity, facets(baseline.FacetTelnet)), telnet),
 		off("service.http", titleServiceHTTP, assess.SeverityMedium, "http", func(s baseline.Services) baseline.Service { return s.HTTP }),
 		off("service.sshv1", titleServiceSSHv1, assess.SeverityHigh, "sshv1", func(s baseline.Services) baseline.Service { return s.SSHv1 }),
 		assess.Check(meta("service.ssh", titleServiceSSH, assess.SeverityMedium, assess.CategoryConfiguration, f),
@@ -47,6 +48,28 @@ func serviceRules() []Rule {
 		assess.Check(meta("service.ssh_acl", titleServiceSSHACL, assess.SeverityHigh, assess.CategorySecurity,
 			facets(baseline.FacetService, baseline.FacetACL, baseline.FacetSSHAccess)), sshACL),
 	}
+}
+
+// telnet cites the listener and the effective inbound protocols of each login range.
+func telnet(in Input) []assess.Finding {
+	p := in.Model
+	s := p.Services.Telnet
+	if !s.State.Enabled() {
+		return nil
+	}
+	f := found(p, device(p).Child("service", "telnet"), s.Line, fixService, detailServiceEnabled, "Telnet")
+	for _, l := range p.LinesOf(baseline.LineVTY) {
+		basis := "configured_vty"
+		switch {
+		case l.ProtocolUnknown:
+			basis = "unknown_vty"
+		case l.ProtocolLine == 0:
+			basis = "default_vty"
+		}
+		f.Fields = append(f.Fields, evidence.Field{Key: basis, Value: lineName(l) + " " + strings.Join(l.Protocols, " ")})
+		f.Evidence = appendLines(f.Evidence, p, l.Line, l.ProtocolLine)
+	}
+	return []assess.Finding{f}
 }
 
 func accountRules() []Rule {
@@ -88,7 +111,12 @@ func vtySSHOnly(in Input) []assess.Finding {
 	var out []assess.Finding
 	for _, l := range p.LinesOf(baseline.LineVTY) {
 		if l.Usable() && l.Allows("telnet") {
-			out = append(out, found(p, lineSubject(p, l), l.Line, fixLine, detailVTYTelnet, lineName(l)))
+			f := found(p, lineSubject(p, l), l.Line, fixLine, detailVTYTelnet, lineName(l))
+			f.Evidence = appendLines(f.Evidence, p, l.ProtocolLine)
+			if l.ProtocolLine == 0 {
+				f.Fields = append(f.Fields, evidence.Field{Key: "basis", Value: "vendor_default"})
+			}
+			out = append(out, f)
 		}
 	}
 	return out

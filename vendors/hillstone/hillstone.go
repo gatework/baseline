@@ -54,12 +54,12 @@ func (*Extractor) Dialect() config.Dialect {
 // Extract builds the posture of d from doc.
 func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}}
+	p.NAC.Wired = baseline.WiredOther
 	p.AAA.Default = "admin"
 	p.Logging.State = baseline.StateEnabled
 	p.Time.NTPState = baseline.StateDisabled
 	p.SNMP.State = baseline.StateDisabled
-	tally := baseline.NewTally(d.ID, Name, e.Facets()...)
-	x := &extraction{p: p, hosts: map[string]mgmt.SourceList{}, manage: map[string]int{}}
+	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), hosts: map[string]mgmt.SourceList{}, manage: map[string]int{}}
 	for i, n := range doc.Root().Children {
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
@@ -67,11 +67,12 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		x.statement(n)
 	}
 	x.finish()
-	return tally.Result(p), nil
+	return x.tally.Result(p), nil
 }
 
 type extraction struct {
 	p      *baseline.Posture
+	tally  *baseline.Tally
 	hosts  map[string]mgmt.SourceList // admin host sources by protocol
 	manage map[string]int             // protocol to the line of an interface managing it
 	authz  string                     // aaa-server used for admin logins
@@ -201,20 +202,21 @@ func (x *extraction) snmp(n *parse.Node, w token.Words) {
 	case w.Prefix("snmp-server", "manager"):
 		s.State = baseline.StateEnabled
 	case w.Prefix("snmp-server", "host"):
-		v, _ := w.After("version")
+		v, explicit := w.After("version")
+		line := n.Line.Number
 		name, _ := w.After("community")
-		if v == "" {
-			v = "v3"
+		if !explicit && !w.Has("version") {
+			v, line = "v3", 0
 		}
 		if !strings.HasPrefix(v, "v") {
 			v = "v" + v
 		}
-		if !slices.Contains(s.Versions, v) {
-			s.Versions = append(s.Versions, v)
+		if !s.RecordVersion(v, line) {
+			x.tally.Unrecognized(baseline.FacetSNMP, n.Line.Number, "snmp-server host")
 		}
 		if name != "" && !slices.ContainsFunc(s.Communities, func(c baseline.Community) bool { return c.Name.Reveal() == name }) {
 			s.Communities = append(s.Communities, baseline.Community{
-				Name: secret.New(name), Write: w.Has("rw"), ACL: "snmp-manager", Line: n.Line.Number,
+				Name: secret.New(name), Write: w.Has("rw"), ACL: "snmp-manager", Line: n.Line.Number, ACLLine: n.Line.Number,
 			})
 		}
 		acl := x.p.ACLs["snmp-manager"]

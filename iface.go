@@ -1,5 +1,7 @@
 package baseline
 
+import "github.com/gatework/netops/evidence"
+
 // PortMode is the layer-2 role of an interface.
 type PortMode string
 
@@ -33,30 +35,43 @@ type Interface struct {
 	Mode        PortMode      `json:"mode,omitempty"`
 	Shutdown    bool          `json:"shutdown,omitempty"`
 	Description string        `json:"description,omitempty"`
-	// AccessVLAN is the access VLAN of an access port, 0 when unset.
-	AccessVLAN int  `json:"access_vlan,omitempty"`
-	Edge       bool `json:"edge,omitempty"` // STP edge / portfast
-	Dot1x      bool `json:"dot1x,omitempty"`
-	MACAuth    bool `json:"mac_auth,omitempty"`
+	// AccessVLAN is the configured or default access VLAN, 0 when unknown.
+	AccessVLAN     int  `json:"access_vlan,omitempty"`
+	AccessVLANLine int  `json:"access_vlan_line,omitempty"` // zero for the platform default
+	Edge           bool `json:"edge,omitempty"`             // STP edge / portfast
+	Dot1x          bool `json:"dot1x,omitempty"`
+	MACAuth        bool `json:"mac_auth,omitempty"`
 	// Domain is the authentication domain forced on the port, if any.
 	Domain     string `json:"domain,omitempty"`
 	LoopDetect bool   `json:"loop_detect,omitempty"`
 	// Member reports membership of an aggregate.
-	Member bool `json:"member,omitempty"`
-	Line   int  `json:"line,omitempty"`
+	Member          bool          `json:"member,omitempty"`
+	Aggregation     AggregateAuth `json:"aggregation,omitempty"`
+	Aggregate       string        `json:"aggregate,omitempty"`
+	MemberLine      int           `json:"member_line,omitempty"`
+	DescriptionLine int           `json:"description_line,omitempty"`
+	Dot1xLine       int           `json:"dot1x_line,omitempty"`
+	MACAuthLine     int           `json:"mac_auth_line,omitempty"`
+	Control         PortControl   `json:"control,omitempty"`
+	ControlLine     int           `json:"control_line,omitempty"`
+	Link            PortLink      `json:"link,omitzero"`
+	Line            int           `json:"line,omitempty"`
 }
 
 // EndHost reports a port that faces end hosts: a physical access
 // or hybrid port that is up and not part of an aggregate.
 func (i Interface) EndHost() bool {
-	return i.Kind == InterfacePhysical && (i.Mode == PortAccess || i.Mode == PortHybrid) && !i.Shutdown && !i.Member
+	return !i.Link.Confirmed() && i.Kind == InterfacePhysical && (i.Mode == PortAccess || i.Mode == PortHybrid) && !i.Shutdown && !i.Member
 }
 
 // NAC is the network access control (802.1X and MAC authentication)
 // configuration.
 type NAC struct {
-	Dot1x   bool `json:"dot1x"`    // enabled globally
-	MACAuth bool `json:"mac_auth"` // enabled globally
+	Wired       WiredRole     `json:"wired,omitempty"`
+	Aggregation AggregateAuth `json:"aggregation,omitempty"`
+	Dot1xLine   int           `json:"dot1x_line,omitempty"`
+	Dot1x       bool          `json:"dot1x"`    // enabled globally
+	MACAuth     bool          `json:"mac_auth"` // enabled globally
 	// Bindings are the active authentication domains resolved by the
 	// extractor. Disabled ports and unbound WLAN templates are excluded.
 	Bindings []NACDomain `json:"bindings,omitempty"`
@@ -84,4 +99,58 @@ func (n NAC) DomainBindings() []NACDomain {
 		return []NACDomain{{Binding: "global", Line: n.Line}}
 	}
 	return n.Bindings
+}
+
+// WiredRole identifies whether wired authenticator policy applies to the device.
+type WiredRole string
+
+// Wired roles are independent of WLAN authentication on the same platform.
+const (
+	WiredSwitch  WiredRole = "switch"
+	WiredOther   WiredRole = "not_applicable"
+	WiredUnknown WiredRole = "unknown"
+)
+
+// AggregateAuth identifies where the platform enforces wired authentication on a bundle.
+type AggregateAuth string
+
+// An unrecognized model or release leaves the enforcement point unknown.
+const (
+	AuthOnGroup      AggregateAuth = "group"
+	AuthOnMember     AggregateAuth = "member"
+	AuthNotSupported AggregateAuth = "unsupported"
+	AuthUnknown      AggregateAuth = "unknown"
+)
+
+// PortControl is the effective administrative authorization mode.
+type PortControl string
+
+// Unknown control syntax is retained for an incomplete port verdict.
+const (
+	ControlAuto    PortControl = "auto"
+	ControlBypass  PortControl = "force_authorized"
+	ControlBlocked PortControl = "force_unauthorized"
+	ControlUnknown PortControl = "unknown"
+)
+
+// PortLink records configuration evidence for a switch interconnect or a one-sided hint.
+type PortLink struct {
+	Kind         string              `json:"kind,omitempty"`
+	Peer         string              `json:"peer,omitempty"`
+	RemotePort   string              `json:"remote_port,omitempty"`
+	Line         int                 `json:"line,omitempty"`
+	PeerEvidence *evidence.SourceRef `json:"peer_evidence,omitempty"`
+}
+
+// Interconnect evidence kinds.
+const (
+	LinkIRF        = "irf"
+	LinkVPC        = "vpc_peer"
+	LinkReciprocal = "reciprocal"
+	LinkHint       = "hint"
+)
+
+// Confirmed reports sufficient configuration evidence to exempt an interconnect.
+func (l PortLink) Confirmed() bool {
+	return l.Kind == LinkIRF || l.Kind == LinkVPC || l.Kind == LinkReciprocal
 }

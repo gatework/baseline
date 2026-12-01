@@ -39,6 +39,11 @@ type Resolved struct {
 	// expired.
 	Expired []string
 
+	// ParamLayers names the layer supplying each effective parameter.
+	ParamLayers map[assess.RuleID]map[string]string
+	// EnabledBy names the layer which last enabled or disabled a check.
+	EnabledBy map[assess.RuleID]string
+
 	waivers []Waiver
 }
 
@@ -46,12 +51,7 @@ type Resolved struct {
 // the waivers in force on d at now. known lists every check ID, against
 // which enable and disable globs expand.
 func (p *Policy) Resolve(d device.Device, now time.Time, known []assess.RuleID) (Resolved, error) {
-	r := Resolved{Policy: assess.Policy{Rules: map[assess.RuleID]assess.RulePolicy{}}}
-	set := func(id assess.RuleID, on bool) {
-		rp := r.Policy.Rules[id]
-		rp.Enabled = &on
-		r.Policy.Rules[id] = rp
-	}
+	r := Resolved{Policy: assess.Policy{Rules: map[assess.RuleID]assess.RulePolicy{}}, ParamLayers: map[assess.RuleID]map[string]string{}, EnabledBy: map[assess.RuleID]string{}}
 	for _, l := range p.layers {
 		if !l.applies(d) {
 			continue
@@ -59,14 +59,14 @@ func (p *Policy) Resolve(d device.Device, now time.Time, known []assess.RuleID) 
 		r.Layers = append(r.Layers, l.Name)
 		for _, id := range known {
 			if slices.ContainsFunc(l.Enable, func(g string) bool { return idMatch(g, id) }) {
-				set(id, true)
+				applyRule(&r, id, assess.RulePolicy{Enabled: new(true)}, l.Name)
 			}
 			if slices.ContainsFunc(l.Disable, func(g string) bool { return idMatch(g, id) }) {
-				set(id, false)
+				applyRule(&r, id, assess.RulePolicy{Enabled: new(false)}, l.Name)
 			}
 		}
 		for _, id := range slices.Sorted(maps.Keys(l.Checks)) {
-			r.Policy.Rules[id] = merge(r.Policy.Rules[id], l.Checks[id])
+			applyRule(&r, id, l.Checks[id], l.Name)
 		}
 	}
 	for id, rp := range r.Policy.Rules {
@@ -89,6 +89,23 @@ func (p *Policy) Resolve(d device.Device, now time.Time, known []assess.RuleID) 
 		r.waivers = append(r.waivers, w)
 	}
 	return r, nil
+}
+
+// applyRule records where each effective setting came from at the point it is merged.
+func applyRule(r *Resolved, id assess.RuleID, rp assess.RulePolicy, layer string) {
+	r.Policy.Rules[id] = merge(r.Policy.Rules[id], rp)
+	if rp.Enabled != nil {
+		r.EnabledBy[id] = layer
+	}
+	if len(rp.Params) == 0 {
+		return
+	}
+	if r.ParamLayers[id] == nil {
+		r.ParamLayers[id] = make(map[string]string)
+	}
+	for name := range rp.Params {
+		r.ParamLayers[id][name] = layer
+	}
 }
 
 // Waiver returns the waiver in force that accepts f.

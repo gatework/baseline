@@ -133,16 +133,12 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, undo bool) {
 		if undo {
 			s.State = baseline.StateDisabled
 		}
+	case undo && w.Prefix("snmp-agent", "sys-info", "version"):
+		s.Versions, s.VersionLines = nil, nil
+		s.RecordVersion("v3", n.Line.Number)
 	case undo:
 	case w.Prefix("snmp-agent", "sys-info", "version"):
-		s.Versions = nil
-		for _, v := range w.From(3) {
-			if v == "all" {
-				s.Versions = []string{"v1", "v2c", "v3"}
-				break
-			}
-			s.Versions = append(s.Versions, v)
-		}
+		x.snmpVersions(n, w.From(3))
 	case w.Prefix("snmp-agent", "sys-info", "location"):
 		s.Location = strings.Join(w.From(3), " ")
 	case w.Prefix("snmp-agent", "sys-info", "contact"):
@@ -155,6 +151,9 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, undo bool) {
 		}
 		c.Name = secret.New(rest.At(0))
 		c.ACL = aclAfter(rest)
+		if c.ACL != "" {
+			c.ACLLine = n.Line.Number
+		}
 		s.Communities = append(s.Communities, c)
 		s.State = baseline.StateEnabled
 	case w.Prefix("snmp-agent", "usm-user"):
@@ -178,6 +177,23 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, undo bool) {
 		s.TrapHosts = append(s.TrapHosts, h)
 	case slices.Contains(snmpIgnored, w.At(1)), w.Prefix("snmp-agent", "sys-info"):
 	default:
+		x.unknown(n, baseline.FacetSNMP)
+	}
+}
+
+func (x *extraction) snmpVersions(n *parse.Node, versions token.Words) {
+	s := &x.p.SNMP
+	s.Versions, s.VersionLines = nil, nil
+	if len(versions) == 1 && versions[0] == "all" {
+		versions = token.Words{"v1", "v2c", "v3"}
+	}
+	valid := len(versions) > 0
+	for _, v := range versions {
+		if !s.RecordVersion(v, n.Line.Number) {
+			valid = false
+		}
+	}
+	if !valid {
 		x.unknown(n, baseline.FacetSNMP)
 	}
 }

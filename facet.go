@@ -18,6 +18,9 @@ const (
 	FacetAccount         evidence.Dimension = "account"
 	FacetNAC             evidence.Dimension = "nac"
 	FacetInterface       evidence.Dimension = "interface"
+	FacetVTYTransports   evidence.Dimension = "vty_transports" // availability of inbound protocol observations
+	FacetWiredPorts      evidence.Dimension = "wired_ports"    // per-port inventory and authentication observations
+	FacetTelnet          evidence.Dimension = "telnet_state"
 	FacetACL             evidence.Dimension = "acl"
 )
 
@@ -25,7 +28,7 @@ const (
 func Facets() []evidence.Dimension {
 	return []evidence.Dimension{
 		FacetAAA, FacetLogging, FacetNTP, FacetClock, FacetSNMP, FacetLine,
-		FacetService, FacetSSHAccess, FacetManagementPaths, FacetAccount, FacetNAC, FacetInterface, FacetACL,
+		FacetService, FacetSSHAccess, FacetManagementPaths, FacetAccount, FacetNAC, FacetInterface, FacetWiredPorts, FacetVTYTransports, FacetTelnet, FacetACL,
 	}
 }
 

@@ -63,7 +63,7 @@ func paramConstraint(name string, value any) string {
 		if _, err := path.Match(s, ""); err != nil {
 			return paramGlob
 		}
-	case "names", "exempt_descriptions", "exempt_vlans":
+	case "names", "exempt_interfaces", "exempt_descriptions", "exempt_vlans":
 		return validateList(name, value)
 	}
 	return ""

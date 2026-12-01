@@ -39,6 +39,16 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		tally:         baseline.NewTally(d.ID, Name, e.Facets()...),
 		lineClass:     map[baseline.LineKind]*parse.Node{},
 		globalDomains: map[string]baseline.NACDomain{},
+		irfPorts:      map[string]int{},
+	}
+	// The port-security switch applies to every interface regardless of section order.
+	for _, n := range doc.Root().Children {
+		switch n.Text {
+		case "port-security enable":
+			x.securityLine = n.Line.Number
+		case "undo port-security enable":
+			x.securityLine = 0
+		}
 	}
 	x.p.AAA.Default = "system"
 	x.p.SNMP.Versions = []string{"v3"}
@@ -55,6 +65,7 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		}
 		x.statement(n)
 	}
+	x.finishWired()
 	x.finish()
 	x.wirelessDomains()
 	if err := ctx.Err(); err != nil {
@@ -65,13 +76,16 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 
 // extraction is the state of one Extract call.
 type extraction struct {
-	p                 *baseline.Posture
-	tally             *baseline.Tally
-	lineClass         map[baseline.LineKind]*parse.Node
-	lines             []*parse.Node
-	globalDomains     map[string]baseline.NACDomain
-	portDomains       []baseline.NACDomain
-	defaultDomainLine int
+	irfPorts                   map[string]int
+	securityLine               int
+	securityDot1x, securityMAC bool
+	p                          *baseline.Posture
+	tally                      *baseline.Tally
+	lineClass                  map[baseline.LineKind]*parse.Node
+	lines                      []*parse.Node
+	globalDomains              map[string]baseline.NACDomain
+	portDomains                []baseline.NACDomain
+	defaultDomainLine          int
 }
 
 // statement dispatches one top-level statement or block.
@@ -110,6 +124,8 @@ func (x *extraction) statement(n *parse.Node) {
 		x.snmp(n, w, undo)
 	case "dot1x", "mac-authentication":
 		x.nac(n, w, undo)
+	case "irf-port":
+		x.irfPort(n)
 	case "interface":
 		x.iface(n, w)
 	case "acl":

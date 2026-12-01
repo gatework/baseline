@@ -57,6 +57,7 @@ type Vendors interface {
 
 // Options configure a Runner.
 type Options struct {
+	WiredPorts     func(*baseline.Posture, assess.RulePolicy, map[string]string) *baseline.PortAssessment
 	Observed       func(*baseline.Posture, evidence.Coverage) map[assess.RuleID][]string
 	Workers        int
 	Classify       func(device.Device) device.Device
@@ -121,8 +122,12 @@ type Extracted struct {
 
 // DeviceResult projects extraction evidence into a report without retaining the configuration.
 func (x Extracted) DeviceResult() report.Device {
-	return report.Device{Device: x.Device, Vendor: x.Vendor, Source: x.Source, Coverage: x.Extraction.Coverage,
+	d := report.Device{Device: x.Device, Vendor: x.Vendor, Source: x.Source, Coverage: x.Extraction.Coverage,
 		Issues: x.Extraction.Issues, Error: x.Error, Results: []report.Result{}}
+	if p := x.Extraction.Posture; p != nil && d.Coverage.Complete(baseline.FacetSNMP) {
+		d.SNMPVersions = p.SNMP.ActiveVersions()
+	}
+	return d
 }
 
 // Extract loads each selected target once and retains unavailable rows with their coverage.
@@ -142,7 +147,11 @@ type applied struct {
 
 // Check resolves and validates every selected policy before opening a configuration.
 func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report, error) {
-	ts, err := r.targets(ctx, sel)
+	all, err := r.allTargets(ctx)
+	if err != nil {
+		return report.Report{}, err
+	}
+	ts, err := selectedTargets(all, sel)
 	if err != nil {
 		return report.Report{}, err
 	}
@@ -163,8 +172,12 @@ func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report,
 		}
 		policies[i] = applied{resolved, p}
 	}
+	xs, readErr := r.linkedPostures(ctx, all, ts)
+	if readErr != nil && ctx.Err() == nil {
+		return report.Report{}, readErr
+	}
 	results, err := runTargets(ctx, ts, r.o, func(ctx context.Context, i int) report.Device {
-		return r.evaluate(ctx, r.extract(ctx, ts[i]), policies[i])
+		return r.evaluate(ctx, xs[i], policies[i])
 	}, func(i int, code string) report.Device {
 		return r.evaluate(ctx, r.unavailable(ts[i], code), policies[i])
 	})
@@ -172,15 +185,28 @@ func (r *Runner) Check(ctx context.Context, sel device.Selector) (report.Report,
 }
 
 func (r *Runner) targets(ctx context.Context, sel device.Selector) ([]Target, error) {
-	all, err := r.src.Scan(ctx)
+	all, err := r.allTargets(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return selectedTargets(all, sel)
+}
+
+func (r *Runner) allTargets(ctx context.Context) ([]Target, error) {
+	all, err := r.src.Scan(ctx)
+	if err != nil || r.o.Classify == nil {
+		return all, err
+	}
+	all = slices.Clone(all)
+	for i := range all {
+		all[i].Device = r.o.Classify(all[i].Device)
+	}
+	return all, nil
+}
+
+func selectedTargets(all []Target, sel device.Selector) ([]Target, error) {
 	out := make([]Target, 0, len(all))
 	for _, t := range all {
-		if r.o.Classify != nil {
-			t.Device = r.o.Classify(t.Device)
-		}
 		if sel.Match(t.Device) {
 			out = append(out, t)
 		}
@@ -284,6 +310,7 @@ func (r *Runner) extract(ctx context.Context, t Target) Extracted {
 
 func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied) report.Device {
 	d := x.DeviceResult()
+	d.EnabledBy = p.resolved.EnabledBy
 	d.Layers, d.ExpiredWaivers, d.Policy = p.resolved.Layers, p.resolved.Expired, p.profile.overrides
 	if x.Error != "" {
 		for _, c := range r.checks {
@@ -295,7 +322,19 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied) report.De
 		}
 		return d
 	}
-	a, err := p.profile.engine.Run(ctx, x.Extraction.Posture, x.Extraction.Coverage)
+	model := *x.Extraction.Posture
+	d.Wired = model.NAC.Wired
+	model.PortAccess = r.wiredPorts(&model, d.Coverage, p.resolved)
+	if model.PortAccess != nil {
+		d.WiredDeployment = &model.PortAccess.Deployment
+	}
+	a, err := p.profile.engine.Run(ctx, &model, x.Extraction.Coverage)
+	for _, o := range a.Rules {
+		if o.Rule == "nac.ports" && o.State == assess.RuleRan {
+			d.PortAccess = model.PortAccess
+			break
+		}
+	}
 	if err != nil {
 		d.Error = CodeCancelled
 	}
@@ -316,6 +355,27 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied) report.De
 		d.Results = append(d.Results, res)
 	}
 	return d
+}
+
+func (r *Runner) wiredPorts(p *baseline.Posture, cov evidence.Coverage, resolved policy.Resolved) *baseline.PortAssessment {
+	rp := resolved.Policy.Rules["nac.ports"]
+	if r.o.WiredPorts == nil || !cov.Complete(baseline.FacetWiredPorts) {
+		return nil
+	}
+	a := r.o.WiredPorts(p, rp, resolved.ParamLayers["nac.ports"])
+	// Unreadable commands can leave gaps in the inventory. Known ports
+	// retain their own findings, even on an otherwise incomplete device.
+	if a != nil && p.NAC.Wired == baseline.WiredSwitch &&
+		(cov.Status(baseline.FacetInterface) == evidence.StatusPartial || cov.Status(baseline.FacetNAC) == evidence.StatusPartial) {
+		if len(a.Deployment.Interfaces) == 0 {
+			a.Deployment.Status, a.Deployment.Reason = baseline.PortsUnknown, "partial_config"
+		}
+		if a.Status == baseline.PortsNotApplicable {
+			a.Status = baseline.PortsUnknown
+		}
+		a.Reason = "partial_config"
+	}
+	return a
 }
 
 func (r *Runner) profile(p assess.Policy) (*profile, error) {

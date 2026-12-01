@@ -3,7 +3,6 @@ package check
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -16,16 +15,10 @@ import (
 func nacRules() []Rule {
 	f := facets(baseline.FacetNAC)
 	return []Rule{
-		assess.Check(meta("nac.dot1x", titleNACDot1x, assess.SeverityMedium, assess.CategorySecurity, f),
-			func(in Input) []assess.Finding {
-				p := in.Model
-				if p.NAC.Dot1x {
-					return nil
-				}
-				return []assess.Finding{found(p, device(p).Child("nac", "dot1x"), 0, fixNAC, detailDisabled, "802.1X")}
-			}),
+		assess.Check(meta("nac.dot1x", titleNACDot1x, assess.SeverityMedium, assess.CategorySecurity, facets(baseline.FacetWiredPorts)),
+			globalDot1x),
 		assess.Check(meta("nac.ports", titleNACPorts, assess.SeverityMedium, assess.CategorySecurity,
-			facets(baseline.FacetNAC, baseline.FacetInterface), assess.List("exempt_descriptions"),
+			facets(baseline.FacetWiredPorts), assess.List("exempt_interfaces"), assess.List("exempt_descriptions"),
 			assess.List("exempt_vlans")), nacPorts),
 		assess.Check(meta("nac.domain", titleNACDomain, assess.SeverityMedium, assess.CategoryConfiguration, f,
 			assess.Text("domain", "")), nacDomain),
@@ -65,14 +58,45 @@ func interfaceRules() []Rule {
 	}
 }
 
+func globalDot1x(in Input) []assess.Finding {
+	p := in.Model
+	if p.NAC.Dot1x {
+		return nil
+	}
+	var deployment baseline.WiredDeployment
+	if p.PortAccess == nil {
+		deployment = indexInterfaces(p.Interfaces).deployment(p)
+	} else {
+		deployment = p.PortAccess.Deployment
+	}
+	if len(deployment.Interfaces) == 0 {
+		return nil
+	}
+	f := found(p, device(p).Child("nac", "dot1x"), p.NAC.Dot1xLine, fixNAC, detailDisabled, "802.1X")
+	for _, i := range deployment.Interfaces {
+		f.Fields = append(f.Fields, evidence.Field{Key: "interface", Value: i.Name})
+		f.Evidence = appendLines(f.Evidence, p, i.Line)
+	}
+	f.Detail = fmt.Sprintf(detailStagedPorts, len(f.Fields))
+	return []assess.Finding{f}
+}
+
 func nacPorts(in Input) []assess.Finding {
-	vlans := in.Params.List("exempt_vlans")
-	return ports(in, "nac", func(i baseline.Interface) bool {
-		if !i.EndHost() || i.Dot1x || i.MACAuth {
-			return false
+	p := in.Model
+	a := p.PortAccess
+	if a == nil {
+		a = assessPorts(p, exceptions(in.Params.List), nil, true)
+	}
+	f := assess.Finding{Subject: device(p).Child("ports", "nac"), Remediation: &assess.Remediation{Summary: fixWired}}
+	for _, port := range a.Ports {
+		if port.State == baseline.PortFail {
+			f.Fields = append(f.Fields, evidence.Field{Key: "interface", Value: port.Name})
+			if len(port.Evidence) > 0 {
+				f.Evidence = append(f.Evidence, port.Evidence[0])
+			}
 		}
-		return i.AccessVLAN == 0 || !slices.Contains(vlans, strconv.Itoa(i.AccessVLAN))
-	})
+	}
+	return portFinding(f)
 }
 
 // ports aggregates the interfaces that bad selects, minus those whose
@@ -87,10 +111,14 @@ func ports(in Input, kind string, bad func(baseline.Interface) bool) []assess.Fi
 			f.Evidence = append(f.Evidence, sourceRef(p, i.Line))
 		}
 	}
+	return portFinding(f)
+}
+
+func portFinding(f assess.Finding) []assess.Finding {
 	if len(f.Fields) == 0 {
 		return nil
 	}
-	f.Actual = strconv.Itoa(len(f.Fields))
+	f.Expected, f.Actual = "0", strconv.Itoa(len(f.Fields))
 	f.Detail = fmt.Sprintf(detailPorts, len(f.Fields))
 	return []assess.Finding{f}
 }

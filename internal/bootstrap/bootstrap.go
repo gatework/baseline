@@ -146,7 +146,7 @@ func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) 
 	src := source.NewDir(c.Source)
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
-		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed,
+		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredPorts: check.WiredPorts,
 	})
 	if err != nil {
 		return nil, err

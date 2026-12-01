@@ -9,7 +9,7 @@
 ```sh
 make build
 bin/baseline check -s ./testdata/backup --json > report.json
-bin/baseline explain nac.ports --device LAB1-10-SW01 --report report.json
+bin/baseline explain nac.ports --device LAB1-10-SW01 --interface Gi1/0/2 --report report.json
 bin/baseline coverage -s ./testdata/backup --select region=lab
 bin/baseline survey -s ./testdata/backup --draft policy.draft.yml
 bin/baseline check -s ./testdata/backup -p policy.draft.yml --select 'LAB1-*' --fail-on high
@@ -17,6 +17,18 @@ bin/baseline check -s ./testdata/backup -f matrix > matrix.csv
 ```
 
 `explain --report` 读取当次的配置摘要、策略层、生效参数、检查状态、违规与豁免。接口问题保留每个受影响的接口及配置行号。报告可移至其他机器复查。一次性的实时复算可用 `explain CHECK --device NAME -s DIR`。这里的复算从本地备份读取配置。
+
+`explain snmp.v3_only` 同时显示策略状态和已启用 SNMP 代理的版本。即使该规则关闭，检查报告仍按版本保留配置行号或厂商默认值依据，供离线复查。
+
+### 有线端口准入
+
+只要备份中有一个二层物理口或聚合口配置了有线 802.1X 认证，`nac.ports` 就检查同一交换机所有可见的二层物理口，包含停用口、trunk 和聚合成员。仅开启全局开关、仅配置 MAC 认证或仅作为认证客户端的交换机均为不适用。配置证据不足以判定时显示待核实。已配置接口认证但全局开关关闭时，`nac.dot1x` 报告全局问题，`nac.ports` 同时列出认证无法生效和漏配的接口。
+
+802.1X 与 MAC 认证可以并用。在已部署 802.1X 的交换机上，仅配置 MAC、强制放行或强制拒绝认证均会产生违规。型号支持在聚合口认证时，成员使用聚合口的有效配置。成员和所属聚合都缺少认证时报告违规。只有一处配置且平台继承语义待核实时，该口标为待核实。
+
+IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端口的描述可以证明互联用途。单向描述保留为提示。查询单台交换机会按需读取同批对端备份以核实证据。覆盖范围限于备份可见的接口。
+
+在设备策略层用 `disable: [nac.dot1x, nac.ports]` 排除整机的两项有线检查，也可以单独关闭其中一项。用 `exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]` 排除指定接口，接口缩写和全名等价，通配符在单段编号内匹配。排除聚合口会涵盖其成员。即使唯一配置了认证的接口被排除，同机其他端口仍须检查。报告的 `.result.devices[].wired_deployment` 保存触发接口及行号，`port_access` 保存逐口判定和命中的策略条件。历史 schema 2 报告仍可按设备复查。[策略示例](examples/policy.yml)
 
 `check`、`coverage` 和 `survey` 先在清单中选择设备，随后检查每台的备份来源。提供 `plan.json` 和 schema 2 的 `summary.json` 时，成功回执须与清单、文件长度及 SHA-256 相符。早期备份支持只有清单或只有 `<名称>-<IP>.txt` 的目录。`--select` 接受与策略相同的选择器，例如 `region=lab`、`site=LAB1` 和 `vendor=h3c`。没有匹配目标会报告原因并返回 1。
 

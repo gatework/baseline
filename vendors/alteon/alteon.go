@@ -52,6 +52,7 @@ func (*Extractor) Dialect() config.Dialect {
 // Extract builds the posture of d from doc.
 func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc, ACLs: map[string]baseline.ACL{}}
+	p.NAC.Wired = baseline.WiredOther
 	p.AAA.Default = "system"
 	p.Logging.State = baseline.StateEnabled
 	p.Time.NTPState = baseline.StateDisabled
@@ -62,7 +63,7 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	}
 	// The administrator account always exists.
 	p.Accounts = []baseline.Account{{Name: "admin", Admin: true, Roles: []string{"admin"}}}
-	x := &extraction{p: p, local: true, grants: map[string]mgmt.SourceList{}}
+	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), local: true, grants: map[string]mgmt.SourceList{}}
 	for i, n := range doc.Root().Children {
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
@@ -70,11 +71,12 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		x.section(n)
 	}
 	x.finish()
-	return baseline.NewTally(d.ID, Name, e.Facets()...).Result(p), nil
+	return x.tally.Result(p), nil
 }
 
 type extraction struct {
 	p             *baseline.Posture
+	tally         *baseline.Tally
 	grants        map[string]mgmt.SourceList // /c/sys/access/mgmt/add sources by protocol
 	tacacs, local bool                       // TACACS+ on; local fallback enabled
 	snmpWrite     bool                       // "snmp w": communities are writable
@@ -100,7 +102,7 @@ func (x *extraction) section(n *parse.Node) {
 	case "/c/sys/ssnmp":
 		snmp(p, n)
 	case "/c/sys/access":
-		x.snmpWrite = access(p, n)
+		x.access(n)
 	case "/c/sys/access/mgmt/add":
 		mode := baseline.AccessUnknown
 		if len(path) == 4 {
@@ -150,6 +152,7 @@ func (x *extraction) finish() {
 	for j := range p.SNMP.Communities {
 		if snmpRestricted {
 			p.SNMP.Communities[j].ACL = aclMgmt
+			p.SNMP.Communities[j].ACLLine = p.ACLs[aclMgmt].Line
 		}
 		p.SNMP.Communities[j].Write = p.SNMP.Communities[j].Write || x.snmpWrite
 	}
@@ -170,20 +173,29 @@ func toggle(s *baseline.Service, arg string, n *parse.Node) {
 	}
 }
 
-// access decodes /c/sys/access: "snmp r|w|d" sets SNMP read-only,
-// read-write or disabled. It reports read-write, which applies to the
-// communities defined later in /c/sys/ssnmp.
-func access(p *baseline.Posture, n *parse.Node) (write bool) {
+// access selects the effective SNMP agent mode and its source statement.
+func (x *extraction) access(n *parse.Node) {
+	s := &x.p.SNMP
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
-		if !cw.Prefix("snmp") || cw.At(1) == "d" {
+		if !cw.Prefix("snmp") {
 			continue
 		}
-		p.SNMP.State = baseline.StateEnabled
-		p.SNMP.Versions = []string{"v1", "v2c"}
-		write = write || cw.At(1) == "w"
+		mode := cw.At(1)
+		x.snmpWrite = mode == "w"
+		s.Versions, s.VersionLines = nil, nil
+		switch mode {
+		case "r", "w":
+			s.State = baseline.StateEnabled
+			s.RecordVersion("v1", c.Line.Number)
+			s.RecordVersion("v2c", c.Line.Number)
+		case "d":
+			s.State = baseline.StateDisabled
+		default:
+			s.State = baseline.StateUnset
+			x.tally.Unrecognized(baseline.FacetSNMP, c.Line.Number, "snmp")
+		}
 	}
-	return write
 }
 
 func ntp(p *baseline.Posture, n *parse.Node) {

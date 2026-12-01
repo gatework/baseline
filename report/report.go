@@ -10,28 +10,31 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/backup"
+
+	"github.com/gatework/baseline"
 )
 
 // SchemaVersion is the version of the Report JSON document.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // Status is the outcome of one check on one device.
 type Status string
 
 // Statuses.
 const (
-	StatusPass        Status = "pass"
-	StatusFail        Status = "fail"
-	StatusWaived      Status = "waived"
-	StatusUnsupported Status = "unsupported"
-	StatusDisabled    Status = "disabled"
-	StatusError       Status = "error"
-	StatusIncomplete  Status = "incomplete"
+	StatusPass          Status = "pass"
+	StatusFail          Status = "fail"
+	StatusWaived        Status = "waived"
+	StatusUnsupported   Status = "unsupported"
+	StatusDisabled      Status = "disabled"
+	StatusNotApplicable Status = "not_applicable"
+	StatusError         Status = "error"
+	StatusIncomplete    Status = "incomplete"
 )
 
 // Statuses returns every status in matrix legend order.
 func Statuses() []Status {
-	return []Status{StatusFail, StatusWaived, StatusPass, StatusUnsupported, StatusDisabled, StatusIncomplete, StatusError}
+	return []Status{StatusFail, StatusWaived, StatusPass, StatusUnsupported, StatusDisabled, StatusNotApplicable, StatusIncomplete, StatusError}
 }
 
 // Waiver is the waiver that accepted a finding.
@@ -53,17 +56,23 @@ func (r Result) Open() bool { return r.Waiver == nil }
 
 // Device is the result of one device.
 type Device struct {
-	Observed     map[assess.RuleID][]string          `json:"observed,omitempty"`
-	Source       Source                              `json:"source"`
-	Verification Verification                        `json:"verification"`
-	Policy       map[assess.RuleID]assess.RulePolicy `json:"policy,omitempty"`
-	Device       device.Device                       `json:"device"`
-	Vendor       string                              `json:"vendor,omitempty"` // extractor name
-	Layers       []string                            `json:"layers,omitempty"`
-	Coverage     evidence.Coverage                   `json:"coverage"`
-	Issues       []evidence.Issue                    `json:"issues,omitempty"`
-	Results      []Result                            `json:"results"`
-	Rules        []assess.RuleOutcome                `json:"rules"`
+	// SNMPVersions are observed on an enabled agent, even if the version rule is disabled.
+	SNMPVersions    []baseline.SNMPVersion              `json:"snmp_versions,omitempty"`
+	EnabledBy       map[assess.RuleID]string            `json:"enabled_by,omitempty"`
+	Wired           baseline.WiredRole                  `json:"wired,omitempty"`
+	WiredDeployment *baseline.WiredDeployment           `json:"wired_deployment,omitempty"`
+	PortAccess      *baseline.PortAssessment            `json:"port_access,omitempty"`
+	Observed        map[assess.RuleID][]string          `json:"observed,omitempty"`
+	Source          Source                              `json:"source"`
+	Verification    Verification                        `json:"verification"`
+	Policy          map[assess.RuleID]assess.RulePolicy `json:"policy,omitempty"`
+	Device          device.Device                       `json:"device"`
+	Vendor          string                              `json:"vendor,omitempty"` // extractor name
+	Layers          []string                            `json:"layers,omitempty"`
+	Coverage        evidence.Coverage                   `json:"coverage"`
+	Issues          []evidence.Issue                    `json:"issues,omitempty"`
+	Results         []Result                            `json:"results"`
+	Rules           []assess.RuleOutcome                `json:"rules"`
 	// ExpiredWaivers are waivers that match the device but have expired.
 	ExpiredWaivers []string `json:"expired_waivers,omitempty"`
 	// Error is the failure code when the device could not be checked.
@@ -76,10 +85,11 @@ func (d Device) Status(rule assess.RuleID) Status {
 	if i < 0 {
 		return StatusError
 	}
-	if status := d.outcome(d.Rules[i]); status != StatusPass {
+	o := d.Rules[i]
+	status := d.outcome(o)
+	if status != StatusPass && !(o.State == assess.RuleRan && status == StatusIncomplete) {
 		return status
 	}
-	status := StatusPass
 	for _, r := range d.Results {
 		if r.Finding.Rule != rule {
 			continue
@@ -87,7 +97,9 @@ func (d Device) Status(rule assess.RuleID) Status {
 		if r.Open() {
 			return StatusFail
 		}
-		status = StatusWaived
+		if status == StatusPass {
+			status = StatusWaived
+		}
 	}
 	return status
 }

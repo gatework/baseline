@@ -39,8 +39,8 @@ const (
 	titleAccountHash      = "本地账户密码须以不可逆哈希保存"
 	titleAccountPassword  = "本地账户须设置密码" //nolint:gosec // operator text, not a credential
 	titleAccountServices  = "本地账户不得允许明文协议登录"
-	titleNACDot1x         = "须全局启用 802.1X"
-	titleNACPorts         = "接入端口须启用 802.1X 或 MAC 认证"
+	titleNACDot1x         = "已配置接口 802.1X 认证的交换机须启用全局 802.1X"
+	titleNACPorts         = "同机已有接口配置 802.1X 认证时，所有适用二层端口须启用认证"
 	titleNACDomain        = "802.1X/MAC 认证域须符合地区基线"
 	titleNACMethod        = "802.1X 认证方式须符合基线"
 	titleIfaceEdge        = "接入端口须配置 STP 边缘端口"
@@ -88,6 +88,7 @@ const (
 	detailAccountPlain    = "账户 %s 密码可逆或明文"
 	detailAccountNoPass   = "账户 %s 未设置密码" //nolint:gosec // operator text, not a credential
 	detailAccountServices = "账户 %s 允许 %s"
+	detailStagedPorts     = "已有 %d 个二层接口配置 802.1X 认证，全局开关关闭使认证无法生效"
 	detailPorts           = "%d 个端口需要整改"
 	detailDomainUnset     = "启用的接入认证未指定认证域，期望 %s"
 	detailDomain          = "认证域 %s，期望 %s"
@@ -104,6 +105,7 @@ const (
 	fixService    = "关闭不安全的管理服务并为 SSH 绑定 ACL"
 	fixAccount    = "删除或整改不合规的本地账户"
 	fixNAC        = "按基线启用 802.1X/MAC 认证并设置认证域"
+	fixWired      = "核实端口用途和平台能力，在适用端口启用有线 802.1X，或登记策略例外"
 	fixInterface  = "按基线整改端口配置"
 	textRuleTitle = "厂商最佳实践：%s"
 	textMissing   = "缺少必需配置 %s"

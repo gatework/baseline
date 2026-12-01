@@ -40,7 +40,8 @@ func run(t *testing.T, p *baseline.Posture, cov evidence.Coverage, policy string
 
 func full(t *testing.T) evidence.Coverage {
 	t.Helper()
-	return baseline.NewTally("d", "comware", baseline.Facets()...).Result(&baseline.Posture{}).Coverage
+	p := &baseline.Posture{Services: baseline.Services{Telnet: baseline.Service{State: baseline.StateDisabled}}}
+	return baseline.NewTally("d", "comware", baseline.Facets()...).Result(p).Coverage
 }
 
 // posture is a compliant device; tests break one aspect at a time.
@@ -73,10 +74,10 @@ func posture() *baseline.Posture {
 		},
 		Services: baseline.Services{SSH: baseline.Service{State: baseline.StateEnabled, ACL: "2000"}},
 		Accounts: []baseline.Account{{Name: "netadmin", PasswordSet: true, Hashed: true, Services: []string{"ssh"}}},
-		NAC:      baseline.NAC{Dot1x: true, Method: "eap", Bindings: []baseline.NACDomain{{Domain: "sha"}}},
+		NAC:      baseline.NAC{Wired: baseline.WiredSwitch, Dot1x: true, Method: "eap", Bindings: []baseline.NACDomain{{Domain: "sha"}}},
 		Interfaces: []baseline.Interface{
 			{Name: "Gi1/0/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, AccessVLAN: 20, Edge: true, Dot1x: true},
-			{Name: "Gi1/0/48", Kind: baseline.InterfacePhysical, Mode: baseline.PortTrunk, Description: "uplink"},
+			{Name: "Gi1/0/48", Kind: baseline.InterfacePhysical, Mode: baseline.PortTrunk, Description: "uplink", Link: baseline.PortLink{Kind: baseline.LinkVPC}},
 		},
 		ACLs: map[string]baseline.ACL{"2000": {Name: "2000", Rules: 1}},
 	}
@@ -137,9 +138,12 @@ func TestRules_violations(t *testing.T) {
 			p.Accounts[0].PasswordSet, p.Accounts[0].Services = false, []string{}
 		}, "", nil},
 		{"nac domain by region", func(p *baseline.Posture) {}, "rules: {nac.domain: {params: {domain: ckg}}}", []assess.RuleID{"nac.domain"}},
-		{"port without nac", func(p *baseline.Posture) { p.Interfaces[0].Dot1x = false }, "", []assess.RuleID{"nac.ports"}},
+		{"port without nac", func(p *baseline.Posture) {
+			p.Interfaces[0].Dot1x, p.Interfaces[1].Dot1x = false, true
+		}, "", []assess.RuleID{"nac.ports"}},
 		{"port exempt by description", func(p *baseline.Posture) {
 			p.Interfaces[0].Dot1x, p.Interfaces[0].Description = false, "AP-uplink"
+			p.Interfaces[1].Dot1x = true
 		}, "rules: {nac.ports: {params: {exempt_descriptions: ['ap-*']}}}", nil},
 	}
 	for _, tt := range tests {
@@ -233,6 +237,7 @@ func TestFullPortEvidenceAndPrivateCommunity(t *testing.T) {
 			Name: fmt.Sprintf("Gi1/0/%d", i), Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Line: i,
 		})
 	}
+	p.Interfaces = append(p.Interfaces, baseline.Interface{Name: "Gi1/0/13", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Dot1x: true, Line: 13})
 	const credential = "EXAMPLE-SECRET-TOKEN"
 	p.SNMP.Communities = []baseline.Community{{Name: secret.New(credential), Line: 33, ACL: "2000"}}
 	a := run(t, p, full(t), "rules: {snmp.default_community: {params: {forbidden: ["+credential+"]}}}")
@@ -250,10 +255,13 @@ func TestFullPortEvidenceAndPrivateCommunity(t *testing.T) {
 			}
 		case "nac.ports":
 			ports++
-			if len(f.Fields) != len(p.Interfaces) || len(f.Evidence) != len(p.Interfaces) {
+			if f.Expected != "0" || f.Actual != "12" {
+				t.Fatalf("expected and observed violating port counts: %q, %q", f.Expected, f.Actual)
+			}
+			if len(f.Fields) != 12 || len(f.Evidence) != 12 {
 				t.Fatal("port list was truncated")
 			}
-			for i, iface := range p.Interfaces {
+			for i, iface := range p.Interfaces[:12] {
 				if f.Fields[i].Value != iface.Name || f.Evidence[i].Line != iface.Line {
 					t.Fatalf("lost port evidence at offset %d", i)
 				}
@@ -275,11 +283,115 @@ func TestPolicyParameterSemantics(t *testing.T) {
 		{"logging.hosts", "min", -1},
 		{"clock.timezone", "offset", "UTC"},
 		{"nac.ports", "exempt_vlans", []any{"5000"}},
+		{"nac.ports", "exempt_interfaces", []any{"Gi1/0/["}},
 		{"account.forbidden", "names", []string{"["}},
 	} {
 		err := check.ValidateParams(tt.id, map[string]any{tt.param: tt.value})
 		if !errors.Is(err, check.ErrParam) || !strings.Contains(err.Error(), tt.id+"."+tt.param) {
 			t.Fatalf("%s.%s should identify invalid value: %v", tt.id, tt.param, err)
 		}
+	}
+}
+
+func TestWiredPortPolicy(t *testing.T) {
+	p := posture()
+	p.Interfaces = []baseline.Interface{
+		{Name: "GigabitEthernet1/0/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Shutdown: true, Line: 1},
+		{Name: "Gi1/0/2", Kind: baseline.InterfacePhysical, Mode: baseline.PortHybrid, MACAuth: true, Line: 2},
+		{Name: "Gi1/0/3", Kind: baseline.InterfacePhysical, Mode: baseline.PortTrunk, Description: "uplink", Line: 3},
+		{Name: "Gi1/0/4", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Dot1x: true, MACAuth: true, Line: 4},
+		{Name: "Gi1/0/5", Kind: baseline.InterfacePhysical, Mode: baseline.PortTrunk, Link: baseline.PortLink{Kind: baseline.LinkIRF}, Line: 5},
+		{Name: "Gi1/0/6", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Dot1x: true, Control: baseline.ControlBypass, Line: 6},
+		{Name: "Gi1/0/7", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Shutdown: true, Line: 7},
+	}
+	const pol = "rules: {nac.ports: {params: {exempt_interfaces: ['Gi1/0/[1]']}}}"
+	failed := func() []string {
+		var names []string
+		for _, f := range run(t, p, full(t), pol).Findings {
+			if f.Rule == "nac.ports" {
+				for _, field := range f.Fields {
+					names = append(names, field.Value)
+				}
+			}
+		}
+		return names
+	}
+	if got := failed(); !slices.Equal(got, []string{"Gi1/0/2", "Gi1/0/3", "Gi1/0/6", "Gi1/0/7"}) {
+		t.Fatalf("failed ports %v", got)
+	}
+	p.NAC.Dot1x = false
+	if got := failed(); !slices.Equal(got, []string{"Gi1/0/2", "Gi1/0/3", "Gi1/0/4", "Gi1/0/6", "Gi1/0/7"}) {
+		t.Fatalf("global disabled reported ports %v", got)
+	}
+	p.NAC.Dot1x = true
+	p.Interfaces[3].Dot1x, p.Interfaces[5].Dot1x = false, false
+	if a := check.WiredPorts(p, assess.RulePolicy{}, nil); a.Reason != "no_dot1x_interface" || len(a.Ports) != 0 {
+		t.Fatalf("MAC-only switch triggered inspection: %+v", a)
+	}
+}
+
+func TestAggregateAuthentication(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.Interfaces = []baseline.Interface{
+		{Name: "Bridge-Aggregation1", Kind: baseline.InterfaceAggregate, Mode: baseline.PortTrunk, Line: 2},
+		{Name: "Gi1/0/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Aggregate: "BAGG1", Member: true, Line: 5},
+		{Name: "Gi1/0/2", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Dot1x: true, Line: 6},
+	}
+	verify := func(state, reason string) {
+		t.Helper()
+		a := check.WiredPorts(p, assess.RulePolicy{}, nil)
+		if len(a.Ports) != 2 || !slices.ContainsFunc(a.Ports, func(d baseline.PortDecision) bool {
+			return d.Name == "Gi1/0/1" && d.State == state && d.Reason == reason
+		}) {
+			t.Fatalf("wanted %s/%s, got %+v", state, reason, a)
+		}
+	}
+	verify(baseline.PortFail, "aggregate_unconfigured")
+	p.Interfaces[0].Dot1x = true
+	verify(baseline.PortUncertain, "aggregate_unknown")
+	p.NAC.Aggregation = baseline.AuthOnGroup
+	verify(baseline.PortPass, "dot1x_enabled")
+	groupOnly := *p
+	groupOnly.Interfaces = p.Interfaces[:2]
+	if a := check.WiredPorts(&groupOnly, assess.RulePolicy{}, nil); len(a.Deployment.Interfaces) != 1 ||
+		a.Deployment.Interfaces[0].Name != "Bridge-Aggregation1" || len(a.Ports) != 1 || a.Ports[0].State != baseline.PortPass {
+		t.Fatalf("aggregate as the only deployment trigger: %+v", a)
+	}
+	p.Interfaces[1].Aggregation = baseline.AuthOnMember
+	verify(baseline.PortFail, "dot1x_missing")
+	p.Interfaces[0].Aggregation = baseline.AuthNotSupported
+	verify(baseline.PortFail, "aggregate_unsupported")
+	rp := assess.RulePolicy{Params: map[string]any{"exempt_interfaces": []string{"BAGG1", "Gi1/0/2"}}}
+	a := check.WiredPorts(p, rp, map[string]string{"exempt_interfaces": "lab"})
+	d := a.Ports[0]
+	if a.Reason != "no_required_ports" || d.State != baseline.PortExcluded || d.Layer != "lab" || d.Match != "BAGG1" {
+		t.Fatalf("group exclusion: %+v", a)
+	}
+	p.Interfaces = append(p.Interfaces, baseline.Interface{Name: "BAGG1", Kind: baseline.InterfaceAggregate, Mode: baseline.PortRouted, Line: 7})
+	verify(baseline.PortUncertain, "duplicate_aggregate")
+	slices.Reverse(p.Interfaces)
+	verify(baseline.PortUncertain, "duplicate_aggregate")
+}
+
+func TestWiredVLANExclusion(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.Interfaces = []baseline.Interface{
+		{Name: "Gi1/0/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortTrunk, AccessVLAN: 100, Line: 4, AccessVLANLine: 5},
+		{Name: "Gi1/0/2", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Dot1x: true, Line: 6},
+	}
+	rp := assess.RulePolicy{Params: map[string]any{"exempt_vlans": []string{"100"}}}
+	port := func() baseline.PortDecision { return check.WiredPorts(p, rp, nil).Ports[0] }
+	if got := port(); got.State != baseline.PortFail {
+		t.Fatalf("dormant access VLAN on trunk: %+v", got)
+	}
+	p.Interfaces[0].Mode = baseline.PortAccess
+	if got := port(); got.State != baseline.PortExcluded || got.DefaultVLAN || !slices.ContainsFunc(got.Evidence, func(r evidence.SourceRef) bool { return r.Line == 5 }) {
+		t.Fatalf("configured access VLAN: %+v", got)
+	}
+	p.Interfaces[0].AccessVLANLine = 0
+	if got := port(); got.State != baseline.PortExcluded || !got.DefaultVLAN {
+		t.Fatalf("default access VLAN: %+v", got)
 	}
 }

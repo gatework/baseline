@@ -21,7 +21,9 @@
 | 地区（Region） | 主机名前缀的城市代码（sha、ckg、szx、huz），用于地区差异化基线 |
 | 站点（Site） | 地区 + 园区号，如 LAB1、TST2 |
 | 自举（Survey） | 统计现网配置分布，按 quorum 求共识，起草策略并列出离群设备 |
-| 合规矩阵（Matrix） | 设备 × 检查项的状态表：pass、fail、waived、unsupported、disabled、incomplete、error |
+| 合规矩阵（Matrix） | 每台设备、每项检查的状态，包括 pass、fail、waived、not_applicable、unsupported、disabled、incomplete、error |
+| 交换机互联口（Interconnect） | 备份中有明确的堆叠或对等链路绑定，或两台交换机的接口描述互相指向对端设备及接口。仅描述为上联的端口仍在检查范围内 |
+| 接口排除（Port exclusion） | 策略按接口名、描述或有效接入 VLAN 将端口移出认证要求。报告保留匹配条件与策略层，便于复核 |
 | 备份回执（Source） | 选中设备的可用状态、受控原因、采集时间、字节数和 SHA-256 |
 | 检查完整性（Complete） | 该设备适用且启用的规则都有结论。缺备份、解析不全、规则失败或中断会使检查不完整 |
 | 有效认证域（Domain binding） | 已启用的有线认证或已绑定且启用的 WLAN 服务模板实际使用的认证域 |

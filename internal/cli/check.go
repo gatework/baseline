@@ -95,6 +95,7 @@ func renderSummary(out io.Writer, rep report.Report, limit int) {
 	fmt.Fprintf(out, textSummary, len(rep.Devices), rep.Compliant(), violations, rep.Incomplete(), severityName(rep.Highest()))
 	c := rep.Source
 	fmt.Fprintf(out, textSource, c.Selected, c.Available, c.Missing, c.Invalid, c.Conflicts)
+	renderPortSummary(out, rep.Devices)
 	renderByCheck(out, rep)
 
 	var open []openFinding
