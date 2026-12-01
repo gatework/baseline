@@ -9,6 +9,7 @@ import (
 
 	"strconv"
 
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/term"
 
 	"github.com/spf13/cobra"
@@ -23,7 +24,7 @@ func (a *app) coverageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "coverage", Short: shortCoverage, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			xs, selected, err := a.extract(cmd.Context())
+			xs, selected, err := a.extract(cmd)
 			if err != nil {
 				return err
 			}
@@ -36,10 +37,7 @@ func (a *app) coverageCmd() *cobra.Command {
 			facets := baseline.Facets()
 			rows := rep.Coverage(facets)
 			if a.json {
-				if err := writeResult(cmd, struct {
-					inventory
-					Rows []report.CoverageRow `json:"rows"`
-				}{selected, rows}); err != nil {
+				if err := runError(ncli.WriteCommandResult(cmd, rows, selected)); err != nil {
 					return err
 				}
 				return incompleteExtraction(xs)

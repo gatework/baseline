@@ -169,7 +169,7 @@ func (x *extraction) securityMode(i *baseline.Interface, c *parse.Node) {
 func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, undo bool) {
 	switch {
 	case w.Prefix("shutdown"):
-		i.Shutdown = !undo
+		i.Shutdown, i.ShutdownLine = !undo, c.Line.Number
 	case w.Prefix("description"):
 		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
 		if undo {

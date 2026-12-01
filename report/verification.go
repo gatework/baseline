@@ -92,10 +92,8 @@ func (d Device) outcome(o assess.RuleOutcome) Status {
 	case assess.RuleFailed:
 		return StatusError
 	case assess.RuleSkipped:
-		for _, dim := range o.Missing {
-			if d.Coverage.Status(dim) == evidence.StatusUnsupported {
-				return StatusUnsupported
-			}
+		if d.RuleReason(o) == "unsupported" {
+			return StatusUnsupported
 		}
 		return StatusIncomplete
 	}

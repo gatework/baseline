@@ -2,7 +2,10 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +13,12 @@ import (
 	"time"
 
 	"github.com/gatework/baseline/internal/cli"
+	"github.com/gatework/baseline/report"
+	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store/archive"
+	"github.com/gatework/netops/store/backup"
 )
 
 const fixtures = "../../testdata/backup"
@@ -50,14 +59,11 @@ func TestRun_checkJSON(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	var rep struct {
-		Schema string
-		Result struct {
-			Devices []struct {
-				Device struct{ Name string } `json:"device"`
-			} `json:"devices"`
-		}
+		Devices []struct {
+			Device struct{ Name string } `json:"device"`
+		} `json:"devices"`
 	}
-	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Schema != "baseline.check.v1" || len(rep.Result.Devices) != 1 || rep.Result.Devices[0].Device.Name != "LAB2-LEF01" {
+	if err := decodeResult([]byte(out), &rep); err != nil || len(rep.Devices) != 1 || rep.Devices[0].Device.Name != "LAB2-LEF01" {
 		t.Fatalf("report %+v %v", rep, err)
 	}
 	if strings.Contains(out, "EXAMPLEONLY") {
@@ -101,11 +107,11 @@ func TestRun_surveyAndCoverage(t *testing.T) {
 
 func TestRun_explain(t *testing.T) {
 	t.Parallel()
-	code, out := run(t, "explain", "ntp.servers", "-c", "", "-s", fixtures, "--device", "LAB1-10-SW01")
+	code, out := run(t, "explain", "ntp.servers", "-c", "", "-s", fixtures, "--select", "LAB1-10-SW01")
 	if code != cli.ExitOK || !strings.Contains(out, "order") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if code, _ := run(t, "explain", "no.such", "-c", ""); code != cli.ExitUsage {
+	if code, _ := run(t, "explain", "no.such", "-c", ""); code != cli.ExitError {
 		t.Errorf("unknown check exit %d", code)
 	}
 }
@@ -117,13 +123,13 @@ func TestRun_helpIsChinese(t *testing.T) {
 		if code != cli.ExitOK {
 			t.Fatalf("%v: exit %d", args, code)
 		}
-		for _, english := range []string{"Usage:", "Flags:", "Available Commands", "(default", " string ", " int ", "help for"} {
+		for _, english := range []string{"Usage:", "Flags:", "Available Commands", "(default", " string ", " int ", "help for", "Generate the autocompletion"} {
 			if strings.Contains(out, english) {
 				t.Errorf("%v: help contains %q:\n%s", args, english, out)
 			}
 		}
 	}
-	if code, out := run(t, "check", "--bogus"); code != cli.ExitUsage || !strings.Contains(out, "未知参数 --bogus") {
+	if code, out := run(t, "check", "--bogus"); code != cli.ExitError || !strings.Contains(out, "未知参数 --bogus") {
 		t.Errorf("usage error: %d %s", code, out)
 	}
 }
@@ -142,7 +148,7 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, args := range [][]string{{"check", "--json"}, {"coverage"}, {"survey"}} {
+	for _, args := range [][]string{{"check", "--json"}, {"coverage"}, {"survey", "--draft", filepath.Join(home, "draft.yml")}, {"collection", "status", "--json"}} {
 		var out, diag bytes.Buffer
 		code := cli.Run(t.Context(), append(args, "--environment", "lab", "--offline", "--select", "site=north"), cli.Env{Home: home, Stdout: &out, Stderr: &diag, WriteFile: func(string, []byte) error { t.Fatal("incomplete evidence wrote a draft"); return nil }})
 		if code != cli.ExitIncomplete {
@@ -166,4 +172,78 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 			}
 		}
 	}
+	// An independent writer populates the environment archive, while its
+	// configured credential file remains absent throughout the CLI reads.
+	env := nboot.Env{App: "baseline", Home: home}
+	st, err := archive.Open(filepath.Join(env.SharedDir("cache"), "lab", "configurations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := device.Device{ID: "north1", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: "cisco_nxos"}
+	obs, err := st.Observe(t.Context(), d, "", cache.ModeLive, time.Hour, func(context.Context) (string, error) {
+		return "feature dot1x\ninterface Ethernet1/1\n switchport\n", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute := func(args ...string) []byte {
+		t.Helper()
+		var out, diag bytes.Buffer
+		flags := []string{"--environment", "lab", "--select", "site=north", "--json"}
+		code := cli.Run(t.Context(), append(flags, args...), cli.Env{Home: home, Stdout: &out, Stderr: &diag, Now: func() time.Time { return obs.RecordedAt.Add(time.Minute) }})
+		if code != cli.ExitOK {
+			t.Fatalf("%v: exit %d, stderr %s stdout %s", args, code, &diag, &out)
+		}
+		return out.Bytes()
+	}
+	var checked struct {
+		Result struct {
+			report.Report
+			Evidence backup.Observations
+		}
+	}
+	if err := json.Unmarshal(execute("report", "--check", "nac.dot1x,nac.ports"), &checked); err != nil {
+		t.Fatal(err)
+	}
+	result := checked.Result
+	if len(result.Devices) != 1 || result.Devices[0].Status("nac.dot1x") != report.StatusFail || result.Devices[0].Status("nac.ports") != report.StatusNotApplicable ||
+		!result.Devices[0].Source.Cached || !result.Evidence.Newest.Equal(obs.RecordedAt) || result.Evidence.Counts.Available != 1 {
+		t.Fatalf("archived deployment and port evidence: %+v", result)
+	}
+	var batch struct {
+		Result struct {
+			Receipts []backup.FileReceipt
+			Latest   string
+		}
+	}
+	if err := json.Unmarshal(execute("collect", "--max-age", "5m"), &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Result.Receipts) != 1 || batch.Result.Receipts[0].Source != cache.SourceReused ||
+		batch.Result.Latest != filepath.Join(env.CollectionDir(), "environments", "lab", "latest") {
+		t.Fatalf("environment batch %+v", batch)
+	}
+	var status struct{ Result backup.Observations }
+	if err := json.Unmarshal(execute("collection", "status"), &status); err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Result.Records) != 1 || status.Result.Records[0].Source != cache.SourceReused ||
+		!status.Result.Oldest.Equal(obs.RecordedAt) || status.Result.Counts.Available != 1 {
+		t.Fatalf("batch status %+v", status)
+	}
+}
+
+func decodeResult(data []byte, out any) error {
+	var doc struct {
+		Schema    string
+		Result    json.RawMessage
+		Generated string
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	if doc.Schema != "baseline.check.v1" || doc.Generated == "" {
+		return fmt.Errorf("unexpected result schema %q", doc.Schema)
+	}
+	return json.Unmarshal(doc.Result, out)
 }

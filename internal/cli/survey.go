@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -23,10 +22,7 @@ func (a *app) surveyCmd() *cobra.Command {
 			if err := survey.ValidateQuorum(quorum); err != nil {
 				return err
 			}
-			if draft == "-" && a.json {
-				return errors.New(errQuorumDraft)
-			}
-			xs, selected, err := a.extract(cmd.Context())
+			xs, selected, err := a.extract(cmd)
 			if err != nil {
 				return err
 			}
@@ -43,23 +39,14 @@ func (a *app) surveyCmd() *cobra.Command {
 				slices.ContainsFunc(s.Distributions, func(d survey.Distribution) bool { return d.Unknown > 0 }) {
 				completion = errIncomplete
 			}
-			if draft != "" {
-				if err := a.writeDraft(cmd, draft, s); err != nil {
-					return err
+			if draft != "" && selected.Source.Available == 0 {
+				fmt.Fprintln(cmd.ErrOrStderr(), "没有可用的配置备份，跳过策略草案。")
+				if draft == "-" && !a.json {
+					return errIncomplete
 				}
-				if draft == "-" {
-					return completion
-				}
+				draft = ""
 			}
-			if a.json {
-				err = writeResult(cmd, struct {
-					survey.Survey
-					inventory
-				}{s, selected})
-			} else {
-				err = renderSurvey(cmd.OutOrStdout(), s)
-			}
-			if err != nil {
+			if err := a.outputSurvey(cmd, s, selected, draft); err != nil {
 				return err
 			}
 			return completion
@@ -70,19 +57,42 @@ func (a *app) surveyCmd() *cobra.Command {
 	return cmd
 }
 
-func (a *app) writeDraft(cmd *cobra.Command, path string, s survey.Survey) error {
-	body, err := s.Draft()
-	if err != nil {
-		return err
+func (a *app) outputSurvey(cmd *cobra.Command, s survey.Survey, selected selectedInventory, path string) error {
+	result := struct {
+		selectedInventory
+		Survey    survey.Survey `json:"survey"`
+		Draft     string        `json:"draft,omitempty"`
+		DraftFile string        `json:"draft_file,omitempty"`
+	}{selectedInventory: selected, Survey: s}
+	if path != "" {
+		body, err := s.Draft()
+		if err != nil {
+			return err
+		}
+		switch {
+		case path != "-":
+			result.DraftFile = path
+			if err := a.writeDraft(cmd, path, body); err != nil {
+				return err
+			}
+		case a.json:
+			result.Draft = string(body)
+		default:
+			_, err := cmd.OutOrStdout().Write(body)
+			return runError(err)
+		}
 	}
-	if path == "-" {
-		_, err = cmd.OutOrStdout().Write(body)
-		return runError(err)
+	if a.json {
+		return writeResult(cmd, result)
 	}
+	return renderSurvey(cmd.OutOrStdout(), s)
+}
+
+func (a *app) writeDraft(cmd *cobra.Command, path string, body []byte) error {
 	if err := a.env.WriteFile(path, body); err != nil {
 		return runError(err)
 	}
-	_, err = fmt.Fprintf(cmd.ErrOrStderr(), textDraftSaved, term.SingleLine(path))
+	_, err := fmt.Fprintf(cmd.ErrOrStderr(), textDraftSaved, term.SingleLine(path))
 	return runError(err)
 }
 

@@ -17,6 +17,9 @@ import (
 	"github.com/gatework/netops/assess"
 	textrule "github.com/gatework/netops/baseline"
 	nbootstrap "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -24,6 +27,7 @@ import (
 	"github.com/gatework/baseline/internal/source"
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/policy"
+	"github.com/gatework/baseline/report"
 	"github.com/gatework/baseline/survey"
 	"github.com/gatework/baseline/vendors"
 	"github.com/gatework/baseline/vendors/comware"
@@ -38,8 +42,16 @@ const Name = "baseline"
 // paths resolve against the file's directory, "~" against the home
 // directory.
 type Config struct {
-	Environment string `yaml:"environment,omitempty"`
-	Source      string `yaml:"source,omitempty"`
+	Environment string        `yaml:"environment,omitempty"`
+	MaxAge      time.Duration `yaml:"-"`
+	Source      string        `yaml:"source,omitempty"`
+	Inventory   string        `yaml:"inventory,omitempty"`
+	BackupDir   string        `yaml:"backup_dir,omitempty"`
+	SSH         struct {
+		Port       uint16 `yaml:"port,omitempty"`
+		KnownHosts string `yaml:"known_hosts,omitempty"`
+	} `yaml:"ssh,omitempty"`
+	settingsPath string
 	// Policy is the baseline policy: a file path, or the policy document
 	// itself written inline under the key.
 	Policy Policy `yaml:"policy,omitempty"`
@@ -93,7 +105,7 @@ func Discover(explicit string, environ map[string]string, home string) string {
 // discovered file must exist; an explicit one is reported when missing.
 func Load(ctx context.Context, path, home string) (Config, error) {
 	if path == "" {
-		return Config{}, nil
+		return LoadSettings(ctx, "", nil, home, true)
 	}
 	return LoadSettings(ctx, path, nil, home, false)
 }
@@ -102,40 +114,71 @@ func Load(ctx context.Context, path, home string) (Config, error) {
 func LoadSettings(ctx context.Context, explicit string, environ map[string]string, home string, disabled bool) (Config, error) {
 	env := nbootstrap.Env{App: Name, Home: home, Environ: environ}
 	document, err := env.ReadSettings(ctx, explicit, disabled)
-	if err != nil || document.Path == "" {
+	if err != nil {
 		return Config{}, err
 	}
 	var c Config
-	if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
-		return Config{}, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
+	if document.Path != "" {
+		if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
+			return Config{}, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
+		}
 	}
 	dir := filepath.Dir(document.Path)
-	c.Source = nbootstrap.ResolvePath(c.Source, dir, home)
+	c.settingsPath = document.Path
+	c.SSH.KnownHosts = nbootstrap.ResolvePath(c.SSH.KnownHosts, dir, home)
+	c.Inventory = nbootstrap.ResolvePath(c.Inventory, dir, home)
+	c.BackupDir = cmp.Or(nbootstrap.ResolvePath(c.BackupDir, dir, home), env.CollectionDir())
+	c.Source = cmp.Or(nbootstrap.ResolvePath(c.Source, dir, home), store.LatestDir(c.BackupDir))
 	c.Policy.Path = nbootstrap.ResolvePath(c.Policy.Path, dir, home)
 	return c, nil
 }
 
 // App is the wired application.
 type App struct {
-	Runner  *workflow.Runner
-	Catalog *assess.Catalog[*baseline.Posture]
-	Policy  *policy.Policy
-	Naming  *inventory.Naming
+	// Observations returns the evidence used by checked devices, or verifies
+	// the selected saved configurations when checked is nil (collection status).
+	Observations func(context.Context, []device.Device, []report.Device) (backup.Observations, error)
+	Runner       *workflow.Runner
+	Catalog      *assess.Catalog[*baseline.Posture]
+	Policy       *policy.Policy
+	Naming       *inventory.Naming
 }
 
 // Build wires the application for c. An empty policy path uses the empty
 // policy: every check with its default parameters.
-func Build(c Config, logger *slog.Logger) (*App, error) { return BuildAt(c, logger, time.Now) }
+func Build(c Config, logger *slog.Logger) (*App, error) {
+	return BuildAt(c, logger, time.Now)
+}
 
 // BuildAt constructs an application with the supplied inspection clock.
 func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) {
+	naming, err := c.namingRules()
+	if err != nil {
+		return nil, err
+	}
+	return build(c, logger, naming, now)
+}
+
+func (c Config) namingRules() (*inventory.Naming, error) {
+	return inventory.NewNaming(cmp.Or(c.Naming.Pattern, inventory.DefaultPattern), c.Naming.Roles)
+}
+
+func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time) (*App, error) {
 	if c.Source == "" {
 		return nil, errors.New("bootstrap: no source directory")
 	}
-	return buildSource(c, logger, now, source.NewDir(c.Source))
+	src := source.NewDir(c.Source)
+	app, err := buildSource(c, logger, naming, now, src)
+	if err != nil {
+		return nil, err
+	}
+	app.Observations = func(ctx context.Context, devices []device.Device, _ []report.Device) (backup.Observations, error) {
+		return src.VerifiedObservations(ctx, devices)
+	}
+	return app, nil
 }
 
-func buildSource(c Config, logger *slog.Logger, now func() time.Time, src workflow.Source) (*App, error) {
+func buildSource(c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time, src workflow.Source) (*App, error) {
 	pol, err := LoadPolicy(c.Policy)
 	if err != nil {
 		return nil, err
@@ -144,14 +187,9 @@ func buildSource(c Config, logger *slog.Logger, now func() time.Time, src workfl
 	if err != nil {
 		return nil, err
 	}
-	naming, err := inventory.NewNaming(cmp.Or(c.Naming.Pattern, inventory.DefaultPattern), c.Naming.Roles)
-	if err != nil {
-		return nil, err
-	}
-
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
-		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredPorts: check.WiredPorts,
+		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredAccess: check.WiredAccess,
 	})
 	if err != nil {
 		return nil, err

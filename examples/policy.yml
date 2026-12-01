@@ -35,6 +35,12 @@ layers:
       - ntp.auth
       - text.*.banner     # Example policy does not require a banner
 
+  # In this example, LAB1 access switches are the approved office rollout.
+  - name: office-access
+    scope: ["site=LAB1 role=access"]
+    checks:
+      nac.dot1x: {params: {deployment: required}}
+
   # Document approved exceptions with an identifying layer and a narrow scope.
   - name: lab-printer-ports
     scope: ["LAB1-10-SW01"]
@@ -47,7 +53,11 @@ layers:
 
   - name: datacenter
     scope: ["role=leaf", "role=spine", "role=border"]
-    disable: ["nac.dot1x", "iface.vlan1"]
+    # This fabric explicitly expects wired NAC to be off. Leave deployment
+    # at its default (consistent) when either complete configuration is allowed.
+    checks:
+      nac.dot1x: {params: {deployment: off}}
+    disable: ["iface.vlan1"]
 
   - name: distribution
     scope: ["role=core", "role=aggregation", "role=router"]

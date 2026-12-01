@@ -36,4 +36,4 @@
 - 单元测试只用 `testdata/` 中的合成样例（RFC 5737 地址），真实配置不进仓库（TST-3）。
 - 私有语料：`make corpus BASELINE_CORPUS=<备份目录>`，断言全部配置被识别和提取、H3C/NX-OS 各维度完整且无未识别语句，只输出聚合计数。
 - 模糊测试：`make fuzz`。
-- 在线采集（net-connector）尚未实现，离线备份目录是唯一数据源。
+- 在线采集通过 net-connector 的 Session.Config 读取运行配置，先写独立备份批次，再复用离线目录检查。

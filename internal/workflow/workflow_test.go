@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -36,6 +37,23 @@ func (f fakeSource) Scan(context.Context) ([]workflow.Target, error) {
 		}})
 	}
 	return out, nil
+}
+
+type readError struct{}
+
+func (readError) Error() string        { return "internal failure details" }
+func (readError) SourceReason() string { return "missing" }
+
+type failedSource struct{ fakeSource }
+
+func (f failedSource) Scan(ctx context.Context) ([]workflow.Target, error) {
+	ts, err := f.fakeSource.Scan(ctx)
+	for i := range ts {
+		ts[i].Read = func(context.Context) (string, report.Source, error) {
+			return "", report.Source{Status: backup.StatusMissing}, fmt.Errorf("read snapshot: %w", readError{})
+		}
+	}
+	return ts, err
 }
 
 // fakeExtractor yields a posture with telnet on when the text says so.
@@ -105,5 +123,22 @@ func TestNew_rejectsUnknownChecks(t *testing.T) {
 	pol, _ := policy.Decode([]byte("layers: [{name: a, checks: {bogus.check: {}}}]"))
 	if _, err := workflow.New(fakeSource{}, fakeVendors{}, pol, cat, workflow.Options{}); !errors.Is(err, policy.ErrInvalid) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunnerSourceReason(t *testing.T) {
+	t.Parallel()
+	cat, _ := check.New()
+	pol, _ := policy.Decode([]byte("layers: []"))
+	r, err := workflow.New(failedSource{fakeSource{"sw": ""}}, fakeVendors{}, pol, cat, workflow.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := r.Check(t.Context(), device.Selector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Devices) != 1 || rep.Devices[0].Error != workflow.CodeRead || rep.Devices[0].Reason != "missing" {
+		t.Errorf("expected wrapped source error to expose its reason, got %+v", rep.Devices)
 	}
 }

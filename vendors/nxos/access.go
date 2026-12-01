@@ -156,7 +156,7 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 func (x *extraction) portSetting(i *baseline.Interface, bundleMode *string, c *parse.Node, cw token.Words, no bool) {
 	switch {
 	case cw.At(0) == "shutdown":
-		i.Shutdown = !no
+		i.Shutdown, i.ShutdownLine = !no, c.Line.Number
 	case cw.At(0) == "description":
 		i.Description, i.DescriptionLine = strings.Join(cw.From(1), " "), c.Line.Number
 		if no {

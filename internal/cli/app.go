@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,50 +15,57 @@ import (
 	"github.com/gatework/netops/cache"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/settings"
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/disk"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/internal/inventory"
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/policy"
 )
 
-// Exit codes follow the shared operator command contract.
+// Exit codes.
 const (
 	ExitOK         = term.ExitOK
-	ExitFindings   = term.ExitFindings
-	ExitError      = term.ExitError
+	ExitFindings   = term.ExitFindings // open findings at or above --fail-on
 	ExitUsage      = term.ExitUsage
-	ExitIncomplete = term.ExitError
+	ExitError      = ExitUsage
+	ExitIncomplete = term.ExitError // some devices could not be checked
 )
 
 var (
-	errFindings   = errors.New("findings")
-	errIncomplete = errors.New("incomplete")
-	errRuntime    = errors.New("execution")
+	errRuntime    = errors.New("操作未完成")
+	errFindings   = errors.New("cli: findings at or above the threshold")
+	errIncomplete = errors.New("cli: some devices could not be checked")
 )
 
-// Env supplies the process streams, settings environment, clock and draft writer.
+// Env is the process environment of a run.
 type Env struct {
 	Stdout, Stderr io.Writer
-	Environ        map[string]string
-	Home           string
-	Now            func() time.Time
-	WriteFile      func(path string, data []byte) error
+	// Environ and Home locate ~/.gatework/baseline.yml; both may be empty.
+	Environ map[string]string
+	Home    string
+	Now     func() time.Time
+	// WriteFile writes a file the user asked for (draft policy).
+	WriteFile func(path string, data []byte) error
 }
 
 type app struct {
-	envFile, environment   string
-	live, offline          bool
-	env                    Env
-	config, source, policy string
-	noSettings, json       bool
-	selects                []string
-	workers                int
+	environment   string
+	live, offline bool
+	noSettings    bool
+	quiet         bool
+	json          bool
+	envFile       string
+	env           Env
+	config        string
+	source        string
+	policy        string
+	workers       int
 }
 
-// Run executes a command and returns its process exit code.
+// Run executes the command line args and returns the exit code.
 func Run(ctx context.Context, args []string, env Env) int {
 	if env.Now == nil {
 		env.Now = time.Now
@@ -66,7 +74,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 		env.WriteFile = func(path string, data []byte) error { _, err := disk.WriteFile(ctx, path, data); return err }
 	}
 	a := &app{env: env}
-	root := a.root() //nolint:contextcheck // Cobra propagates ctx via ExecuteContext.
+	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
@@ -76,48 +84,76 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return term.ExitInterrupted
 	case err == nil:
 		return ExitOK
+	case errors.Is(err, errRuntime), errors.Is(err, inventory.ErrNoTargets), errors.Is(err, workflow.ErrNoTargets):
+		fmt.Fprintln(env.Stderr, errText(err))
+		return ExitIncomplete
 	case errors.Is(err, errFindings):
 		return ExitFindings
 	case errors.Is(err, errIncomplete):
 		return ExitIncomplete
+	default:
+		fmt.Fprintln(env.Stderr, errText(err))
+		return ExitError
 	}
-	fmt.Fprintln(env.Stderr, term.SingleLine(errText(err)))
-	if errors.Is(err, errRuntime) || errors.Is(err, workflow.ErrNoTargets) {
-		return ExitIncomplete
-	}
-	return ExitUsage
 }
 
 func (a *app) root() *cobra.Command {
-	root := &cobra.Command{Use: "baseline", Short: shortRoot, Long: longRoot, Version: ncli.Version(), SilenceUsage: true, SilenceErrors: true}
-	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, s string) pflag.NormalizedName {
-		if s == "config" {
-			s = "settings"
+	root := &cobra.Command{
+		Use: "baseline", Short: shortRoot, Long: longRoot, Version: ncli.Version(),
+		SilenceUsage: true, SilenceErrors: true,
+	}
+
+	root.AddGroup(&cobra.Group{ID: "data", Title: "采集与数据"}, &cobra.Group{ID: "audit", Title: "合规检查"})
+	root.Example = "  baseline check --collect\n  baseline check --topic snmp\n  baseline check --select hostname=LAB1-10-SW01 --export 设备合规.xlsx"
+	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		switch name {
+		case "config":
+			return "settings"
+		case "workers":
+			return "parallel"
+		default:
+			return pflag.NormalizedName(name)
 		}
-		return pflag.NormalizedName(s)
 	})
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		collect, _ := cmd.Flags().GetBool("collect")
+		if a.offline && (cmd.Name() == "collect" || collect) {
+			return fmt.Errorf("%w：--offline 不能与采集同时使用", ncli.ErrUsage)
+		}
+		return nil
+	}
 	f := root.PersistentFlags()
-	f.StringVar(&a.envFile, "env-file", "", "设备凭据文件")
 	f.StringVar(&a.environment, "environment", "", "设备清单与缓存所属环境")
 	f.BoolVar(&a.offline, "offline", false, "只读取本地证据")
-	f.BoolVar(&a.live, "live", false, "实时读取运行配置")
+	f.BoolVar(&a.live, "live", false, "实时读取环境设备的运行配置")
 	root.MarkFlagsMutuallyExclusive("offline", "live")
-
-	f.StringVarP(&a.config, "settings", "c", "", flagConfig)
-	f.BoolVar(&a.noSettings, "no-settings", false, flagNoSettings)
+	f.BoolVar(&a.quiet, "quiet", false, "隐藏采集与检查进度")
+	f.BoolVar(&a.json, "json", false, "以 JSON 输出")
+	f.StringVar(&a.envFile, "env-file", "", "凭据文件")
+	f.StringVarP(&a.config, "settings", "c", "", "工具运行设置 YAML 文件")
+	f.BoolVar(&a.noSettings, "no-settings", false, "跳过自动发现的设置与凭据文件")
 	f.StringVarP(&a.source, "source", "s", "", flagSource)
 	f.StringVarP(&a.policy, "policy", "p", "", flagPolicy)
-	f.StringArrayVar(&a.selects, "select", nil, flagSelect)
-	f.IntVar(&a.workers, "workers", 0, flagWorkers)
-	f.BoolVar(&a.json, "json", false, flagJSON)
-	root.MarkFlagsMutuallyExclusive("source", "live")
+	f.StringArray("select", nil, flagSelect)
+	f.IntVar(&a.workers, "parallel", 0, flagWorkers)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
-	root.AddCommand(settings.Command(nboot.Env{App: bootstrap.Name, Environ: a.env.Environ, Home: a.env.Home}, settings.Schema[bootstrap.Config]))
-	root.AddCommand(a.checkCmd(), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	root.MarkFlagsMutuallyExclusive("source", "live")
+	root.AddCommand(settings.Command(nboot.Env{App: "baseline", Environ: a.env.Environ, Home: a.env.Home}, settings.Schema[bootstrap.Config]))
+	root.AddCommand(ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	for _, child := range root.Commands() {
+		switch child.Name() {
+		case "collection", "collect", "survey":
+			child.GroupID = "data"
+		case "report", "check", "checks", "coverage", "explain":
+			child.GroupID = "audit"
+		}
+	}
 	ncli.Configure(root)
-	flag := f.Lookup("select")
-	if selectors, ok := flag.Value.(pflag.SliceValue); ok {
-		flag.Value = regionSelectionFlag{flag.Value, selectors}
+	for _, name := range []string{"select", "exclude"} {
+		flag := f.Lookup(name)
+		if selectors, ok := flag.Value.(pflag.SliceValue); ok {
+			flag.Value = regionSelectionFlag{flag.Value, selectors}
+		}
 	}
 	return root
 }
@@ -136,6 +172,8 @@ func (f regionSelectionFlag) GetSlice() []string {
 	return exprs
 }
 
+// load reads the discovered or named baseline.yml and applies the flag
+// overrides.
 func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
 	c, err := bootstrap.LoadSettings(ctx, a.config, a.env.Environ, a.env.Home, a.noSettings)
 	if err != nil {
@@ -147,30 +185,54 @@ func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
 	if a.policy != "" {
 		c.Policy = bootstrap.Policy{Path: a.policy}
 	}
-	if a.workers != 0 {
-		c.Workers = a.workers
-	}
 	return c, nil
 }
 
+// build loads the configuration and wires the application.
 func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 	c, err := a.load(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if a.source == "" && (a.environment != "" || c.Environment != "" || a.env.Environ["GATEWORK_ENVIRONMENT"] != "" || c.Source == "" || a.live) {
-		mode := cache.ModeAuto
-		if a.live {
-			mode = cache.ModeLive
-		} else if a.offline {
-			mode = cache.ModeOffline
-		}
-		return bootstrap.BuildEnvironment(ctx, c, nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}, a.environment, a.envFile, mode, nil, a.env.Now)
+	if a.workers > 0 {
+		c.Workers = a.workers
 	}
-	return bootstrap.BuildAt(c, nil, a.env.Now)
+	profile, err := a.profile(ctx, c, c.Source == store.LatestDir(c.BackupDir))
+	if err != nil {
+		return nil, err
+	}
+	return a.buildConfig(ctx, c, profile)
 }
 
-func (a *app) selector() (device.Selector, error) { return policy.ParseSelector(a.selects...) }
+func (a *app) buildConfig(ctx context.Context, c bootstrap.Config, profile *nboot.Environment) (*bootstrap.App, error) {
+	logger := slog.New(slog.DiscardHandler)
+	if profile != nil {
+		mode := cache.ModeOffline
+		if a.live {
+			mode = cache.ModeLive
+		}
+		return bootstrap.BuildEnvironment(ctx, c, a.runtimeEnv(), *profile, mode, logger, a.env.Now)
+	}
+	if a.live {
+		return nil, fmt.Errorf("%w：--live 需要清单环境，独立采集请使用 --collect", ncli.ErrUsage)
+	}
+	return bootstrap.BuildAt(c, logger, a.env.Now)
+}
+
+func (a *app) runtimeEnv() nboot.Env {
+	return nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}
+}
+
+func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault bool) (*nboot.Environment, error) {
+	if a.source != "" || (a.environment == "" && c.Environment == "" && a.env.Environ["GATEWORK_ENVIRONMENT"] == "" && !a.live && (!discoverDefault || a.noSettings)) {
+		return nil, nil //nolint:nilnil // Standalone sources run without a network profile.
+	}
+	profile, err := a.runtimeEnv().ReadEnvironment(ctx, a.environment, c.Environment)
+	if profile != nil && a.envFile != "" {
+		profile.EnvFile = a.envFile
+	}
+	return profile, err
+}
 
 func runError(err error) error {
 	if err == nil || errors.Is(err, policy.ErrInvalid) {

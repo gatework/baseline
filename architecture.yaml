@@ -19,6 +19,7 @@ declared:
   - ./internal/mgmt
   - ./internal/inventory
   - ./internal/source
+  - ./internal/workbook
   - ./internal/workflow
   - ./internal/bootstrap
   - ./internal/cli
@@ -51,6 +52,10 @@ rules:
     packages: [./report/...]
     only_local: [.]
 
+  - name: Excel export reads the report only
+    packages: [./internal/workbook/...]
+    only_local: [./report]
+
   - name: vendors decode syntax into the model and do not know each other
     packages: [./vendors/comware/..., ./vendors/nxos/..., ./vendors/ios/..., ./vendors/hillstone/...,
                ./vendors/panos/..., ./vendors/alteon/...]
@@ -67,7 +72,7 @@ rules:
   - name: device transport enters through bootstrap
     packages: [., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/...,
                ./internal/token/..., ./internal/tz/..., ./internal/mgmt/..., ./internal/inventory/...,
-               ./internal/source/..., ./internal/workflow/...]
+               ./internal/source/..., ./internal/workflow/..., ./internal/workbook/...]
     deny: [github.com/gatework/net-connector/..., github.com/gatework/expect/...]
     transitive: true
 
