@@ -115,7 +115,25 @@ func (a *app) root() *cobra.Command {
 	root.AddCommand(settings.Command(nboot.Env{App: bootstrap.Name, Environ: a.env.Environ, Home: a.env.Home}, settings.Schema[bootstrap.Config]))
 	root.AddCommand(a.checkCmd(), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	ncli.Configure(root)
+	flag := f.Lookup("select")
+	if selectors, ok := flag.Value.(pflag.SliceValue); ok {
+		flag.Value = regionSelectionFlag{flag.Value, selectors}
+	}
 	return root
+}
+
+// Allow the same region shorthand in command-line selections and policy scopes.
+type regionSelectionFlag struct {
+	pflag.Value
+	pflag.SliceValue
+}
+
+func (f regionSelectionFlag) GetSlice() []string {
+	exprs := f.SliceValue.GetSlice()
+	for i, expr := range exprs {
+		exprs[i] = policy.NormalizeSelector(expr)
+	}
+	return exprs
 }
 
 func (a *app) load(ctx context.Context) (bootstrap.Config, error) {

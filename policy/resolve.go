@@ -230,9 +230,14 @@ func (p *Policy) value(d device.Device, name string) (any, error) {
 func ParseSelector(exprs ...string) (device.Selector, error) {
 	out := make([]string, len(exprs))
 	for i, e := range exprs {
-		out[i] = regionTerm.ReplaceAllString(e, "${1}label:region=")
+		out[i] = NormalizeSelector(e)
 	}
 	return device.ParseSelector(out...)
+}
+
+// NormalizeSelector expands the region naming-rule label for the shared device selector.
+func NormalizeSelector(expr string) string {
+	return regionTerm.ReplaceAllString(expr, "${1}label:region=")
 }
 
 // idMatch matches a check ID against a glob such as "ntp.*".
