@@ -30,6 +30,8 @@ func TestChangeModeValidationPrecedesSettingsAndState(t *testing.T) {
 		{[]string{"verify", attempt}, "位置参数"},
 		{[]string{"--plan=false"}, "--plan"},
 		{[]string{"--show="}, "--show"},
+		{[]string{"--show", "--plan"}, "--show"},
+		{[]string{"--show", "-o"}, "--show"},
 		{[]string{"--apply="}, "--apply"},
 		{[]string{"--verify="}, "--verify"},
 		{[]string{"--plan", "--show", id}, "plan"},

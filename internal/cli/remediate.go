@@ -93,6 +93,9 @@ func (o *changeOptions) validate(cmd *cobra.Command, args []string) error {
 	if !o.plan && strings.TrimSpace(o.show) == "" && o.apply == "" && o.verify == "" {
 		return usageError("请选择 --plan、--show REF、--apply PLAN_ID 或 --verify ATTEMPT")
 	}
+	if strings.HasPrefix(o.show, "-") {
+		return usageError("--show 需要计划摘要、导出目录或执行记录；目录名以 - 开头时请使用 ./ 前缀")
+	}
 	online := o.apply != "" || o.verify != ""
 	for _, group := range []struct {
 		allowed bool
