@@ -16,8 +16,8 @@ github.com/gatework/net-connector v0.15.2-0.20261202022244-34057d6c8f95 h1:5F/QY
 github.com/gatework/net-connector v0.15.2-0.20261202022244-34057d6c8f95/go.mod h1:eTBhWYBYFio9eBNXz76/u0dKgvhbSKaCRoNscf8Y6kQ=
 github.com/gatework/netops v0.15.1-0.20261202022122-35d169ddf03f h1:qedlkzxhvfUANGzFZk9WAr7ukfo7MQ+l2ljrtn2nRIc=
 github.com/gatework/netops v0.15.1-0.20261202022122-35d169ddf03f/go.mod h1:0O8/89ySNgjV2wr31YFnxSHwqjZzy1RX5pjMxXunvZw=
-github.com/gatework/wireless v0.8.1-0.20261201231739-d6a6304f41f2 h1:qJI2pjpEzWIL5A7+yZb3Z7j/ydwaTQvLTGKMRmgKudw=
-github.com/gatework/wireless v0.8.1-0.20261201231739-d6a6304f41f2/go.mod h1:M4O90Pfa7EF/DhwrY2EVyQ4B65y31SF9PJSTgzcAP4A=
+github.com/gatework/wireless v0.8.1-0.20261202022409-74a213435cf2 h1:UlL6Fq4s+aQWo/AiXweCsk3GYk7sRZD/db9wYY0K0gE=
+github.com/gatework/wireless v0.8.1-0.20261202022409-74a213435cf2/go.mod h1:cNyAVxwWXodKxWgTXizOx2Nq/KP4iDtaKJqzk0d6muE=
 github.com/gliderlabs/ssh v0.3.8 h1:a4YXD1V7xMF9g5nTkdfnja3Sxy1PVDCj1Zg4Wb8vY6c=
 github.com/gliderlabs/ssh v0.3.8/go.mod h1:xYoytBv1sV0aL3CavoDuJIQNURXkkfPA/wxQ1pL1fAU=
 github.com/gobwas/glob v1.1.0 h1:CS8tIr7+5fu50N+tKsQy3osOU5jmhjHv0/ildcKAn2Q=

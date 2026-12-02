@@ -6,7 +6,7 @@ require (
 	github.com/gatework/expect v0.5.1-0.20261201231008-60c07e84b8aa
 	github.com/gatework/net-connector v0.15.2-0.20261202022244-34057d6c8f95
 	github.com/gatework/netops v0.15.1-0.20261202022122-35d169ddf03f
-	github.com/gatework/wireless v0.8.1-0.20261201231739-d6a6304f41f2
+	github.com/gatework/wireless v0.8.1-0.20261202022409-74a213435cf2
 	github.com/google/renameio/v2 v2.0.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
