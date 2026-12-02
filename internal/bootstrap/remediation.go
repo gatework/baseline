@@ -9,6 +9,8 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 
+	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/check"
 	"github.com/gatework/baseline/internal/deploy"
 	"github.com/gatework/baseline/internal/repairvendor"
 	"github.com/gatework/baseline/internal/workflow"
@@ -38,42 +40,91 @@ func (a *App) Remediation(ctx context.Context, sel device.Selector, ids []assess
 
 // LiveAssessment binds readback checks to the operator's inventory and effective policy.
 func (a *App) LiveAssessment(selection workflow.Selection) deploy.AssessFunc {
-	return func(ctx context.Context, d remediate.DevicePlan, action remediate.Action, body string) (bool, error) {
+	return func(ctx context.Context, d remediate.DevicePlan, body string) (deploy.Assessment, error) {
 		rep, posture, err := a.Runner.LiveReport(ctx, selection, d.Device, d.Checks, body)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		current := rep.Devices[0]
 		fingerprint, err := remediate.PolicyFingerprint(current, rep.Checks)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		if current.Error != "" || posture == nil || posture.Version != d.Version || current.Vendor != d.Vendor || fingerprint != d.PolicyDigest || !current.Coverage.Complete(action.Requires...) {
-			return false, errors.New("baseline: live evidence or effective policy differs from reviewed scope")
+		if current.Error != "" || posture == nil || posture.Version != d.Version || current.Vendor != d.Vendor || fingerprint != d.PolicyDigest {
+			return nil, errors.New("baseline: live evidence or effective policy differs from reviewed scope")
 		}
-		for _, id := range action.Rules {
-			status := current.Status(id)
-			if status != report.StatusPass && status != report.StatusFail {
-				return false, errors.New("baseline: rule is no longer actionable")
-			}
-		}
-		if !repairvendor.SourceACLVerified(current, posture, action) {
-			return false, errors.New("baseline: reviewed management source ACL no longer proves the authorized access")
-		}
-		if !repairvendor.WiredPathVerified(posture, action) {
-			return false, errors.New("baseline: reviewed wired authentication path no longer resolves to a keyed RADIUS server")
-		}
-		done := action.Satisfied(current, posture)
 		state, err := remediate.StateFingerprint(ctx, d.Device, posture.Config)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		sameSource := current.Source.Digest == d.SourceDigest || state == d.StateDigest
-		if !done && sameSource && !action.Actionable(current, posture) {
-			return false, errors.New("baseline: reviewed resource no longer has an open finding")
-		}
-		return done, nil
+		return func(action remediate.Action, stage *remediate.Stage) (bool, error) {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			return assessAction(current, posture, sameSource, action, stage)
+		}, nil
 	}
+}
+
+func assessAction(current report.Device, posture *baseline.Posture, sameSource bool, action remediate.Action, stage *remediate.Stage) (bool, error) {
+	if !current.Coverage.Complete(action.Requires...) {
+		return false, errors.New("baseline: incomplete resource evidence")
+	}
+	for _, id := range action.Rules {
+		status := current.Status(id)
+		if status != report.StatusPass && status != report.StatusFail {
+			return false, errors.New("baseline: rule is no longer actionable")
+		}
+	}
+	if !repairvendor.SourceACLVerified(current, posture, action) {
+		return false, errors.New("baseline: reviewed management source ACL no longer proves the authorized access")
+	}
+	if !repairvendor.WiredPathVerified(posture, action) {
+		return false, errors.New("baseline: reviewed wired authentication path no longer resolves to a keyed RADIUS server")
+	}
+	if stage != nil {
+		return monitoringTargetsPresent(posture, *stage), nil
+	}
+	done := action.Satisfied(current, posture)
+	if done {
+		for _, st := range action.Stages {
+			if st.Monitoring() && !monitoringTargetsPresent(posture, st) {
+				done = false
+				break
+			}
+		}
+	}
+	if !done && sameSource && !action.Actionable(current, posture) {
+		return false, errors.New("baseline: reviewed resource no longer has an open finding")
+	}
+	return done, nil
+}
+
+// A receiver introduced by an earlier stage must be observable before retirement.
+func monitoringTargetsPresent(p *baseline.Posture, st remediate.Stage) bool {
+	ntp := st.Verify == "ntp_sync"
+	targets := st.ReviewedEndpoints()
+	if len(targets) == 0 || !st.Monitoring() {
+		return false
+	}
+	servers, source := p.Logging.Hosts, p.Logging.Source
+	if ntp {
+		servers, source = p.Time.NTP, p.Time.Source
+	}
+	counts := make(map[string]int, len(servers))
+	for _, srv := range servers {
+		if (st.Name == "replace_slot_1" && srv.Rank != baseline.RankPrimary) || (st.Name == "replace_slot_2" && srv.Rank != baseline.RankSecondary) {
+			continue
+		}
+		counts[check.EndpointOf(srv, ntp, source).String()]++
+	}
+	for _, target := range targets {
+		if counts[target] != 1 {
+			return false
+		}
+	}
+	return true
 }
 
 // RepairCapability describes one inventory platform and baseline check.

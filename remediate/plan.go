@@ -55,11 +55,30 @@ type Targets map[string]map[assess.RuleID]Target
 
 // Stage is one ordered native configuration step followed by a named verification.
 type Stage struct {
-	Name     string           `json:"name"`
-	Commands []change.Command `json:"commands"`
-	Verify   string           `json:"verify"`
-	Targets  []string         `json:"targets,omitempty"`
-	Rollback []change.Command `json:"rollback,omitempty"`
+	// ConfigTargets binds effective monitoring endpoint identities for configuration readback.
+	ConfigTargets []string         `json:"config_targets,omitempty"`
+	Name          string           `json:"name"`
+	Commands      []change.Command `json:"commands"`
+	Verify        string           `json:"verify"`
+	Targets       []string         `json:"targets,omitempty"`
+	Rollback      []change.Command `json:"rollback,omitempty"`
+}
+
+// Monitoring reports whether the stage verifies NTP or syslog receiver configuration.
+func (s Stage) Monitoring() bool { return s.Verify == "ntp_sync" || s.Verify == "syslog_received" }
+
+// ReviewedEndpoints returns the effective identities bound by the plan. Older
+// endpoint policies already stored canonical identities in the probe targets.
+func (s Stage) ReviewedEndpoints() []string {
+	if len(s.ConfigTargets) > 0 {
+		return s.ConfigTargets
+	}
+	for _, target := range s.Targets {
+		if !strings.Contains(target, " port=") {
+			return nil
+		}
+	}
+	return s.Targets
 }
 
 // Action binds a proposed resource change to the checks and source lines that justified it.

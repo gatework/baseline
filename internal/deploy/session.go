@@ -51,19 +51,17 @@ func (s *stageSession) Write(ctx context.Context, c change.Command) error {
 	if err != nil {
 		return s.stop("secret reference unavailable or invalid")
 	}
-	if st.Name == "retire_monitoring_credential" {
-		if err := s.checkCommunity(ctx, k, config, communityPrepared); err != nil {
-			return err
-		}
-	}
-	if err := s.probe(ctx, "stage_owned", &k); err != nil {
+	if err := s.authorizeStage(ctx, k, config); err != nil {
 		return err
 	}
 	s.pending = pending{Plan: s.plan, Run: s.run}
 	if _, err := s.files.WriteJSON(ctx, s.pendingPath(), s.pending); err != nil {
 		return err
 	}
-	item := StageReceipt{Action: k.action, Stage: k.stage}
+	item := StageReceipt{Action: k.action, Stage: k.stage, Business: "pending"}
+	if st.Verify == "config_only" {
+		item.Business = "not_applicable"
+	}
 	s.receipt.Stages = append(s.receipt.Stages, item)
 	r := &s.receipt.Stages[i]
 	if len(lines) > 0 {
@@ -82,16 +80,10 @@ func (s *stageSession) Write(ctx context.Context, c change.Command) error {
 	if err != nil {
 		return errors.Join(err, s.record(ctx))
 	}
-	switch st.Name {
-	case "add_monitoring_credential":
-		if err := s.checkCommunity(ctx, k, config, communityPrepared); err != nil {
-			return errors.Join(err, s.record(ctx))
-		}
-	case "retire_monitoring_credential":
-		if err := s.checkCommunity(ctx, k, config, communityRetired); err != nil {
-			return errors.Join(err, s.record(ctx))
-		}
+	if err := s.stageEvidence(ctx, k, config, false); err != nil {
+		return errors.Join(err, s.record(ctx))
 	}
+	r.ConfigVerified = true
 	if err := s.record(ctx); err != nil {
 		return err
 	}
@@ -100,11 +92,16 @@ func (s *stageSession) Write(ctx context.Context, c change.Command) error {
 		return err
 	}
 	if err := s.probe(ctx, "verify", &k); err != nil {
+		r.Business = "failed"
 		return errors.Join(err, s.record(ctx))
+	}
+	if st.Verify != "config_only" {
+		r.Business = "verified"
 	}
 	r.Verified = true
 	return s.record(ctx)
 }
+
 func (s *stageSession) Save(ctx context.Context) error {
 	if s.opt.VerifyOnly || !s.receipt.ConfigVerified || (s.receipt.BusinessRequired && !s.receipt.BusinessVerified) {
 		return s.stop("persistence requested before verification")
@@ -140,6 +137,55 @@ func (s *stageSession) Collect(context.Context, []string) (capture.Capture, erro
 	return capture.Capture{}, errors.New("deploy: use configuration readback")
 }
 
+func (s *stageSession) authorizeStage(ctx context.Context, k stageKey, config string) error {
+	switch s.d.Actions[k.action].Stages[k.stage].Name {
+	case "retire_monitoring_credential":
+		if err := s.checkCommunity(ctx, k, config, communityPrepared); err != nil {
+			return err
+		}
+	case "retire_targets":
+		if err := s.stageEvidence(ctx, k, config, true); err != nil {
+			return err
+		}
+		if err := s.probe(ctx, "verify", &k); err != nil {
+			return err
+		}
+	}
+	return s.probe(ctx, "stage_owned", &k)
+}
+
+// stageEvidence uses the actual device readback independently of transport and probe acknowledgements.
+func (s *stageSession) stageEvidence(ctx context.Context, k stageKey, config string, prerequisite bool) error {
+	action := s.d.Actions[k.action]
+	st := action.Stages[k.stage]
+	switch st.Name {
+	case "add_monitoring_credential":
+		return s.checkCommunity(ctx, k, config, communityPrepared)
+	case "retire_monitoring_credential":
+		line, err := s.communityLine(ctx, k, config, communityRetired)
+		if err != nil {
+			return err
+		}
+		action.VerifiedCommunityLine = line
+	}
+	evaluate, err := s.opt.Assess(ctx, s.d, config)
+	if err != nil || evaluate == nil {
+		return s.stop("stage readback evidence unavailable")
+	}
+	if prerequisite || k.stage+1 < len(action.Stages) {
+		done, err := evaluate(action, &st)
+		if err != nil || !done {
+			return s.stop("stage readback does not confirm reviewed targets")
+		}
+		return nil
+	}
+	done, err := evaluate(action, nil)
+	if err != nil || !done {
+		return s.stop("stage readback does not confirm reviewed resource")
+	}
+	return nil
+}
+
 func (s *stageSession) pendingPath() string {
 	return "pending/" + store.Name(s.d.Device.Mgmt.String()) + ".json"
 }
@@ -173,6 +219,10 @@ func (s *stageSession) probe(ctx context.Context, phase string, k *stageKey) err
 	return nil
 }
 func (s *stageSession) assess(ctx context.Context, config string) (bool, error) {
+	evaluate, err := s.opt.Assess(ctx, s.d, config)
+	if err != nil || evaluate == nil {
+		return false, s.stop("current policy or resource evidence could not be verified")
+	}
 	ok := true
 	prev := -1
 	for _, k := range s.steps {
@@ -192,7 +242,7 @@ func (s *stageSession) assess(ctx context.Context, config string) (bool, error) 
 			s.receipt.Problem = ""
 			identityMatched = err == nil
 		}
-		done, err := s.opt.Assess(ctx, s.d, action, config)
+		done, err := evaluate(action, nil)
 		if err != nil {
 			return false, s.stop("current policy or resource evidence could not be verified")
 		}
@@ -270,6 +320,9 @@ func (s *stageSession) prepare(ctx context.Context, config string) error {
 	}
 	for _, k := range s.steps {
 		st := s.d.Actions[k.action].Stages[k.stage]
+		if st.Monitoring() && len(st.ReviewedEndpoints()) == 0 {
+			return s.stop("monitoring endpoint attributes missing; regenerate the reviewed plan")
+		}
 		if _, err := resolveCommands(ctx, s.resolve, st.Commands); err != nil {
 			return s.stop("secret reference unavailable or invalid")
 		}

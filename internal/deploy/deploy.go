@@ -50,8 +50,12 @@ type OpenSession struct {
 	Open        func(context.Context, device.Device, func(context.Context, Session) error) (error, error)
 }
 
-// AssessFunc checks the selected policy and resource against a fresh running configuration.
-type AssessFunc func(context.Context, remediate.DevicePlan, remediate.Action, string) (bool, error)
+// Assessment checks a reviewed action against one observed configuration. A
+// non-nil stage checks intermediate targets before a destructive transition.
+type Assessment func(remediate.Action, *remediate.Stage) (bool, error)
+
+// AssessFunc parses one fresh readback and evaluates the selected policy once.
+type AssessFunc func(context.Context, remediate.DevicePlan, string) (Assessment, error)
 
 // Options are operator-owned services, outside the reviewed plan.
 type Options struct {
@@ -101,10 +105,12 @@ type ActionReceipt struct {
 
 // StageReceipt identifies an action and stage in the original reviewed plan.
 type StageReceipt struct {
-	Action   int  `json:"action"`
-	Stage    int  `json:"stage"`
-	Ack      Ack  `json:"ack"`
-	Verified bool `json:"verified"`
+	ConfigVerified bool   `json:"config_verified"`
+	Business       string `json:"business"`
+	Action         int    `json:"action"`
+	Stage          int    `json:"stage"`
+	Ack            Ack    `json:"ack"`
+	Verified       bool   `json:"verified"`
 }
 
 type model struct {

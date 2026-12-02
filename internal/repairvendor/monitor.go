@@ -62,9 +62,9 @@ func monitoring(in remediate.RenderInput, p string) remediate.RenderResult {
 		return blocked("需要明确且有效的目标服务器、顺序及数量")
 	}
 	isNTP := id == "ntp.servers"
-	actual, verify := in.Posture.Logging.Hosts, "syslog_received"
+	actual, verify, sourceName := in.Posture.Logging.Hosts, "syslog_received", in.Posture.Logging.Source
 	if isNTP {
-		actual, verify = in.Posture.Time.NTP, "ntp_sync"
+		actual, verify, sourceName = in.Posture.Time.NTP, "ntp_sync", in.Posture.Time.Source
 		if in.Posture.Time.Auth {
 			return blocked("NTP 认证密钥和目标关联需单独确认")
 		}
@@ -88,7 +88,7 @@ func monitoring(in remediate.RenderInput, p string) remediate.RenderResult {
 			result.Status = remediate.Ready
 			result.Reason = ""
 		}
-		return result
+		return bindMonitoringTargets(result, actual, isNTP, sourceName)
 	}
 	base := ""
 	for _, s := range actual {
@@ -105,7 +105,37 @@ func monitoring(in remediate.RenderInput, p string) remediate.RenderResult {
 	if base == "" {
 		base = prefix + " {host}"
 	}
-	return reconcile(p, spec, actual, base, prefix, verify, in.Targets[id].Approved)
+	result := reconcile(p, spec, actual, base, prefix, verify, in.Targets[id].Approved)
+	return bindMonitoringTargets(result, actual, isNTP, sourceName)
+}
+
+// Host-only policies inherit the reviewed native template for new receivers.
+func bindMonitoringTargets(result remediate.RenderResult, actual []baseline.Server, ntp bool, source string) remediate.RenderResult {
+	byHost := make(map[string]baseline.Server, len(actual))
+	byRank := make(map[baseline.Rank]baseline.Server)
+	var template baseline.Server
+	for _, srv := range actual {
+		byHost[srv.Host], byRank[srv.Rank] = srv, srv
+		template = srv
+	}
+	for i := range result.Stages {
+		st := &result.Stages[i]
+		for _, host := range st.Targets {
+			srv, ok := byHost[host]
+			if !ok {
+				srv = template
+			}
+			switch st.Name {
+			case "replace_slot_1":
+				srv = byRank[baseline.RankPrimary]
+			case "replace_slot_2":
+				srv = byRank[baseline.RankSecondary]
+			}
+			srv.Host = host
+			st.ConfigTargets = append(st.ConfigTargets, check.EndpointOf(srv, ntp, source).String())
+		}
+	}
+	return result
 }
 
 type serverChange struct {
@@ -409,7 +439,7 @@ func endpointChanges(in remediate.RenderInput, p string, spec check.ServerSpec, 
 	if len(commands) == 0 {
 		return blocked("没有可验证的端点变更")
 	}
-	return steps(remediate.Stage{Name: "configure_targets", Commands: commands, Verify: verify, Targets: spec.Expected})
+	return steps(remediate.Stage{Name: "configure_targets", Commands: commands, Verify: verify, Targets: spec.Expected, ConfigTargets: spec.Expected})
 }
 
 func endpointTemplate(in remediate.RenderInput, p string, actual []baseline.Server, e check.Endpoint, ntp bool, sourceName string) (string, string) {

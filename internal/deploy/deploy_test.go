@@ -52,7 +52,7 @@ func testPlan() remediate.Plan {
 	p := remediate.Plan{Schema: 1}
 	for _, ip := range []string{"192.0.2.11", "192.0.2.12"} {
 		d := device.Device{ID: ip, Name: "switch", Mgmt: netip.MustParseAddr(ip), Vendor: "h3c"}
-		a := remediate.Action{Rules: []assess.RuleID{"ntp.servers"}, Status: remediate.Ready, Subject: "device:switch", Stages: []remediate.Stage{{Name: "add_targets", Commands: change.Commands("ntp-service unicast-server 192.0.2.200"), Verify: "ntp_sync", Rollback: change.Commands("undo ntp-service unicast-server 192.0.2.200")}}}
+		a := remediate.Action{Rules: []assess.RuleID{"ntp.servers"}, Status: remediate.Ready, Subject: "device:switch", Stages: []remediate.Stage{{Name: "add_targets", ConfigTargets: []string{"192.0.2.200 port=123"}, Commands: change.Commands("ntp-service unicast-server 192.0.2.200"), Verify: "ntp_sync", Rollback: change.Commands("undo ntp-service unicast-server 192.0.2.200")}}}
 		p.Devices = append(p.Devices, remediate.DevicePlan{Device: d, Vendor: "comware", SourceDigest: evidence.DigestString("before"), PolicyDigest: evidence.DigestString("policy"), Actions: []remediate.Action{a}})
 		p.Waves = append(p.Waves, []string{ip})
 	}
@@ -71,8 +71,8 @@ func harness(t *testing.T, p remediate.Plan) (Options, map[string]*testDevice) {
 		devs[d.Device.ID] = &testDevice{config: "before"}
 	}
 	opt := Options{StateDir: t.TempDir(), Confirm: p.Digest,
-		Assess: func(_ context.Context, _ remediate.DevicePlan, _ remediate.Action, config string) (bool, error) {
-			return config == "after", nil
+		Assess: func(_ context.Context, _ remediate.DevicePlan, config string) (Assessment, error) {
+			return func(remediate.Action, *remediate.Stage) (bool, error) { return config == "after", nil }, nil
 		},
 		Probe: func(_ context.Context, r ProbeRequest) error {
 			if r.Phase == "persisted" && !devs[r.Device.ID].saved {
@@ -153,6 +153,11 @@ func TestBusinessFailureBlocksSaveAndNextWave(t *testing.T) {
 	if err == nil || r.Devices[p.Devices[0].Device.ID].Persisted || next.writes != 0 {
 		t.Fatal(r, err)
 	}
+	stage := r.Devices[p.Devices[0].Device.ID].Stages[0]
+	if !stage.ConfigVerified || stage.Business != "failed" || stage.Verified {
+		t.Fatalf("incorrect evidence receipt %+v", stage)
+	}
+
 }
 func TestCredentialBindingAndInjection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secret.json")
@@ -254,8 +259,8 @@ func TestCommunityMigrationIdentityAndPollGate(t *testing.T) {
 				}
 				return "new-private", nil
 			}
-			opt.Assess = func(_ context.Context, _ remediate.DevicePlan, a remediate.Action, _ string) (bool, error) {
-				return a.VerifiedCommunityLine == 8, nil
+			opt.Assess = func(_ context.Context, _ remediate.DevicePlan, _ string) (Assessment, error) {
+				return func(a remediate.Action, _ *remediate.Stage) (bool, error) { return a.VerifiedCommunityLine == 8, nil }, nil
 			}
 			opt.Probe = func(_ context.Context, p ProbeRequest) error {
 				if p.Phase == "verify" && scenario == "poll_failed" {
@@ -311,5 +316,71 @@ func TestSaveOnlyRecoveryRequiresPositiveBusinessAndUnchangedReadback(t *testing
 	r, err := Run(t.Context(), p, opt)
 	if err != nil || !first.saved || first.saves != 2 || first.writes != 1 {
 		t.Fatal("apply did not perform save-only recovery", r, err)
+	}
+}
+
+// An accepted native block may leave the running configuration unchanged.
+func TestReplacementRequiresObservedTargets(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "remove_only", "probe_failed", "legacy", "confirmed"} {
+		t.Run(scenario, func(t *testing.T) {
+			p := testPlan()
+			p.Devices = p.Devices[:1]
+			p.Waves = p.Waves[:1]
+			a := &p.Devices[0].Actions[0]
+			a.Stages[0].Name = "configure_targets"
+			a.Stages[0].Targets = []string{"192.0.2.200"}
+			a.Stages = append(a.Stages, remediate.Stage{Name: "retire_targets", Verify: "ntp_sync", Targets: a.Stages[0].Targets, ConfigTargets: a.Stages[0].ConfigTargets, Commands: change.Commands("undo ntp-service unicast-server 192.0.2.199")})
+			if scenario == "remove_only" || scenario == "probe_failed" {
+				a.Stages = a.Stages[1:]
+			}
+			if scenario == "legacy" {
+				a.Stages[1].ConfigTargets = nil
+			}
+			p = seal(p)
+			opt, ds := harness(t, p)
+			native := ds[p.Devices[0].Device.ID]
+			opt.Assess = func(_ context.Context, _ remediate.DevicePlan, config string) (Assessment, error) {
+				return func(_ remediate.Action, stage *remediate.Stage) (bool, error) {
+					if stage != nil {
+						return scenario == "probe_failed" || scenario == "confirmed" && config == "after", nil
+					}
+					return config == "after", nil
+				}, nil
+			}
+			if scenario == "probe_failed" {
+				opt.Probe = func(_ context.Context, r ProbeRequest) error {
+					if r.Phase == "verify" {
+						return errors.New("replacement unavailable")
+					}
+					return nil
+				}
+			}
+			rep, err := Run(t.Context(), p, opt)
+			stages := rep.Devices[p.Devices[0].Device.ID].Stages
+			wantWrites := map[string]int{"unchanged": 1, "confirmed": 2}[scenario]
+			if (err == nil) != (scenario == "confirmed") || native.writes != wantWrites || native.saved != (scenario == "confirmed") || (scenario == "unchanged" && (len(stages) != 1 || stages[0].Verified || stages[0].ConfigVerified || stages[0].Business != "pending" || stages[0].Ack.Accepted != 1)) {
+				t.Fatalf("writes=%d saved=%t stages=%+v err=%v", native.writes, native.saved, stages, err)
+			}
+		})
+	}
+}
+
+func TestReadAssessesAllActionsAgainstOneSnapshot(t *testing.T) {
+	p := testPlan()
+	d := p.Devices[0]
+	d.Actions = append(d.Actions, d.Actions[0])
+	snapshots, checks := 0, 0
+	s := stageSession{d: d, steps: []stageKey{{0, 0}, {1, 0}}, receipt: &DeviceReceipt{Actions: make(map[int]*ActionReceipt)}}
+	s.opt.Assess = func(context.Context, remediate.DevicePlan, string) (Assessment, error) {
+		snapshots++
+		return func(remediate.Action, *remediate.Stage) (bool, error) { checks++; return true, nil }, nil
+	}
+	for range 2 {
+		if done, err := s.assess(t.Context(), "same content"); !done || err != nil {
+			t.Fatalf("done=%t err=%v", done, err)
+		}
+	}
+	if snapshots != 2 || checks != 4 {
+		t.Fatalf("snapshots=%d checks=%d", snapshots, checks)
 	}
 }

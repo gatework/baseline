@@ -17,7 +17,9 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/secret"
 
+	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/deploy"
+	"github.com/gatework/baseline/remediate"
 )
 
 // Exercise the ordinary plan builder, policy evaluator, native terminal,
@@ -117,5 +119,29 @@ func TestRemediationNativeComware(t *testing.T) {
 	found := result.Devices[p.Devices[0].Device.ID]
 	if !found.Persisted || !found.ConfigVerified || !found.BusinessVerified || len(found.Stages) != 1 || found.Stages[0].Ack.Accepted != 1 {
 		t.Fatal(found)
+	}
+}
+
+func TestIntermediateMonitoringReadback(t *testing.T) {
+	const host = "192.0.2.42"
+	p := &baseline.Posture{Time: baseline.Time{Source: "Loopback0", NTP: []baseline.Server{{Host: host, Rank: baseline.RankSecondary, VRF: "MGMT"}}}}
+	for _, tc := range []struct {
+		name, verify, target string
+		want                 bool
+	}{
+		{"replace_slot_1", "ntp_sync", host + " port=123 vrf=MGMT source=Loopback0", false},
+		{"replace_slot_2", "ntp_sync", host + " port=123 vrf=MGMT source=Loopback0", true},
+		{"configure_targets", "ntp_sync", host + " port=123 vrf=MGMT source=Loopback0", true},
+		{"configure_targets", "ntp_sync", host + " port=123 vrf=OTHER source=Loopback0", false},
+		{"configure_targets", "syslog_received", host, false},
+	} {
+		st := remediate.Stage{Name: tc.name, Verify: tc.verify, Targets: []string{tc.target}}
+		if got := monitoringTargetsPresent(p, st); got != tc.want {
+			t.Errorf("%+v got %t", st, got)
+		}
+	}
+	p.Time.NTP = append(p.Time.NTP, baseline.Server{Host: host, VRF: "OTHER"})
+	if monitoringTargetsPresent(p, remediate.Stage{Name: "retire_targets", Verify: "ntp_sync", Targets: []string{host}}) {
+		t.Fatal("ambiguous host authorized retirement")
 	}
 }
