@@ -262,7 +262,7 @@ func TestReviewedACLSourceSet(t *testing.T) {
 		}
 	}
 	in := inputText(t, "sysname LAB\n#\nacl basic 2000\n rule 0 permit source\n#\nreturn", "h3c", "service.ssh_acl")
-	if in.Device.Coverage.Complete(baseline.FacetACL) || in.Posture.ACLs["2000"].Sources != nil {
+	if in.Device.Coverage.Complete(baseline.FacetACLSources) || in.Posture.ACLs["2000"].Sources != nil {
 		t.Fatal("unparsed source produced complete ACL evidence")
 	}
 }

@@ -58,3 +58,33 @@ func TestExtractor_Extract(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedSyslogAttributes(t *testing.T) {
+	const first = "set shared log-settings syslog FIRST server RX "
+	const second = "set shared log-settings syslog SECOND server RX "
+	base := first + "port 5514\n" + second + "server 192.0.2.22\n" + first + "server 192.0.2.21\n" + second + "transport UDP\n"
+	for _, tc := range []struct {
+		name, suffix string
+		complete     bool
+	}{
+		{"ordered attributes", "", true}, {"repeated port", first + "port 5514", true},
+		{"conflicting port", first + "port 5515", false}, {"invalid port", second + "port 65536", false},
+		{"missing address", "set shared log-settings syslog THIRD server RX port 5516", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := panos.New()
+			doc, err := config.Parse(t.Context(), base+tc.suffix, x.Dialect(), parse.Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ex, err := x.Extract(t.Context(), device.Device{ID: "fw"}, doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hosts := ex.Posture.Logging.Hosts
+			if len(hosts) != 2 || hosts[0].Host != "192.0.2.22" || hosts[0].Line != 2 || hosts[1].Host != "192.0.2.21" || hosts[1].Line != 3 || hosts[1].PortLine != 1 || hosts[1].Port != 5514 || ex.Coverage.Complete(baseline.FacetLogging) != tc.complete {
+				t.Fatalf("unexpected receiver attribution: %+v coverage %v", hosts, ex.Coverage)
+			}
+		})
+	}
+}

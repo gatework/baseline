@@ -40,10 +40,11 @@ func (r Rank) MarshalText() ([]byte, error) { return []byte(r.String()), nil }
 // Server is one remote server the device uses: AAA, syslog, NTP or SNMP
 // trap receiver. Shared keys are never recorded, only whether one is set.
 type Server struct {
-	Host   string `json:"host"`             // address or name as configured
-	Port   int    `json:"port,omitempty"`   // 0 is the protocol default
-	VRF    string `json:"vrf,omitempty"`    // VPN instance or VRF
-	Source string `json:"source,omitempty"` // source interface or address
+	Host     string `json:"host"`                // address or name as configured
+	PortLine int    `json:"port_line,omitempty"` // separate declaration of the explicit port
+	Port     int    `json:"port,omitempty"`      // 0 is the protocol default
+	VRF      string `json:"vrf,omitempty"`       // VPN instance or VRF
+	Source   string `json:"source,omitempty"`    // source interface or address
 	// SourceLine identifies the statement granting Source, including an inherited source.
 	SourceLine int  `json:"source_line,omitempty"`
 	Rank       Rank `json:"rank"`

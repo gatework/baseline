@@ -71,15 +71,17 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 }
 
 type extraction struct {
-	p           *baseline.Posture
-	tally       *baseline.Tally
-	systemAuth  string                                 // authentication profile of administrators
-	profiles    map[string]baseline.Method             // authentication profile to its server profile
-	servers     map[string]map[string]*baseline.Server // server profile to servers by name
-	order       map[string][]string                    // server names by profile, in order
-	users       map[string]int
-	permitted   mgmt.SourceList
-	communities []string
+	p             *baseline.Posture
+	tally         *baseline.Tally
+	systemAuth    string                                 // authentication profile of administrators
+	profiles      map[string]baseline.Method             // authentication profile to its server profile
+	servers       map[string]map[string]*baseline.Server // server profile to servers by name
+	order         map[string][]string                    // server names by profile, in order
+	receivers     map[receiverID]*syslogReceiver
+	receiverOrder []receiverID
+	users         map[string]int
+	permitted     mgmt.SourceList
+	communities   []string
 }
 
 func (x *extraction) statement(n *parse.Node) {
@@ -100,8 +102,8 @@ func (x *extraction) statement(n *parse.Node) {
 		}
 	case w.Prefix("shared", "server-profile", "tacplus"), w.Prefix("shared", "server-profile", "radius"):
 		x.serverProfile(n, w)
-	case w.Prefix("shared", "log-settings", "syslog") && w.At(4) == "server" && w.At(6) == "server":
-		x.p.Logging.Hosts = append(x.p.Logging.Hosts, baseline.Server{Host: w.At(7), Rank: baseline.RankOrdered, Line: n.Line.Number})
+	case w.Prefix("shared", "log-settings", "syslog") && w.At(4) == "server":
+		x.syslog(n, w)
 	case w.Prefix("mgt-config", "users"):
 		x.user(n, w)
 	}
@@ -248,6 +250,7 @@ func (x *extraction) user(n *parse.Node, w token.Words) {
 }
 
 func (x *extraction) finish() {
+	x.finishSyslog()
 	p := x.p
 	for prof, names := range x.order {
 		proto := "tacacs"

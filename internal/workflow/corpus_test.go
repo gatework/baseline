@@ -3,6 +3,8 @@ package workflow_test
 import (
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/gatework/netops/device"
@@ -33,6 +35,7 @@ func TestPrivateCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	vendors := map[string]int{}
+	endpointEvidence := map[string]int{}
 	issues := map[string]int{}
 	source := backup.Counts{}
 	failures := map[string]int{}
@@ -50,13 +53,17 @@ func TestPrivateCorpus(t *testing.T) {
 			continue
 		}
 		vendors[x.Vendor]++
+		countEndpointEvidence(t, x.Vendor, x.Extraction.Posture, endpointEvidence)
+		if x.Extraction.Coverage.Status(baseline.FacetSSHACLSources) == evidence.StatusPartial {
+			endpointEvidence["partial SSH ACL sources "+x.Device.Vendor]++
+		}
 		doc := x.Extraction.Posture.Config
 		if doc.RawDigest() != x.Source.Digest {
 			t.Error("content digest differs from source")
 		}
 		lines[x.Source.Digest] = doc.Content().Len()
 		full := slices.Contains([]string{"comware", "nxos"}, x.Vendor)
-		for _, f := range baseline.Facets() {
+		for _, f := range baseline.CoreFacets() {
 			if s := x.Extraction.Coverage.Status(f); full && s != evidence.StatusComplete {
 				failures[x.Vendor+" "+string(f)+" "+string(s)]++
 			}
@@ -75,6 +82,7 @@ func TestPrivateCorpus(t *testing.T) {
 		t.Errorf("extraction failures by code and facet %v", failures)
 	}
 	t.Logf("selected %d, source %+v, by extractor %v", len(xs), source, vendors)
+	t.Logf("management endpoint evidence %v", endpointEvidence)
 	for k, n := range issues {
 		t.Logf("unrecognized %6d %s", n, k)
 	}
@@ -162,5 +170,65 @@ func verifyPortReceipts(t *testing.T, rep report.Report, lines map[evidence.Dige
 	t.Logf("wired port dispositions by platform %v; verified port references %d", counts, refs)
 	if bad > 0 {
 		t.Errorf("wired port or receipt mismatches %d", bad)
+	}
+}
+
+// Count each device once by its least certain bound classic named/numbered ACL.
+func countEndpointEvidence(t *testing.T, vendor string, p *baseline.Posture, counts map[string]int) {
+	t.Helper()
+	switch vendor {
+	case "panos":
+		for _, s := range p.Logging.Hosts {
+			counts["panos receivers"]++
+			if s.PortLine > 0 {
+				l, ok := p.Config.Content().Line(s.PortLine)
+				if !ok || !strings.HasSuffix(strings.TrimSpace(l.Text), " port "+strconv.Itoa(s.Port)) {
+					t.Error("syslog port differs from cited declaration")
+				}
+				if s.Port != 514 {
+					counts["panos receivers with explicit nondefault port"]++
+				}
+			}
+		}
+	case "comware":
+		bound := []string{p.Services.SSH.ACL}
+		for _, l := range p.LinesOf(baseline.LineVTY) {
+			bound = append(bound, l.ACL)
+		}
+		for _, c := range p.SNMP.Communities {
+			bound = append(bound, c.ACL)
+		}
+		byKind := map[string]string{}
+		for _, name := range bound {
+			a, ok := p.ACLs[name]
+			if !ok {
+				continue
+			}
+			l, ok := p.Config.Content().Line(a.Line)
+			if !ok {
+				continue
+			}
+			w := strings.Fields(l.Text)
+			if len(w) < 5 || w[0] != "acl" || w[1] != "number" || w[3] != "name" {
+				continue
+			}
+			kind := "advanced"
+			if strings.HasPrefix(w[2], "2") {
+				kind = "basic"
+			}
+			status := byKind[kind]
+			switch {
+			case a.Sources == nil:
+				status = "unknown"
+			case !a.SourceRestricted() && status != "unknown":
+				status = "unrestricted"
+			case status == "":
+				status = "restricted"
+			}
+			byKind[kind] = status
+		}
+		for kind, status := range byKind {
+			counts["comware devices with classic "+kind+" bound ACL "+status]++
+		}
 	}
 }

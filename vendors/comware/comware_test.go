@@ -1,6 +1,7 @@
 package comware_test
 
 import (
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -265,5 +266,22 @@ func TestPortSecurityUsesEffectiveMode(t *testing.T) {
 		if p.NAC.Dot1x != tc.eap || i.Dot1x != tc.eap || i.MACAuth != tc.mac {
 			t.Errorf("%q gives global %v port %v MAC %v", tc.commands, p.NAC.Dot1x, i.Dot1x, i.MACAuth)
 		}
+	}
+}
+
+func TestNumberedACLSourceEvidence(t *testing.T) {
+	text := "ssh server enable\nssh server acl 2000\nsnmp-agent\nsnmp-agent community read simple EXAMPLEONLY acl 2002\n#\nacl number 2000 name MGMT\n rule 5 permit source 192.0.2.1 0 logging\n#\nacl number 2002\n rule 5 permit source 192.0.2.2 0 time-range MAYBE\n#\nreturn"
+	ex := extract(t, text)
+	p := ex.Posture
+	a, alias := p.ACLs["2000"], p.ACLs["MGMT"]
+	if a.Sources == nil || a.Sources != alias.Sources || !a.SourceRestricted() || !a.Sources.Contains(netip.MustParseAddr("192.0.2.1")) || a.Sources.Contains(netip.MustParseAddr("192.0.2.2")) {
+		t.Fatal("number and name must share proven range")
+	}
+	if !ex.Coverage.Complete(baseline.FacetSSHACLSources, baseline.FacetACL) || ex.Coverage.Status(baseline.FacetSNMPACLSources) != evidence.StatusPartial {
+		t.Fatalf("unknown SNMP binding should not erase SSH evidence: %v", ex.Coverage)
+	}
+	ex = extract(t, strings.Replace(text, "acl number 2002", "acl basic name MGMT\n rule 0 permit\n#\nacl number 2002", 1))
+	if ex.Posture.ACLs["2000"].Sources != nil || ex.Posture.ACLs["MGMT"].Sources != nil || ex.Coverage.Complete(baseline.FacetSSHACLSources) {
+		t.Fatal("duplicate alias authorized a source range")
 	}
 }

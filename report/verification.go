@@ -70,6 +70,8 @@ func (d Device) outcome(o assess.RuleOutcome) Status {
 	switch o.State {
 	case assess.RuleRan:
 		switch {
+		case d.RuleIncomplete(o.Rule):
+			return StatusIncomplete
 		case o.Rule == "line.vty_ssh_only" && d.Coverage.Status(baseline.FacetLine) == evidence.StatusPartial:
 			return StatusIncomplete
 		case o.Rule == "nac.dot1x" && d.WiredDeployment != nil:
@@ -190,4 +192,16 @@ func Observations(path string, checked []Device) backup.Observations {
 		out.Records = append(out.Records, record)
 	}
 	return out
+}
+
+// RuleIncomplete reports a partial source-range assessment even when another
+// binding on the same device has a confirmed violation.
+func (d Device) RuleIncomplete(id assess.RuleID) bool {
+	switch id {
+	case "service.ssh_acl":
+		return d.Coverage.Status(baseline.FacetSSHACLSources) == evidence.StatusPartial
+	case "snmp.community_acl":
+		return d.Coverage.Status(baseline.FacetSNMPACLSources) == evidence.StatusPartial
+	}
+	return false
 }

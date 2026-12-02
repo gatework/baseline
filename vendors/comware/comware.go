@@ -34,7 +34,9 @@ func New() *Extractor { return &Extractor{} }
 func (*Extractor) Vendor() string { return Name }
 
 // Facets returns the management dimensions this extractor supports.
-func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
+func (*Extractor) Facets() []evidence.Dimension {
+	return baseline.Facets()
+}
 
 // Dialect returns the Comware configuration dialect.
 func (*Extractor) Dialect() config.Dialect {
@@ -78,6 +80,7 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	}
 	x.finishWired()
 	x.finish()
+	x.boundACLs()
 	x.wirelessDomains()
 	if err := ctx.Err(); err != nil {
 		return baseline.Extraction{}, err

@@ -3,7 +3,10 @@ package comware
 import (
 	"cmp"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/netops/iface"
 	"github.com/gatework/netops/parse"
@@ -305,16 +308,77 @@ func (x *extraction) acl(n *parse.Node, w token.Words) {
 			rules++
 		}
 	}
+	a := baseline.ACL{Line: n.Line.Number, Rules: rules}
+	if basicIPv4ACL(w) {
+		var bad *parse.Node
+		a.Sources, bad = mgmt.SourceSet(n, true)
+		if bad != nil {
+			a.SourceUnknownLine = bad.Line.Number
+			x.unknown(bad, baseline.FacetACLSources)
+		}
+	} else {
+		a.SourceUnknownLine = n.Line.Number
+	}
+	// Multiple sections for one number or alias cannot be bound to a single reviewed definition.
 	for _, k := range keys {
-		a := baseline.ACL{Name: k, Rules: rules, Line: n.Line.Number}
-		if w.Prefix("acl", "basic") && len(w) == 3 {
-			var bad *parse.Node
-			a.Sources, bad = mgmt.SourceSet(n, true)
-			if bad != nil {
-				x.unknown(bad, baseline.FacetACL)
+		if old, ok := x.p.ACLs[k]; ok {
+			for alias, entry := range x.p.ACLs {
+				if entry.Line == old.Line {
+					x.p.ACLs[alias] = uncertainACL(entry, n.Line.Number)
+				}
+			}
+			a = uncertainACL(a, n.Line.Number)
+			x.unknown(n, baseline.FacetACLSources)
+		}
+	}
+	for _, k := range keys {
+		a.Name = k
+		x.p.ACLs[k] = a
+	}
+}
+
+func uncertainACL(a baseline.ACL, line int) baseline.ACL {
+	a.Sources = nil
+	a.SourceUnknownLine = line
+	return a
+}
+
+func basicIPv4ACL(w token.Words) bool {
+	if len(w) < 3 {
+		return false
+	}
+	rest := w.From(2)
+	if w.Prefix("acl", "basic") && len(rest) == 2 && rest[0] == "name" {
+		return true
+	}
+	n, err := strconv.Atoi(rest[0])
+	if err != nil || n < 2000 || n > 2999 || (w[1] != "basic" && w[1] != "number") {
+		return false
+	}
+	return len(rest) == 1 || len(rest) == 3 && rest[1] == "name"
+}
+
+func (x *extraction) boundACLs() {
+	seen := map[evidence.Dimension]map[int]bool{}
+	record := func(name string, facet evidence.Dimension) {
+		if line := x.p.ACLs[name].SourceUnknownLine; line > 0 && !seen[facet][line] {
+			if seen[facet] == nil {
+				seen[facet] = map[int]bool{}
+			}
+			seen[facet][line] = true
+			x.tally.Unrecognized(facet, line, "acl")
+		}
+	}
+	if x.p.Services.SSH.State.Enabled() && x.p.SSHAccess() != baseline.AccessUnavailable {
+		record(x.p.Services.SSH.ACL, baseline.FacetSSHACLSources)
+		for _, l := range x.p.LinesOf(baseline.LineVTY) {
+			if l.Usable() && l.Allows("ssh") {
+				record(l.ACL, baseline.FacetSSHACLSources)
 			}
 		}
-		x.p.ACLs[k] = a
+	}
+	for _, c := range x.p.SNMP.Communities {
+		record(c.ACL, baseline.FacetSNMPACLSources)
 	}
 }
 

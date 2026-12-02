@@ -142,7 +142,13 @@ func serverList(in Input, kind string, servers []baseline.Server, fix string) ([
 					actual = append(actual, key)
 				}
 			}
-			return serverFindings(p, device(p).Child(kind, "servers"), firstLine(servers), fix, spec, actual), nil
+			findings := serverFindings(p, device(p).Child(kind, "servers"), firstLine(servers), fix, spec, actual)
+			for i := range findings {
+				for _, s := range servers {
+					findings[i].Evidence = appendLines(findings[i].Evidence, p, s.Line, s.PortLine, s.SourceLine)
+				}
+			}
+			return findings, nil
 		}
 	}
 	return serverFindings(p, device(p).Child(kind, "servers"), firstLine(servers), fix, spec, baseline.Hosts(servers)), nil

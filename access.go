@@ -198,8 +198,9 @@ func (a ACL) SourceRestricted() bool {
 
 // ACL holds a named or numbered access list and any evaluated IPv4 source set.
 type ACL struct {
-	Sources *netipx.IPSet `json:"-"`
-	Name    string        `json:"name"`
-	Rules   int           `json:"rules"`
-	Line    int           `json:"line,omitempty"`
+	SourceUnknownLine int           `json:"source_unknown_line,omitempty"` // first line preventing proof of effective sources
+	Sources           *netipx.IPSet `json:"-"`
+	Name              string        `json:"name"`
+	Rules             int           `json:"rules"`
+	Line              int           `json:"line,omitempty"`
 }

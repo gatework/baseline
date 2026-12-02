@@ -34,7 +34,7 @@ func New() *Extractor { return &Extractor{} }
 func (*Extractor) Vendor() string { return Name }
 
 // Facets returns the management dimensions this extractor supports.
-func (*Extractor) Facets() []evidence.Dimension { return baseline.Facets() }
+func (*Extractor) Facets() []evidence.Dimension { return baseline.CoreFacets() }
 
 // Dialect returns the Cisco configuration dialect.
 func (*Extractor) Dialect() config.Dialect {

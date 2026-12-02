@@ -39,19 +39,7 @@ func SourceSet(n *parse.Node, comware bool) (*netipx.IPSet, *parse.Node) {
 			continue
 		}
 		action := w.At(0)
-		if action != "permit" && action != "deny" {
-			return nil, c
-		}
-		w = w.From(1)
-		if comware && w.At(0) == "source" {
-			if len(w) < 2 {
-				return nil, c
-			}
-			w = w.From(1)
-		} else if comware && len(w) > 0 {
-			return nil, c
-		}
-		prefix, ok := sourcePrefix(w, comware)
+		prefix, ok := rulePrefix(w, comware)
 		if !ok {
 			return nil, c
 		}
@@ -72,6 +60,27 @@ func SourceSet(n *parse.Node, comware bool) (*netipx.IPSet, *parse.Node) {
 	return effective, nil
 }
 
+func rulePrefix(w token.Words, comware bool) (netip.Prefix, bool) {
+	// Comware logging records hits without changing the predicate.
+	if comware && len(w) > 1 && w[len(w)-1] == "logging" {
+		w = w[:len(w)-1]
+	}
+	action := w.At(0)
+	if action != "permit" && action != "deny" {
+		return netip.Prefix{}, false
+	}
+	w = w.From(1)
+	if comware && w.At(0) == "source" {
+		if len(w) < 2 {
+			return netip.Prefix{}, false
+		}
+		w = w.From(1)
+	} else if comware && len(w) > 0 {
+		return netip.Prefix{}, false
+	}
+	return sourcePrefix(w, comware)
+}
+
 func sourcePrefix(w token.Words, comware bool) (netip.Prefix, bool) {
 	// IOS log records matches without changing the source predicate.
 	if !comware && len(w) > 1 && w[len(w)-1] == "log" {
@@ -88,6 +97,9 @@ func sourcePrefix(w token.Words, comware bool) (netip.Prefix, bool) {
 		return netip.Prefix{}, false
 	}
 	if len(w) == 1 && !comware {
+		return netip.PrefixFrom(addr, 32), true
+	}
+	if comware && len(w) == 2 && w[1] == "0" {
 		return netip.PrefixFrom(addr, 32), true
 	}
 	mask, err := netip.ParseAddr(w.At(1))

@@ -22,10 +22,19 @@ const (
 	FacetWiredPorts      evidence.Dimension = "wired_ports"    // per-port inventory and authentication observations
 	FacetTelnet          evidence.Dimension = "telnet_state"
 	FacetACL             evidence.Dimension = "acl"
+	// Comware distinguishes a registered ACL from proof of its effective source range.
+	FacetACLSources     evidence.Dimension = "acl_sources"
+	FacetSSHACLSources  evidence.Dimension = "ssh_acl_sources"
+	FacetSNMPACLSources evidence.Dimension = "snmp_acl_sources"
 )
 
 // Facets returns every facet in report order.
 func Facets() []evidence.Dimension {
+	return append(CoreFacets(), FacetACLSources, FacetSSHACLSources, FacetSNMPACLSources)
+}
+
+// CoreFacets returns the shared management dimensions independently of optional ACL source-range proof.
+func CoreFacets() []evidence.Dimension {
 	return []evidence.Dimension{
 		FacetAAA, FacetLogging, FacetNTP, FacetClock, FacetSNMP, FacetLine,
 		FacetService, FacetSSHAccess, FacetManagementPaths, FacetAccount, FacetNAC, FacetInterface, FacetWiredPorts, FacetVTYTransports, FacetTelnet, FacetACL,

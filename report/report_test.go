@@ -6,6 +6,7 @@ import (
 
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -77,5 +78,24 @@ func TestWiredRuleApplicabilityAndPartialResults(t *testing.T) {
 		if got := d.Status("nac.dot1x"); got != want {
 			t.Errorf("role %s: %s, want %s", role, got, want)
 		}
+	}
+}
+
+func TestUnknownACLBindingRetainsKnownViolation(t *testing.T) {
+	coverage, err := evidence.NewCoverage(map[evidence.Dimension]evidence.Status{baseline.FacetSNMPACLSources: evidence.StatusPartial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const snmp = "snmp.community_acl"
+	const ssh = "service.ssh_acl"
+	d := report.Device{Coverage: coverage, Rules: []assess.RuleOutcome{{Rule: snmp, State: assess.RuleRan}, {Rule: ssh, State: assess.RuleRan}}}
+	if d.Status(snmp) != report.StatusIncomplete || d.Status(ssh) != report.StatusPass {
+		t.Fatal("uncertain ACL evidence must affect only its bound service")
+	}
+	d.Results = []report.Result{{Finding: assess.Finding{Rule: snmp}}}
+	r := report.NewWithChecks(time.Time{}, []report.Check{{ID: snmp}}, []report.Device{d})
+	got := r.Devices[0]
+	if got.Status(snmp) != report.StatusFail || got.Verification.Compliance != report.Noncompliant || got.Verification.Complete {
+		t.Fatal("known violation and incomplete coverage must both survive reporting")
 	}
 }

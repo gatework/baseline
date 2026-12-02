@@ -46,6 +46,9 @@ func sourceACLDigest(in remediate.RenderInput) evidence.Digest {
 	}
 	dialect := platform(in.Device.Device.Vendor)
 	for _, id := range in.Rules {
+		if in.Device.RuleIncomplete(id) {
+			return ""
+		}
 		t, ok := in.Targets[id]
 		if !ok {
 			continue
