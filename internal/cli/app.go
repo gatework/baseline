@@ -144,7 +144,9 @@ func (a *app) root() *cobra.Command {
 	f.IntVar(&a.workers, "parallel", 0, flagWorkers)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("source", "live")
-	root.AddCommand(settings.Command(a.runtimeEnv(), settings.Schema[bootstrap.Config]))
+	root.AddCommand(settings.DocumentCommand(a.runtimeEnv(), func(_ context.Context, doc nboot.SettingsFile) error {
+		return bootstrap.ValidateSettings(doc, a.runtimeEnv())
+	}))
 	root.AddCommand(ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.cacheCmd(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	for _, child := range root.Commands() {
 		switch child.Name() {

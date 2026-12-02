@@ -40,14 +40,26 @@ func identity(d device.Device) rowIdentity { return rowIdentity{d.ID, d.Name, d.
 // NewDir describes a backup directory without reading it.
 func NewDir(root string) *Dir { return &Dir{root: root} }
 
-// Scan binds every manifest row to its own scan, including unavailable rows.
-func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
-	index, err := backup.Open(ctx, d.root)
+// OpenArchive reconciles the optional inventory with the planned device identities.
+func OpenArchive(ctx context.Context, root string) (*backup.Directory, error) {
+	index, err := backup.Open(ctx, root)
 	if err != nil {
 		return nil, err
 	}
 	inv, err := batchInventory(index.Root())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) {
+		return index, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return index.WithInventory(inv)
+}
+
+// Scan binds every manifest row to its own scan, including unavailable rows.
+func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
+	index, err := OpenArchive(ctx, d.root)
+	if err != nil {
 		return nil, err
 	}
 	records := index.Records()
@@ -56,12 +68,6 @@ func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
 		devices[i] = r.Device()
 		if !r.Host.IsValid() {
 			devices[i].ID = fmt.Sprintf("row-%d", i+1)
-		}
-	}
-	if inv != nil {
-		devices, err = collectedDevices(ctx, inv, devices)
-		if err != nil {
-			return nil, err
 		}
 	}
 	proof := index.Verification()

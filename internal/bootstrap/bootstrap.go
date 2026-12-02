@@ -117,6 +117,11 @@ func LoadSettings(ctx context.Context, explicit string, environ map[string]strin
 	if err != nil {
 		return Config{}, err
 	}
+	return parseSettings(document, env)
+}
+
+func parseSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) (Config, error) {
+	home := env.Home
 	var c Config
 	if document.Path != "" {
 		if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
@@ -133,6 +138,29 @@ func LoadSettings(ctx context.Context, explicit string, environ map[string]strin
 	return c, nil
 }
 
+// ValidateSettings checks naming and policy against the same catalogs used for checks.
+func ValidateSettings(doc nbootstrap.SettingsFile, env nbootstrap.Env) error {
+	c, err := parseSettings(doc, env)
+	if err != nil {
+		return err
+	}
+	if _, err = c.namingRules(); err != nil {
+		return nbootstrap.FieldError("naming")
+	}
+	pol, err := LoadPolicy(c.Policy)
+	if err != nil {
+		return nbootstrap.FieldError("policy")
+	}
+	cat, err := Catalog(pol)
+	if err != nil {
+		return nbootstrap.FieldError("policy")
+	}
+	if err = pol.Validate(cat.IDs()); err != nil {
+		return nbootstrap.FieldError("policy")
+	}
+	return nil
+}
+
 // App is the wired application.
 type App struct {
 	// Observations returns the evidence used by checked devices, or verifies
@@ -142,6 +170,15 @@ type App struct {
 	Catalog      *assess.Catalog[*baseline.Posture]
 	Policy       *policy.Policy
 	Naming       *inventory.Naming
+}
+
+// ArchivedObservations verifies a complete batch, including unidentifiable selections.
+func ArchivedObservations(ctx context.Context, root string) (backup.Observations, error) {
+	d, err := source.OpenArchive(ctx, root)
+	if err != nil {
+		return backup.Observations{}, err
+	}
+	return d.VerifiedObservations(ctx, nil)
 }
 
 // Build wires the application for c. An empty policy path uses the empty

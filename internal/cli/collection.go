@@ -79,11 +79,10 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 		}
 	}
 	if sel.Empty() {
-		idx, err := backup.Open(ctx, c.Source)
+		status, err := bootstrap.ArchivedObservations(ctx, c.Source)
 		if err != nil {
 			return backup.Observations{}, fmt.Errorf("%w：无法读取配置备份，请先运行 baseline collect：%w", errRuntime, err)
 		}
-		status, err := idx.VerifiedObservations(ctx, nil)
 		return status, runError(err)
 	}
 	app, err := bootstrap.Build(c, slog.New(slog.DiscardHandler))

@@ -39,6 +39,27 @@ func runStreams(t *testing.T, args ...string) (int, string, string) {
 	return code, out.String(), errOut.String()
 }
 
+func TestValidatePolicyAndNamingFromSelectedDocument(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "baseline.yml")
+	policy := filepath.Join(dir, "policy.yml")
+	for _, tc := range []struct {
+		doc, rules string
+		code       int
+	}{{"policy: policy.yml", "layers: []", 0}, {"policy: policy.yml", "unexpected_option: value", 2}, {"policy: {unexpected_option: value}", "", 2}, {"naming: {pattern: '['}", "", 2}} {
+		if err := os.WriteFile(settings, []byte(tc.doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(policy, []byte(tc.rules), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, out := run(t, "settings", "validate", settings)
+		if code != tc.code {
+			t.Fatalf("%s: %d %s", tc.doc, code, out)
+		}
+	}
+}
+
 func TestRun_check(t *testing.T) {
 	t.Parallel()
 	code, out := run(t, "check", "-c", "", "-s", fixtures, "--select", "LAB1-*", "--fail-on", "high")
