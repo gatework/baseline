@@ -6,6 +6,7 @@ import (
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/evidence"
 
+	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
 )
 
@@ -70,5 +71,33 @@ func TestSummaryAndEffectivePriority(t *testing.T) {
 	p := r.Priorities()
 	if len(p) != 1 || p[0].Severity != assess.SeverityCritical || p[0].Devices != 2 || p[0].Findings != 4 {
 		t.Fatal(p)
+	}
+}
+
+func TestWiredSummaryCountsObservedDeployment(t *testing.T) {
+	t.Parallel()
+	const rule = "nac.dot1x"
+	r := report.Report{
+		Checks: []report.Check{{ID: rule}},
+		Devices: []report.Device{
+			{WiredDeployment: &baseline.WiredDeployment{Configuration: baseline.WiredOff}},
+			{WiredDeployment: &baseline.WiredDeployment{Configuration: baseline.WiredGlobalOnly}},
+			{WiredDeployment: &baseline.WiredDeployment{Configuration: baseline.WiredInterfacesOnly, LocalReadyPorts: 3}},
+			{WiredDeployment: &baseline.WiredDeployment{Configuration: baseline.WiredConfigured}},
+			{WiredDeployment: &baseline.WiredDeployment{Configuration: baseline.WiredConfigured, LocalReadyPorts: 2},
+				Rules: []assess.RuleOutcome{{Rule: rule, State: assess.RuleDisabled}}},
+			{Wired: baseline.WiredSwitch}, // Older reports lack a deployment observation.
+			{Wired: baseline.WiredOther},
+			{Error: "read_failed"},
+		},
+	}
+	want := report.WiredSummary{Off: 1, GlobalOnly: 1, InterfacesOnly: 1, Configured: 2, Unknown: 1,
+		NotApplicable: 1, Unavailable: 1, ReadyDevices: 1, ReadyPorts: 2}
+	if got := r.Summary().Wired; got == nil || *got != want {
+		t.Fatalf("wired summary = %+v, want %+v", got, want)
+	}
+	r.Checks = []report.Check{{ID: "ntp.servers"}}
+	if got := r.Summary().Wired; got != nil {
+		t.Fatalf("unrequested wired summary = %+v", got)
 	}
 }
