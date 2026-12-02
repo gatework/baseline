@@ -1,0 +1,315 @@
+package deploy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/secret"
+
+	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/remediate"
+)
+
+type testDevice struct {
+	config        string
+	accepted      bool
+	failSend      bool
+	failSave      bool
+	saved         bool
+	saves, writes int
+}
+
+func (d *testDevice) Config(context.Context) (string, error) { return d.config, nil }
+func (d *testDevice) Save(context.Context) error {
+	d.saves++
+	if d.failSave {
+		return errors.New("save unconfirmed")
+	}
+	d.saved = true
+	return nil
+}
+func (d *testDevice) Apply(_ context.Context, lines []change.Command) (Ack, error) {
+	d.writes++
+	if d.failSend {
+		return Ack{Accepted: 0}, errors.New("lost acknowledgement")
+	}
+	d.config = "after"
+	d.accepted = true
+	return Ack{Accepted: len(lines)}, nil
+}
+func testPlan() remediate.Plan {
+	p := remediate.Plan{Schema: 1}
+	for _, ip := range []string{"192.0.2.11", "192.0.2.12"} {
+		d := device.Device{ID: ip, Name: "switch", Mgmt: netip.MustParseAddr(ip), Vendor: "h3c"}
+		a := remediate.Action{Rules: []assess.RuleID{"ntp.servers"}, Status: remediate.Ready, Subject: "device:switch", Stages: []remediate.Stage{{Name: "add_targets", Commands: change.Commands("ntp-service unicast-server 192.0.2.200"), Verify: "ntp_sync", Rollback: change.Commands("undo ntp-service unicast-server 192.0.2.200")}}}
+		p.Devices = append(p.Devices, remediate.DevicePlan{Device: d, Vendor: "comware", SourceDigest: evidence.DigestString("before"), PolicyDigest: evidence.DigestString("policy"), Actions: []remediate.Action{a}})
+		p.Waves = append(p.Waves, []string{ip})
+	}
+	return seal(p)
+}
+func seal(p remediate.Plan) remediate.Plan {
+	p.Digest = ""
+	b, _ := json.Marshal(p)
+	p.Digest = string(evidence.DigestOf(b))
+	return p
+}
+func harness(t *testing.T, p remediate.Plan) (Options, map[string]*testDevice) {
+	t.Helper()
+	devs := map[string]*testDevice{}
+	for _, d := range p.Devices {
+		devs[d.Device.ID] = &testDevice{config: "before"}
+	}
+	opt := Options{StateDir: t.TempDir(), Confirm: p.Digest,
+		Assess: func(_ context.Context, _ remediate.DevicePlan, _ remediate.Action, config string) (bool, error) {
+			return config == "after", nil
+		},
+		Probe: func(_ context.Context, r ProbeRequest) error {
+			if r.Phase == "persisted" && !devs[r.Device.ID].saved {
+				return errors.New("not persisted")
+			}
+			return nil
+		},
+		Open: OpenSession{Authorize: func(device.Device) error { return nil }, Open: func(ctx context.Context, d device.Device, fn func(context.Context, Session) error) (error, error) {
+			return fn(ctx, devs[d.ID]), nil
+		}},
+	}
+	return opt, devs
+}
+func TestCanaryStopsAndUncertainIsNeverRepeated(t *testing.T) {
+	p := testPlan()
+	opt, ds := harness(t, p)
+	first := ds[p.Devices[0].Device.ID]
+	next := ds[p.Devices[1].Device.ID]
+	first.failSend = true
+	r, err := Run(t.Context(), p, opt)
+	if err == nil || !r.Deployment.Stopped || len(r.Deployment.Pending) != 1 || first.writes != 1 || next.writes != 0 || first.saves != 0 {
+		t.Fatalf("unexpected failed run: %+v %v", r, err)
+	}
+	first.failSend = false
+	_, err = Run(t.Context(), p, opt)
+	if err == nil || first.writes != 1 {
+		t.Fatal("resent an unresolved native block", err)
+	}
+	opt.VerifyOnly = true
+	verified, err := Run(t.Context(), p, opt)
+	if err == nil || !verified.Devices[p.Devices[0].Device.ID].Restored || first.writes != 1 || first.saves != 0 {
+		t.Fatal("original live state could not be reconciled without resending", verified, err)
+	}
+	opt.VerifyOnly = false
+	if _, err := Run(t.Context(), p, opt); err != nil || first.writes != 2 || next.writes != 1 {
+		t.Fatal("reconciled original state blocked an explicit new run", err)
+	}
+
+}
+func TestVerifyAndBoundRecovery(t *testing.T) {
+	p := testPlan()
+	opt, ds := harness(t, p)
+	r, err := Run(t.Context(), p, opt)
+	if err != nil {
+		t.Fatal(r, err)
+	}
+	id := p.Devices[0].Device.ID
+	first := ds[id]
+	if first.saves != 1 || !r.Devices[id].BusinessVerified || !r.Devices[id].Persisted {
+		t.Fatal(r.Devices[id])
+	}
+	opt.VerifyOnly = true
+	rep, err := Run(t.Context(), p, opt)
+	if err != nil {
+		t.Fatal(rep, err)
+	}
+	rec := rep.Devices[id].Recovery
+	if rec == nil || rec.Before != evidence.DigestString(first.config) || len(rec.Commands) != 1 || first.writes != 1 || first.saves != 1 {
+		t.Fatalf("recovery or read-only check failed: %+v", rep)
+	}
+	first.config = "unrelated drift"
+	rep, err = Run(t.Context(), p, opt)
+	if err == nil || rep.Devices[id].Recovery != nil || first.writes != 1 || first.saves != 1 {
+		t.Fatal("stale recovery or verify mutated device")
+	}
+}
+func TestBusinessFailureBlocksSaveAndNextWave(t *testing.T) {
+	p := testPlan()
+	opt, ds := harness(t, p)
+	next := ds[p.Devices[1].Device.ID]
+	opt.Probe = func(_ context.Context, r ProbeRequest) error {
+		if r.Phase == "verify" {
+			return errors.New("no synchronised peer")
+		}
+		return nil
+	}
+	r, err := Run(t.Context(), p, opt)
+	if err == nil || r.Devices[p.Devices[0].Device.ID].Persisted || next.writes != 0 {
+		t.Fatal(r, err)
+	}
+}
+func TestCredentialBindingAndInjection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.json")
+	if err := os.WriteFile(path, []byte(`{"monitor@1":"test-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := testPlan()
+	a := &p.Devices[0].Actions[0]
+	a.Targets = map[assess.RuleID]remediate.Target{"ntp.servers": {CredentialRef: "monitor@1"}}
+	cmd := change.Command{Text: "key {{secret:monitor@1}}", Sensitive: true}
+	a.Stages[0].Commands = []change.Command{cmd}
+	p = seal(p)
+	state := t.TempDir()
+	if err := BindCredentials(t.Context(), p, state, path); err != nil {
+		t.Fatal(err)
+	}
+	provider := BoundFileResolver(path, state, p.Digest)
+	got, err := resolveCommands(t.Context(), provider, []change.Command{cmd})
+	if err != nil || got[0].Text != "key test-token" || !got[0].Sensitive {
+		t.Fatal("original generation not bound", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"monitor@1":"new-value"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider(t.Context(), "monitor@1"); err == nil {
+		t.Fatal("version changed without review")
+	}
+	if err := BindCredentials(t.Context(), p, state, path); !errors.Is(err, ErrCredentialsUnbound) {
+		t.Fatal("original approval rebound", err)
+	}
+	bad := func(context.Context, string) (string, error) { return "x\nquit", nil }
+	if _, err := resolveCommands(t.Context(), bad, []change.Command{cmd}); err == nil {
+		t.Fatal("accepted non-token secret")
+	}
+}
+func TestProbeCommandRejectsOversizedOrAmbiguousEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe")
+	for _, output := range []string{`{"ok":true}`, `{"ok":false}`, `{"ok":true}{}`, "large"} {
+		body := "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" + output + "'\n"
+		if output == "large" {
+			body = "#!/bin/sh\ncat >/dev/null\nprintf '%5000s' x\n"
+		}
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		err := ProbeCommand(path)(t.Context(), ProbeRequest{Phase: "verify"})
+		if (err == nil) != slices.Contains([]string{`{"ok":true}`}, output) {
+			t.Fatalf("unexpected probe %q: %v", output, err)
+		}
+	}
+}
+
+// Migration checks must correlate a secret (never serialized) with the exact
+// reviewed community declaration, even with multiple communities on the box.
+func TestCommunityMigrationIdentityAndPollGate(t *testing.T) {
+	for _, scenario := range []string{"verified", "original_mismatch", "replacement_exists", "poll_failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			p := testPlan()
+			p.Devices = p.Devices[:1]
+			p.Waves = p.Waves[:1]
+			a := &p.Devices[0].Actions[0]
+			a.Rules = []assess.RuleID{"snmp.write_community"}
+			a.Lines = []int{7}
+			a.Subject = "device:switch/snmp-community-ref:line-7"
+			tgt := remediate.Target{Approved: true, CredentialRef: "monitor@new", PreviousCredentialRef: "monitor@old", ACL: "2001"}
+			a.Targets = map[assess.RuleID]remediate.Target{a.Rules[0]: tgt}
+			a.Stages = []remediate.Stage{
+				{Name: "add_monitoring_credential", Verify: "snmp_poll", Commands: []change.Command{{Text: "snmp-agent community read simple {{secret:monitor@new}} acl 2001", Sensitive: true}}},
+				{Name: "retire_monitoring_credential", Verify: "snmp_poll", Commands: []change.Command{{Text: "undo snmp-agent community {{secret:monitor@old}}", Sensitive: true}}},
+			}
+			p = seal(p)
+			opt, _ := harness(t, p)
+			initial := baseline.Community{Line: 7, Write: true, Name: secret.New("orig-private")}
+			target := baseline.Community{Line: 8, ACL: "2001", Name: secret.New("new-private")}
+			if scenario == "original_mismatch" {
+				initial.Line = 9
+			}
+			native := &migrationDevice{testDevice: testDevice{config: "before"}}
+			opt.Open.Open = func(ctx context.Context, _ device.Device, fn func(context.Context, Session) error) (error, error) {
+				return fn(ctx, native), nil
+			}
+			opt.Open.Communities = func(_ context.Context, _ device.Device, text string) ([]baseline.Community, error) {
+				switch text {
+				case "before":
+					if scenario == "replacement_exists" {
+						return []baseline.Community{initial, target}, nil
+					}
+					return []baseline.Community{initial}, nil
+				case "prepared":
+					return []baseline.Community{initial, target}, nil
+				default:
+					return []baseline.Community{target}, nil
+				}
+			}
+			opt.CheckCommunity = func(context.Context, device.Device, secret.Secret) error { return nil }
+			opt.Resolve = func(_ context.Context, name string) (string, error) {
+				if name == "monitor@old" {
+					return "orig-private", nil
+				}
+				return "new-private", nil
+			}
+			opt.Assess = func(_ context.Context, _ remediate.DevicePlan, a remediate.Action, _ string) (bool, error) {
+				return a.VerifiedCommunityLine == 8, nil
+			}
+			opt.Probe = func(_ context.Context, p ProbeRequest) error {
+				if p.Phase == "verify" && scenario == "poll_failed" {
+					return errors.New("no poll")
+				}
+				return nil
+			}
+			r, err := Run(t.Context(), p, opt)
+			sent := 0
+			switch scenario {
+			case "verified":
+				sent = 2
+			case "poll_failed":
+				sent = 1
+			}
+			if (err == nil) != (scenario == "verified") || native.writes != sent || native.saved != (scenario == "verified") {
+				t.Fatalf("run error %v, expected %d stages, got %+v", err, sent, r)
+			}
+			body, _ := json.Marshal(r)
+			if bytes.Contains(body, []byte("-private")) {
+				t.Fatal("credential leaked into receipt")
+			}
+		})
+	}
+}
+
+type migrationDevice struct{ testDevice }
+
+func (d *migrationDevice) Apply(_ context.Context, c []change.Command) (Ack, error) {
+	d.writes++
+	if d.writes == 1 {
+		d.config = "prepared"
+	} else {
+		d.config = "after"
+	}
+	return Ack{Accepted: len(c)}, nil
+}
+
+func TestSaveOnlyRecoveryRequiresPositiveBusinessAndUnchangedReadback(t *testing.T) {
+	p := testPlan()
+	opt, ds := harness(t, p)
+	first := ds[p.Devices[0].Device.ID]
+	first.failSave = true
+	if _, err := Run(t.Context(), p, opt); err == nil || first.writes != 1 || first.saved {
+		t.Fatal("failed save advanced run", err)
+	}
+	first.failSave = false
+	opt.VerifyOnly = true
+	if _, err := Run(t.Context(), p, opt); err == nil || first.saves != 1 || first.writes != 1 {
+		t.Fatal("read-only verification attempted to persist", err)
+	}
+	opt.VerifyOnly = false
+	r, err := Run(t.Context(), p, opt)
+	if err != nil || !first.saved || first.saves != 2 || first.writes != 1 {
+		t.Fatal("apply did not perform save-only recovery", r, err)
+	}
+}

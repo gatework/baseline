@@ -127,6 +127,8 @@ func (x *extraction) portAuth(i *baseline.Interface, domains *[2]baseline.NACDom
 		idx := 0
 		if w.At(0) == "mac-authentication" {
 			idx = 1
+		} else {
+			i.Dot1xDomain = i.Domain
 		}
 		domains[idx] = baseline.NACDomain{Domain: i.Domain, Line: line}
 	default:
@@ -262,6 +264,7 @@ func (x *extraction) finishWired() {
 		p.NAC.Wired = baseline.WiredUnknown
 	}
 	if x.securityLine != 0 {
+		p.NAC.PortSecurity = true
 		p.NAC.Dot1x, p.NAC.MACAuth = x.securityDot1x, x.securityMAC
 		p.NAC.Dot1xUnknown = x.securityUnknown && !x.securityDot1x
 		p.NAC.Dot1xLine, p.NAC.Line = x.securityLine, x.securityLine

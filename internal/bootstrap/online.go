@@ -69,15 +69,7 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 	if c.Inventory == "" {
 		return nil, Collection{}, errors.New("在线采集需要 --inventory 或设置 inventory")
 	}
-	creds, err := env.LoadCredentials(ctx, c.settingsPath, envFile, disabled)
-	if err != nil {
-		return nil, Collection{}, err
-	}
-	tr, err := ssh.New(ssh.Options{HostKeys: ssh.Strict, KnownHosts: c.SSH.KnownHosts})
-	if err != nil {
-		return nil, Collection{}, err
-	}
-	d, err := connector.NewDialerFromEnv(connector.Options{Transport: tr, Port: int(c.SSH.Port), Registry: drivers.Builtin(), Recorder: record.Disabled()}, creds)
+	d, err := deviceDialer(ctx, c, env, envFile, disabled, connector.IdentityOff)
 	if err != nil {
 		return nil, Collection{}, err
 	}
@@ -216,4 +208,16 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 		}
 	}
 	return app, result, nil
+}
+
+func deviceDialer(ctx context.Context, c Config, env nboot.Env, envFile string, disabled bool, identity connector.IdentityPolicy) (*connector.Dialer, error) {
+	creds, err := env.LoadCredentials(ctx, c.settingsPath, envFile, disabled)
+	if err != nil {
+		return nil, err
+	}
+	tr, err := ssh.New(ssh.Options{HostKeys: ssh.Strict, KnownHosts: c.SSH.KnownHosts})
+	if err != nil {
+		return nil, err
+	}
+	return connector.NewDialerFromEnv(connector.Options{Transport: tr, Port: int(c.SSH.Port), Registry: drivers.Builtin(), Recorder: record.Disabled(), Identity: identity}, creds)
 }

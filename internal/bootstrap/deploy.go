@@ -1,0 +1,126 @@
+package bootstrap
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"maps"
+	"strings"
+
+	"github.com/gatework/net-connector/connector"
+	nboot "github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/config"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/parse"
+
+	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/deploy"
+	"github.com/gatework/baseline/remediate"
+	"github.com/gatework/baseline/vendors"
+)
+
+// OpenDeploy assembles the write transport using current inventory and strict
+// host identity checks. Plan metadata alone never authorizes a connection.
+func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, disabled bool) (deploy.OpenSession, error) {
+	var out deploy.OpenSession
+	if c.Inventory == "" {
+		return out, errors.New("deploy: current inventory required")
+	}
+	rules, err := c.namingRules()
+	if err != nil {
+		return out, err
+	}
+	targets, err := selected(ctx, c, rules.Classify, device.Selector{})
+	if err != nil {
+		return out, err
+	}
+	inv := make(map[string]device.Device, len(targets))
+	for _, d := range targets {
+		inv[d.ID] = d.Normalize()
+	}
+	dial, err := deviceDialer(ctx, c, env, envFile, disabled, connector.IdentityEnforce)
+	if err != nil {
+		return out, err
+	}
+	readbackPorts(&out, c.Vendors)
+	out.Authorize = func(d device.Device) error {
+		known, ok := inv[d.ID]
+		platform := cmp.Or(d.Platform, d.Vendor)
+		if !ok || known.Mgmt != d.Mgmt || known.Name == "" || !strings.EqualFold(known.Name, d.Name) || known.Platform != platform ||
+			known.Vendor != d.Vendor || known.Model != d.Model || known.Version != d.Version || known.Site != d.Site || known.Role != d.Role || !maps.Equal(known.Labels, d.Labels) {
+			return errors.New("deploy: reviewed device identity or policy scope differs from inventory")
+		}
+		return nil
+	}
+	out.Open = func(ctx context.Context, d device.Device, fn func(context.Context, deploy.Session) error) (error, error) {
+		if err := out.Authorize(d); err != nil {
+			return err, nil
+		}
+		return dial.Open(ctx, inv[d.ID], func(ctx context.Context, s *connector.Session) error { return fn(ctx, &nativeSession{Session: s}) })
+	}
+	return out, nil
+}
+
+type nativeSession struct {
+	*connector.Session
+	observed evidence.Digest
+}
+
+func (s *nativeSession) Config(ctx context.Context) (string, error) {
+	text, err := s.Session.Config(ctx)
+	if err == nil {
+		s.observed = evidence.DigestString(text)
+	}
+	return text, err
+}
+
+func (s *nativeSession) Apply(ctx context.Context, lines []change.Command) (deploy.Ack, error) {
+	var ack deploy.Ack
+	apply := func() error {
+		result, err := s.Session.Apply(ctx, connector.ConfigSet{Lines: lines, OnError: connector.StopOnError})
+		ack = deploy.Ack{Accepted: len(result.Lines) - result.Rejected, Committed: err == nil && result.Commit != nil && result.Saved}
+		return err
+	}
+	var err error
+	if s.Driver().Platform() == "palo_alto" {
+		err = withCandidate(ctx, s.Session, s.observed, s.Device().Version, apply)
+	} else {
+		err = apply()
+	}
+	return ack, err
+}
+
+func readbackPorts(out *deploy.OpenSession, aliases map[string]string) {
+	registry := vendors.New(aliases)
+	out.Fingerprint = func(ctx context.Context, d device.Device, text string) (evidence.Digest, error) {
+		x, ok := registry.For(d, text)
+		if !ok {
+			return "", errors.New("deploy: unknown platform")
+		}
+		doc, err := config.Parse(ctx, text, x.Dialect(), parse.Limits{})
+		if err != nil {
+			return "", err
+		}
+		return remediate.StateFingerprint(ctx, d, doc)
+	}
+	out.Communities = func(ctx context.Context, d device.Device, text string) ([]baseline.Community, error) {
+		x, ok := registry.For(d, text)
+		if !ok {
+			return nil, errors.New("deploy: unknown platform")
+		}
+		doc, err := config.Parse(ctx, text, x.Dialect(), parse.Limits{})
+		if err != nil {
+			return nil, err
+		}
+		ex, err := x.Extract(ctx, d, doc)
+		if err != nil {
+			return nil, err
+		}
+		if !ex.Coverage.Complete(baseline.FacetSNMP) {
+			return nil, errors.New("deploy: incomplete community evidence")
+		}
+		return ex.Posture.SNMP.Communities, nil
+	}
+}

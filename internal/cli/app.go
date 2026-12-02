@@ -136,12 +136,12 @@ func (a *app) root() *cobra.Command {
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("source", "live")
 	root.AddCommand(settings.Command(a.runtimeEnv(), settings.Schema[bootstrap.Config]))
-	root.AddCommand(ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.cacheCmd(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	root.AddCommand(a.remediateCmd(), ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.cacheCmd(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	for _, child := range root.Commands() {
 		switch child.Name() {
 		case "collection", "cache", "collect", "survey":
 			child.GroupID = "data"
-		case "report", "check", "checks", "coverage", "explain":
+		case "report", "check", "checks", "coverage", "explain", "remediate":
 			child.GroupID = "audit"
 		}
 	}

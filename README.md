@@ -4,6 +4,8 @@
 
 3A（TACACS+/RADIUS、方法列表、命令授权与计费、主备服务器）· syslog · NTP（含主备次序）· 时区 · SNMP · VTY/Console · 管理服务（Telnet/HTTP/SSHv1）与 SSH ACL · 本地账户 · 802.1X/MAC 认证 · 接口 · 厂商最佳实践。
 
+从检查结果生成逐设备脚本、审批后分批下发和回读验证，见[配置修复操作手册](docs/remediation.md)。
+
 ## 快速开始
 
 ```sh

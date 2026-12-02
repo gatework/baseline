@@ -43,8 +43,10 @@ type Interface struct {
 	Dot1x          bool `json:"dot1x,omitempty"`
 	MACAuth        bool `json:"mac_auth,omitempty"`
 	// Domain is the authentication domain forced on the port, if any.
-	Domain     string `json:"domain,omitempty"`
-	LoopDetect bool   `json:"loop_detect,omitempty"`
+	Domain string `json:"domain,omitempty"`
+	// Dot1xDomain is the explicit port domain for 802.1X, independent of MAC authentication.
+	Dot1xDomain string `json:"dot1x_domain,omitempty"`
+	LoopDetect  bool   `json:"loop_detect,omitempty"`
 	// Member reports membership of an aggregate.
 	Member          bool          `json:"member,omitempty"`
 	Aggregation     AggregateAuth `json:"aggregation,omitempty"`
@@ -68,6 +70,8 @@ func (i Interface) EndHost() bool {
 // NAC is the network access control (802.1X and MAC authentication)
 // configuration.
 type NAC struct {
+	// PortSecurity indicates that port modes control authenticators instead of standalone 802.1X.
+	PortSecurity bool          `json:"port_security,omitempty"`
 	Wired        WiredRole     `json:"wired,omitempty"`
 	Aggregation  AggregateAuth `json:"aggregation,omitempty"`
 	Dot1xLine    int           `json:"dot1x_line,omitempty"`

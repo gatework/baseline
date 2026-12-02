@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -121,7 +122,15 @@ func TestCheckReciprocalSwitchLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	observations = make(map[string][]baseline.Interface)
-	rep, err := r.Check(t.Context(), sel)
+	var observed []report.Device
+	rep, err := r.CheckWithEvents(t.Context(), sel, batch.Events[report.Device]{Finished: func(result batch.Result[report.Device]) {
+		mu.Lock()
+		observed = append(observed, result.Value)
+		mu.Unlock()
+	}})
+	if len(observed) != len(rep.Devices) || slices.ContainsFunc(observed, func(d report.Device) bool { return d.Device.ID == "" }) {
+		t.Fatal("progress received an incomplete device result")
+	}
 	if err != nil || rep.Source.Selected != 1 || st.scans.Load() != 1 {
 		t.Fatalf("select: selected %d scans %d err %v", rep.Source.Selected, st.scans.Load(), err)
 	}

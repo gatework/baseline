@@ -1,0 +1,55 @@
+#
+ version 7.1.070, Release 6351P06
+#
+ sysname LAB-EDGE
+#
+ ssh server enable
+#
+ dot1x
+#
+interface GigabitEthernet1/0/1
+ port access vlan 20
+ dot1x
+ dot1x mandatory-domain users
+ mac-authentication domain mac-users
+#
+interface GigabitEthernet1/0/2
+ port access vlan 20
+ shutdown
+#
+ ntp-service enable
+ ntp-service unicast-server 198.51.100.10
+#
+ info-center loghost 198.51.100.22 port 5141
+#
+acl basic 2000
+ rule 0 permit source 192.0.2.0 0.0.0.255
+#
+ snmp-agent community write public
+#
+radius scheme rad
+ primary authentication 198.51.100.200
+ key authentication simple EXAMPLEONLY
+#
+hwtacacs scheme admin-aaa
+ primary authentication 198.51.100.201
+ key authentication simple EXAMPLEONLY
+#
+domain users
+ authentication lan-access radius-scheme rad
+#
+domain mgmt
+ authentication login hwtacacs-scheme admin-aaa local
+#
+ domain default enable mgmt
+#
+local-user admin class manage
+ password hash EXAMPLEONLY
+ service-type ssh terminal
+ authorization-attribute user-role network-admin
+#
+line vty 0 4
+ authentication-mode scheme
+ protocol inbound all
+#
+return

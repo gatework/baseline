@@ -1,0 +1,64 @@
+# 配置修复操作手册
+
+从检查报告选择规则和设备，生成逐对象修复计划。计划记录原备份摘要、配置行、策略、命令顺序、验证要求和批次。调查入口是 `baseline remediate capabilities`，显示各库存平台的检查、脚本、自动下发和配置回读能力。每条计划还会校验本机型号、原生声明、豁免及证据完整性。
+
+## 生成与审阅
+
+```sh
+baseline check --settings baseline.yml --source backups --json > report.json
+baseline remediate plan --settings baseline.yml --source backups --report report.json \
+  --select site=LAB1 --check ntp.servers -o work/ntp
+baseline remediate show --plan work/ntp --export work/scripts
+```
+
+`-o` 和 `--export` 指定新目录。每台有待处理事项的设备都有一份 `review.txt`。有原生命令的阶段另存为独立的 `.cli` 文件，先进入说明中的配置视图，完成本阶段验证，再执行下一份。计划正文和 JSON 输出保留原始规则 ID、资源和回退条件。状态 `ready` 表示已达到生成和排期条件，`manual` 表示可审阅原生脚本，`blocked` 的原因说明待补采、待确认或待适配的内容。
+
+通过 `--targets targets.json` 指定备份之外的运维决策。第一层键为清单中的准确设备 ID，第二层为检查项。以下示例确认站点时间源，并为某一条团体声明指定已经批准的监控源、ACL 和凭据版本。
+
+```json
+{
+  "192.0.2.11": {
+    "ntp.servers": {"approved": true},
+    "snmp.community_acl": {
+      "subjects": {
+        "line-38": {
+          "approved": true,
+          "acl": "2000",
+          "management_source": "192.0.2.10",
+          "probe": "monitoring-poller",
+          "credential_ref": "campus-read@v2",
+          "previous_credential_ref": "campus-old@v1"
+        }
+      }
+    }
+  }
+}
+```
+
+确认站点目标前，核对生效策略中的主备服务器。办公网准入使用同机部署证据、接口角色、互联及聚合关系。可在 `nac.ports` 的目标中指定 `domain`、`probe` 和 `approved`，或按 `subjects` 限定单口。已经豁免、互联或用途未确定的端口保留相应结论。
+
+## 接入业务验证
+
+`GATEWORK_BASELINE_PROBE` 指向运维方维护的验证程序绝对路径。程序及其所在目录须由可信用户管理。程序从标准输入读取单个 JSON 请求，包含 `plan`、`device`、`phase`、`before` 和 `observed`。针对单阶段的请求还包含 `stage_name`、`subject`、`port`、`verify` 和 `targets`。校验本次设备和证据后，程序以退出码 0 和单个 JSON 对象 `{"ok":true}` 表示通过。验证失败、证据过期或超时均会截停后续批次。验证程序可从自己的受限配置中取得监控或认证服务的访问凭据。
+
+| phase | 应取得的证据 |
+|---|---|
+| prepare_persistence、stage_owned、save_owned | 当前设备、运行与启动配置的差异及待提交修改归属。整机保存须确认只包含本次批准的改动。 |
+| prepare | 对应服务基线、独立测试入口可用。收紧管理访问前验证应急登录和授权管理源。 |
+| verify | 对照 verify 和 targets。从监控源验证 SNMP 轮询，在新 SSH 会话验证管理权限，核对时间同步、收端日志或试点终端的 RADIUS 认证记录。停用端口单列配置回读。 |
+| persisted、recover_owned、restored | 检查持久配置与运行配置一致。生成回退建议前确认当前设备状态仍归属原变更。人工恢复后验证精确还原的配置再解除待核状态。 |
+
+`GATEWORK_BASELINE_SECRETS` 可指向私有版本文件目录，文件名形如 `campus-read@v2`，也可使用键为版本化引用的私有 JSON 文件。文件权限使用 0600。在生成和执行凭据变更计划时指定相同来源。计划与导出的脚本保存引用，执行时在内存中取值。轮换时使用新版本引用并重新生成计划。
+
+## 执行、复验与恢复
+
+```sh
+baseline remediate apply --settings baseline.yml --source backups --inventory devices.yml \
+  --plan work/ntp --confirm "$REVIEWED_DIGEST" --json > run.json
+baseline remediate verify --settings baseline.yml --source backups --inventory devices.yml \
+  --plan work/ntp --json > verify.json
+```
+
+使用审阅时记录的完整摘要。执行端检查本机私有计划签发记录、当前授权清单、SSH 主机密钥、设备身份和生效策略。设备范围与批次在计划中已经固定。独立冗余成员可在清单标注 `ha_group` 或 `redundancy_group`。分批下发先试点，再按角色和站点展开。
+
+回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存，原生提交同时完成持久化的平台另核提交结果。部分写入或断线后先运行 `verify`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。运行日志和签发记录保存在当前用户的数据目录 `~/.local/share/gatework/baseline/remediation/`。

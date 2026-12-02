@@ -42,6 +42,8 @@ type Resolved struct {
 
 	// ParamLayers names the layer supplying each effective parameter.
 	ParamLayers map[assess.RuleID]map[string]string
+	// SiteParameters lists parameters whose effective target depends on a site selector or lookup.
+	SiteParameters map[assess.RuleID][]string
 	// EnabledBy names the layer which last enabled or disabled a check.
 	EnabledBy map[assess.RuleID]string
 
@@ -77,6 +79,7 @@ func (p *Policy) ResolveFor(d device.Device, now time.Time, known, selected []as
 			applyRule(&r, id, l.Checks[id], l.Name)
 		}
 	}
+	r.SiteParameters = p.siteParameters(r.ParamLayers)
 	for id, rp := range r.Policy.Rules {
 		params, err := p.expand(d, rp.Params)
 		if err != nil {
@@ -97,6 +100,53 @@ func (p *Policy) ResolveFor(d device.Device, now time.Time, known, selected []as
 		r.waivers = append(r.waivers, w)
 	}
 	return r, nil
+}
+
+// siteParameters follows the winning override, including variable-based site inventories.
+func (p *Policy) siteParameters(origins map[assess.RuleID]map[string]string) map[assess.RuleID][]string {
+	var out map[assess.RuleID][]string
+	for _, layer := range p.layers {
+		site := slices.ContainsFunc(layer.Scope, func(scope string) bool { return siteTerm.MatchString(scope) })
+		for id, override := range layer.Checks {
+			for key, v := range override.Params {
+				if origins[id][key] != layer.Name || (!site && !p.siteValue(v)) {
+					continue
+				}
+				if out == nil {
+					out = make(map[assess.RuleID][]string)
+				}
+				out[id] = append(out[id], key)
+			}
+		}
+	}
+	for _, keys := range out {
+		slices.Sort(keys)
+	}
+	return out
+}
+
+var siteTerm = regexp.MustCompile(`(^|[ ,\t])site=`)
+
+func (p *Policy) siteValue(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		return slices.ContainsFunc(v, p.siteValue)
+	case string:
+		for _, ref := range varRef.FindAllStringSubmatch(v, -1) {
+			key := ref[1]
+			for range len(p.vars) + 1 {
+				if key == "site" {
+					return true
+				}
+				lookup, ok := p.vars[key]
+				if !ok {
+					break
+				}
+				key = lookup.By
+			}
+		}
+	}
+	return false
 }
 
 // applyRule records where each effective setting came from at the point it is merged.

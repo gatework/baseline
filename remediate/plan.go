@@ -1,0 +1,332 @@
+// Package remediate derives reviewable device changes from reproducible baseline findings.
+package remediate
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/rollout"
+
+	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/report"
+)
+
+// Status describes the handling of an individual repair.
+type Status string
+
+// Only Ready actions enter the deployment schedule.
+const (
+	Ready         Status = "ready"
+	Manual        Status = "manual"
+	Blocked       Status = "blocked"
+	NotApplicable Status = "not_applicable"
+)
+
+// Target supplies authorized migration parameters absent from a configuration backup.
+// Credentials are immutable version references; plaintext values have no field here.
+type Target struct {
+	// Subjects replaces the default target for a named VTY range, interface or community line.
+	Subjects              map[string]Target `json:"subjects,omitempty"`
+	Approved              bool              `json:"approved,omitempty"`
+	Hold                  bool              `json:"hold,omitempty"`
+	ACL                   string            `json:"acl,omitempty"`
+	Domain                string            `json:"domain,omitempty"`
+	CredentialRef         string            `json:"credential_ref,omitempty"`
+	PreviousCredentialRef string            `json:"previous_credential_ref,omitempty"`
+	ServerGroup           string            `json:"server_group,omitempty"`
+	ManagementSource      string            `json:"management_source,omitempty"`
+	FallbackAccount       string            `json:"fallback_account,omitempty"`
+}
+
+// Targets identifies overrides by exact inventory device ID and rule.
+type Targets map[string]map[assess.RuleID]Target
+
+// Stage is one ordered native configuration step followed by a named verification.
+type Stage struct {
+	Name     string           `json:"name"`
+	Commands []change.Command `json:"commands"`
+	Verify   string           `json:"verify"`
+	Targets  []string         `json:"targets,omitempty"`
+	Rollback []change.Command `json:"rollback,omitempty"`
+}
+
+// Action binds a proposed resource change to the checks and source lines that justified it.
+type Action struct {
+	// SourceACL binds the ordered ACL entries that authorized a management change.
+	SourceACL evidence.Digest `json:"source_acl,omitempty"`
+	// CommunityIndex is the one-based declaration ordinal in the complete reviewed inventory.
+	CommunityIndex int `json:"community_index,omitempty"`
+	// VerifiedCommunityLine is set only after live credential binding by the executor.
+	VerifiedCommunityLine int                      `json:"-"`
+	Targets               map[assess.RuleID]Target `json:"targets,omitempty"`
+	Resources             []string                 `json:"resources,omitempty"`
+	Rules                 []assess.RuleID          `json:"rules,omitempty"`
+	Subject               string                   `json:"subject"`
+	PortShutdown          bool                     `json:"port_shutdown,omitempty"`
+	Port                  string                   `json:"port,omitempty"`
+	Lines                 []int                    `json:"lines,omitempty"`
+	Requires              []evidence.Dimension     `json:"requires,omitempty"`
+	Status                Status                   `json:"status"`
+	Reason                string                   `json:"reason,omitempty"`
+	Stages                []Stage                  `json:"stages,omitempty"`
+}
+
+// DevicePlan binds actions to a particular platform, source and effective policy.
+type DevicePlan struct {
+	// StateDigest covers the extracted configuration independent of volatile banners.
+	StateDigest evidence.Digest `json:"state_digest,omitempty"`
+	// UnusedTargets counts scoped target parameters for which the run had no matching finding.
+	UnusedTargets int                      `json:"unused_targets,omitempty"`
+	Device        device.Device            `json:"device"`
+	Vendor        string                   `json:"vendor,omitempty"`
+	Version       string                   `json:"version,omitempty"`
+	SourceDigest  evidence.Digest          `json:"source_digest,omitempty"`
+	PolicyDigest  evidence.Digest          `json:"policy_digest"`
+	Checks        []assess.RuleID          `json:"checks"`
+	Targets       map[assess.RuleID]Target `json:"targets,omitempty"`
+	Actions       []Action                 `json:"actions"`
+}
+
+// Plan is a review artifact. Digest covers the full device set, scripts, targets and waves.
+type Plan struct {
+	Schema  int          `json:"schema"`
+	Digest  string       `json:"digest"`
+	Devices []DevicePlan `json:"devices"`
+	Waves   [][]string   `json:"waves"`
+}
+
+// RenderInput is fresh, in-memory evidence for a single resource. Params contains
+// effective values including declared defaults; credential-valued params are masked.
+type RenderInput struct {
+	Device  report.Device
+	Posture *baseline.Posture
+	Rules   []assess.RuleID
+	Subject assess.Subject
+	Port    *baseline.PortDecision
+	Params  map[assess.RuleID]map[string]any
+	Targets map[assess.RuleID]Target
+	Lines   []int
+}
+
+// RenderResult describes the disposition and stages supported by a platform.
+type RenderResult struct {
+	// WiredDomain binds the reviewed port domain, including one inferred from peer access ports.
+	WiredDomain string
+	SourceACL   evidence.Digest
+	Resources   []string
+	Status      Status
+	Reason      string
+	Stages      []Stage
+}
+
+// Renderer translates one typed repair into native commands.
+type Renderer func(RenderInput) RenderResult
+
+// ErrInvalid indicates a malformed, stale or altered plan artifact.
+var ErrInvalid = errors.New("remediate: invalid plan")
+
+// HasStages reports whether the plan contains stages eligible for the requested operation.
+func (p Plan) HasStages(includeManual bool) bool {
+	for _, d := range p.Devices {
+		for _, a := range d.Actions {
+			if len(a.Stages) != 0 && (a.Status == Ready || includeManual && a.Status == Manual) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Validate checks integrity, executable stages and exact, nonduplicated wave membership.
+func (p Plan) Validate() error {
+	sum, err := p.checksum()
+	if err != nil || p.Schema != 1 || sum != p.Digest {
+		return fmt.Errorf("%w: schema or digest", ErrInvalid)
+	}
+	seen := map[string]bool{}
+	addrs := map[string]bool{}
+	for _, d := range p.Devices {
+		if _, ok := seen[d.Device.ID]; ok {
+			return fmt.Errorf("%w: duplicate device", ErrInvalid)
+		}
+		if d.StateDigest != "" && !d.StateDigest.Valid() {
+			return fmt.Errorf("%w: invalid state digest", ErrInvalid)
+		}
+		ready := false
+		for _, t := range d.Targets {
+			if err := t.validate(); err != nil {
+				return err
+			}
+		}
+		for _, a := range d.Actions {
+			if err := a.validate(); err != nil {
+				return err
+			}
+			ready = ready || a.Status == Ready
+		}
+		if ready {
+			if d.Device.Validate() != nil || !d.PolicyDigest.Valid() || !d.SourceDigest.Valid() || d.Vendor == "" || addrs[d.Device.Mgmt.String()] {
+				return fmt.Errorf("%w: unbound device", ErrInvalid)
+			}
+			addrs[d.Device.Mgmt.String()] = true
+		}
+		seen[d.Device.ID] = ready
+	}
+	want, err := schedule(p.Devices)
+	if err != nil || !slices.EqualFunc(p.Waves, want, slices.Equal[[]string]) {
+		return fmt.Errorf("%w: wave membership or order", ErrInvalid)
+	}
+	return nil
+}
+
+func (p Plan) checksum() (string, error) {
+	p.Digest = ""
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return string(evidence.DigestOf(b)), nil
+}
+
+func (a Action) validate() error {
+	if a.VerifiedCommunityLine != 0 {
+		return fmt.Errorf("%w: live proof in reviewed action", ErrInvalid)
+	}
+	switch a.Status {
+	case Ready:
+		if len(a.Stages) == 0 || len(a.Rules) == 0 || a.Subject == "" {
+			return fmt.Errorf("%w: empty action", ErrInvalid)
+		}
+	case Manual:
+	case Blocked, NotApplicable:
+		if len(a.Stages) > 0 {
+			return fmt.Errorf("%w: ineligible action has commands", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: action status", ErrInvalid)
+	}
+	refs := map[string]bool{}
+	for _, t := range a.Targets {
+		if err := t.validate(); err != nil {
+			return err
+		}
+		refs[t.CredentialRef] = true
+		refs[t.PreviousCredentialRef] = true
+	}
+	for _, s := range a.Stages {
+		if s.Name == "" || s.Verify == "" || len(s.Commands) == 0 {
+			return fmt.Errorf("%w: incomplete stage", ErrInvalid)
+		}
+		for _, c := range slices.Concat(s.Commands, s.Rollback) {
+			if strings.TrimSpace(c.Text) == "" || strings.IndexFunc(c.Text, unicode.IsControl) >= 0 || !validSecretSlots(c, refs) {
+				return fmt.Errorf("%w: invalid command", ErrInvalid)
+			}
+		}
+	}
+	return nil
+}
+
+const refName = `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}@[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`
+
+var publicName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_@./-]{0,127}$`)
+var subjectName = regexp.MustCompile(`^[A-Za-z0-9_][ A-Za-z0-9_@./-]{0,127}$`)
+var versionRef = regexp.MustCompile("^" + refName + "$")
+var secretSlot = regexp.MustCompile(`\{\{secret:(` + refName + `)\}\}`)
+
+func (t Target) validate() error {
+	for _, name := range []string{t.ACL, t.Domain, t.ServerGroup, t.FallbackAccount} {
+		if name != "" && !publicName.MatchString(name) {
+			return fmt.Errorf("%w: invalid target identifier", ErrInvalid)
+		}
+	}
+	if t.ManagementSource != "" {
+		if addr, err := netip.ParseAddr(t.ManagementSource); err != nil || addr.Zone() != "" {
+			return fmt.Errorf("%w: invalid management source", ErrInvalid)
+		}
+	}
+
+	for _, ref := range []string{t.CredentialRef, t.PreviousCredentialRef} {
+		if ref != "" && !versionRef.MatchString(ref) {
+			return fmt.Errorf("%w: versioned credential reference required", ErrInvalid)
+		}
+	}
+	for subject, sub := range t.Subjects {
+		if !subjectName.MatchString(subject) {
+			return fmt.Errorf("%w: invalid target subject", ErrInvalid)
+		}
+		if len(sub.Subjects) != 0 {
+			return fmt.Errorf("%w: nested subject targets", ErrInvalid)
+		}
+		if err := sub.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validSecretSlots(c change.Command, refs map[string]bool) bool {
+	matches := secretSlot.FindAllStringSubmatch(c.Text, -1)
+	if c.Sensitive != (len(matches) > 0) || strings.Count(c.Text, "{{") != len(matches) || strings.Count(c.Text, "}}") != len(matches) {
+		return false
+	}
+	for _, match := range matches {
+		if !refs[match[1]] {
+			return false
+		}
+	}
+	return true
+}
+
+func schedule(plans []DevicePlan) ([][]string, error) {
+	groups := map[string][]device.Device{}
+	for _, d := range plans {
+		var ids []string
+		for _, a := range d.Actions {
+			if a.Status != Ready {
+				continue
+			}
+			for _, id := range a.Rules {
+				ids = append(ids, string(id))
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		slices.Sort(ids)
+		group := cmp.Or(d.Device.Platform, d.Device.Vendor) + "|" + strings.Join(slices.Compact(ids), ",")
+		groups[group] = append(groups[group], d.Device)
+	}
+	var waves [][]string
+	for _, g := range slices.Sorted(maps.Keys(groups)) {
+		ws, err := rollout.Schedule(groups[g], rollout.Strategy{
+			Canary:    1,
+			Partition: func(d device.Device) string { return d.Site },
+			AntiAffinity: func(d device.Device) string {
+				return cmp.Or(d.Labels["ha_group"], d.Labels["redundancy_group"])
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range ws {
+			var ids []string
+			for _, d := range w.Devices {
+				ids = append(ids, d.ID)
+			}
+			waves = append(waves, ids)
+		}
+	}
+	return waves, nil
+}

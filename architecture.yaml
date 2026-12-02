@@ -4,6 +4,10 @@
 declared:
   - .
   - ./check
+  - ./remediate
+  - ./internal/deploy
+  - ./internal/repairfile
+  - ./internal/repairvendor
   - ./policy
   - ./survey
   - ./report
@@ -32,13 +36,21 @@ rules:
            github.com/gatework/netops/inventory/..., github.com/gatework/netops/bootstrap/...]
 
   - name: domain packages do no I/O
-    packages: [., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/..., ./internal/token/...,
+    packages: [., ./remediate/..., ./internal/repairvendor/..., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/..., ./internal/token/...,
                ./internal/tz/..., ./internal/mgmt/..., ./internal/inventory/..., ./internal/workflow/...]
     deny: [os, os/exec, io/fs, net, net/http/..., database/sql/..., path/filepath, syscall]
 
   - name: checks read the model only, never vendor syntax
     packages: [./check/...]
     only_local: [., ./internal/tz]
+
+  - name: repair intents use baseline evidence and report contracts
+    packages: [./remediate/...]
+    only_local: [., ./report]
+
+  - name: native scripts read repair intents and typed observations
+    packages: [./internal/repairvendor/...]
+    only_local: [., ./check, ./report, ./remediate, ./internal/token]
 
   - name: the policy knows checks by ID only
     packages: [./policy/...]
@@ -67,7 +79,7 @@ rules:
 
   - name: the command line does not reach adapters directly
     packages: [./internal/cli/...]
-    deny: [./internal/source/..., ./vendors/...]
+    deny: [./internal/source/..., ./internal/repairvendor/..., ./vendors/...]
 
   - name: device transport enters through bootstrap
     packages: [., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/...,

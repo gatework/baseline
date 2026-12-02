@@ -250,7 +250,7 @@ func (r *Runner) CheckRules(ctx context.Context, sel device.Selector, ids []asse
 	if err != nil {
 		return report.Report{}, err
 	}
-	return r.checkSelection(ctx, selection, scope, events)
+	return r.checkSelection(ctx, selection, scope, events, nil)
 }
 
 // CheckSelection evaluates an already selected inventory without rescanning it.
@@ -259,10 +259,10 @@ func (r *Runner) CheckSelection(ctx context.Context, selection Selection, ids []
 	if err != nil {
 		return report.Report{}, err
 	}
-	return r.checkSelection(ctx, selection, scope, events)
+	return r.checkSelection(ctx, selection, scope, events, nil)
 }
 
-func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope ruleScope, events batch.Events[report.Device]) (report.Report, error) {
+func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope ruleScope, events batch.Events[report.Device], models map[string]*baseline.Posture) (report.Report, error) {
 	ts := selection.targets
 	if len(ts) == 0 {
 		return report.Report{}, ErrNoTargets
@@ -294,7 +294,7 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 	if scope.excluded["nac.ports"] {
 		peers = ts
 	}
-	results, err := r.checkTargets(ctx, peers, ts, policies, checks, scope, events)
+	results, err := r.checkTargets(ctx, peers, ts, policies, checks, scope, events, models)
 	return report.NewWithChecks(now, checks, results), err
 }
 
@@ -427,13 +427,16 @@ func (r *Runner) extract(ctx context.Context, t Target) Extracted {
 func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []report.Check, scope ruleScope) report.Device {
 	d := x.DeviceResult()
 	d.EnabledBy = p.resolved.EnabledBy
+	d.SiteParameters = p.resolved.SiteParameters
 	d.Layers, d.ExpiredWaivers, d.Policy = p.resolved.Layers, p.resolved.Expired, p.profile.overrides
 	if len(scope.excluded) > 0 {
 		d.Policy = maps.Clone(d.Policy)
 		d.EnabledBy = maps.Clone(d.EnabledBy)
+		d.SiteParameters = maps.Clone(d.SiteParameters)
 		for id := range scope.excluded {
 			delete(d.Policy, id)
 			delete(d.EnabledBy, id)
+			delete(d.SiteParameters, id)
 		}
 	}
 	if x.Error != "" {

@@ -17,6 +17,7 @@ import (
 	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/internal/workflow"
 )
 
 func (a *app) collectionStatus() *cobra.Command {
@@ -83,14 +84,20 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 		if err != nil {
 			return backup.Observations{}, fmt.Errorf("%w：无法读取配置备份，请先运行 baseline collect：%w", errRuntime, err)
 		}
-		status, err := idx.VerifiedObservations(ctx, nil)
-		return status, runError(err)
+		if len(idx.Records()) > 0 {
+			status, err := idx.VerifiedObservations(ctx, nil)
+			return status, runError(err)
+		}
 	}
 	app, err := bootstrap.Build(c, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return backup.Observations{}, err
 	}
-	return selectedObservations(ctx, app, sel)
+	status, err := selectedObservations(ctx, app, sel)
+	if sel.Empty() && errors.Is(err, workflow.ErrNoTargets) {
+		return backup.Observations{Path: c.Source, Records: []backup.Record{}}, nil
+	}
+	return status, err
 }
 
 func selectedObservations(ctx context.Context, app *bootstrap.App, sel device.Selector) (backup.Observations, error) {

@@ -20,16 +20,20 @@ import (
 
 // checkTargets evaluates a configuration as soon as its named peers are known.
 // Only devices still awaiting reciprocal evidence retain their parsed configuration.
-func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, policies []applied, checks []report.Check, scope ruleScope, events batch.Events[report.Device]) ([]report.Device, error) {
+func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, policies []applied, checks []report.Check, scope ruleScope, events batch.Events[report.Device], models map[string]*baseline.Posture) ([]report.Device, error) {
 	index := newLinkIndex(all)
 	var mu sync.Mutex
 	seen := make(map[string]bool)
 	needed := make(map[string]bool)
 	pending := make([]*Extracted, len(selected))
-	results, err := runTargets(ctx, selected, r.o, events, func(ctx context.Context, i int) report.Device {
+	readEvents, deferred := pendingEvents(events)
+	results, err := runTargets(ctx, selected, r.o, readEvents, func(ctx context.Context, i int) report.Device {
 		x := r.extract(ctx, selected[i])
 		peers := make(map[string]bool)
 		mu.Lock()
+		if models != nil && x.Extraction.Posture != nil {
+			models[x.Device.ID] = x.Extraction.Posture
+		}
 		index.observe(x, peers)
 		seen[x.Device.ID] = true
 		for id := range peers {
@@ -72,12 +76,37 @@ func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, polic
 		}
 		if ctx.Err() != nil {
 			results[i] = r.evaluate(ctx, r.unavailable(selected[i], CodeCancelled), policies[i], checks, scope)
-			continue
+		} else {
+			index.resolve(x.Extraction.Posture)
+			results[i] = r.evaluate(ctx, *x, policies[i], checks, scope)
 		}
-		index.resolve(x.Extraction.Posture)
-		results[i] = r.evaluate(ctx, *x, policies[i], checks, scope)
+		if res, ok := deferred[x.Device.ID]; ok {
+			res.Value = results[i]
+			events.Finished(res)
+		}
 	}
 	return results, err
+}
+
+// pendingEvents holds finish events for devices awaiting peer evidence until
+// evaluation produces the report delivered to both progress and the caller.
+func pendingEvents(events batch.Events[report.Device]) (batch.Events[report.Device], map[string]batch.Result[report.Device]) {
+	if events.Finished == nil {
+		return events, nil
+	}
+	deferred := make(map[string]batch.Result[report.Device])
+	var mu sync.Mutex
+	notify := events.Finished
+	events.Finished = func(result batch.Result[report.Device]) {
+		if result.State == batch.StateSucceeded && result.Value.Device.ID == "" {
+			mu.Lock()
+			deferred[result.Device.ID] = result
+			mu.Unlock()
+			return
+		}
+		notify(result)
+	}
+	return events, deferred
 }
 
 // endpoint uses the immutable inventory ID and the shared interface comparison key.

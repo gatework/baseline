@@ -1,0 +1,144 @@
+package remediate_test
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/config"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/store/backup"
+
+	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/remediate"
+	"github.com/gatework/baseline/report"
+)
+
+func sample(t *testing.T) (report.Report, map[string]*baseline.Posture) {
+	t.Helper()
+	raw, err := os.ReadFile("../testdata/backup/LAB1-10-SW01-192.0.2.11.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := config.Parse(t.Context(), string(raw), config.Comware(), parse.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := device.Device{ID: "access-1", Mgmt: netip.MustParseAddr("192.0.2.11"), Vendor: "h3c"}
+	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}
+	var checks []report.Check
+	for _, id := range []assess.RuleID{"snmp.community_acl", "snmp.default_community"} {
+		checks = append(checks, report.Check{ID: id, Requires: []evidence.Dimension{baseline.FacetSNMP}})
+		d.Rules = append(d.Rules, assess.RuleOutcome{Rule: id, State: assess.RuleRan, Findings: 1})
+		sub := assess.NewSubject("device", dev.Label()).Child("snmp-community-ref", "line-38")
+		if id == "snmp.community_acl" {
+			sub = assess.NewSubject("device", dev.Label()).Child("snmp-community", "line-38")
+		}
+		ref := evidence.SourceRef{Device: dev.ID, Command: "configuration", Digest: doc.RawDigest(), Line: 38}
+		d.Results = append(d.Results, report.Result{Finding: assess.Finding{Rule: id, Subject: sub, Evidence: []evidence.SourceRef{ref}}})
+	}
+	return report.Report{SchemaVersion: report.SchemaVersion, Checks: checks, Devices: []report.Device{d}}, map[string]*baseline.Posture{dev.ID: {Device: dev, Config: doc}}
+}
+
+func TestReviewedCommunity(t *testing.T) {
+	rep, models := sample(t)
+	id := rep.Devices[0].Device.ID
+	targets := remediate.Targets{id: {"snmp.community_acl": {Subjects: map[string]remediate.Target{"line-38": {Approved: true, CredentialRef: "nms@v2"}}}}}
+	render := func(in remediate.RenderInput) remediate.RenderResult {
+		if len(in.Rules) != 2 || !in.Targets["snmp.community_acl"].Approved || in.Subject.Key() != "line-38" || !slices.Equal(in.Lines, []int{38}) {
+			t.Fatalf("unbound migration %+v", in.Rules)
+		}
+		return remediate.RenderResult{Status: remediate.Ready, Stages: []remediate.Stage{{Name: "replace", Verify: "snmp_poll", Commands: []change.Command{{Text: "snmp-agent community read simple {{secret:nms@v2}}", Sensitive: true}}}}}
+	}
+	plan, err := remediate.Build(&rep, rep, models, render, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Devices[0].Actions) != 1 || len(plan.Waves) != 1 || !slices.Equal(plan.Waves[0], []string{id}) {
+		t.Fatal("expected one reviewed device and one grouped migration")
+	}
+	a := plan.Devices[0].Actions[0]
+	d := rep.Devices[0]
+	if !a.Actionable(d) || a.Satisfied(d) {
+		t.Fatal("migration unexpectedly resolved")
+	}
+	a.VerifiedCommunityLine = 40
+	if !a.Satisfied(d) {
+		t.Fatal("independent target must not fail due to another community")
+	}
+	a.VerifiedCommunityLine = 38
+	if a.Satisfied(d) {
+		t.Fatal("still failing declaration")
+	}
+	d.Results = slices.Clone(d.Results)
+	d.Results[0].Waiver = &report.Waiver{ID: "waived"}
+	if a.Actionable(d) {
+		t.Fatal("partial waiver cannot authorize a compound migration")
+	}
+	plan.Devices[0].Actions[0].Stages[0].Commands[0].Text = "other"
+	if !errors.Is(plan.Validate(), remediate.ErrInvalid) {
+		t.Fatal("edited commands accepted")
+	}
+}
+
+func TestReplayEligibility(t *testing.T) {
+	rep, models := sample(t)
+	saved := rep
+	saved.Devices = slices.Clone(rep.Devices)
+	saved.Devices[0].Source.Digest = evidence.DigestString("different")
+	plan, err := remediate.Build(&saved, rep, models, nil)
+	if err != nil || plan.Devices[0].Actions[0].Reason != "report_source_mismatch" || len(plan.Waves) != 0 {
+		t.Fatalf("drift: %v", err)
+	}
+	id := rep.Devices[0].Device.ID
+	for _, targets := range []remediate.Targets{
+		{"different": {"snmp.community_acl": {}}},
+		{id: {"ntp.servers": {}}},
+		{id: {"snmp.community_acl": {CredentialRef: "plaintext"}}},
+		{id: {"snmp.community_acl": {Subjects: map[string]remediate.Target{"line-88": {Approved: true}}}}},
+	} {
+		if _, err := remediate.Build(&rep, rep, models, nil, targets); !errors.Is(err, remediate.ErrInvalid) {
+			t.Fatal("invalid override accepted")
+		}
+	}
+	rep.Devices[0].Coverage = rep.Devices[0].Coverage.With(baseline.FacetSNMP, evidence.StatusPartial)
+	plan, err = remediate.Build(&rep, rep, models, nil)
+	if err != nil || plan.Devices[0].Actions[0].Status != remediate.Blocked || len(plan.Waves) != 0 {
+		t.Fatalf("partial: %v", err)
+	}
+}
+
+func TestOneReplacementCannotRetireTwoDeclarations(t *testing.T) {
+	r, models := sample(t)
+	d := &r.Devices[0]
+	other := d.Results[0]
+	other.Finding.Evidence = slices.Clone(other.Finding.Evidence)
+	other.Finding.Evidence[0].Line = 39
+	other.Finding.Subject = assess.NewSubject("device", d.Device.Label()).Child("snmp-community", "line-39")
+	d.Results = append(d.Results, other)
+	d.Rules[0].Findings++
+	targets := remediate.Targets{d.Device.ID: {"snmp.community_acl": {Approved: true, CredentialRef: "new@v2", PreviousCredentialRef: "old@v1"}}}
+	render := func(remediate.RenderInput) remediate.RenderResult {
+		return remediate.RenderResult{Status: remediate.Ready, Stages: []remediate.Stage{{
+			Name: "migrate", Verify: "snmp_poll", Commands: []change.Command{{Text: "snmp-agent community read simple {{secret:new@v2}}", Sensitive: true}},
+		}}}
+	}
+	plan, err := remediate.Build(&r, r, models, render, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Devices[0].Actions) != 2 || len(plan.Waves) != 0 {
+		t.Fatal("overlapping credentials scheduled")
+	}
+	for _, a := range plan.Devices[0].Actions {
+		if a.Status != remediate.Blocked || a.Reason != "conflicting_repairs" || len(a.Stages) != 0 {
+			t.Fatal("unresolved conflicting migration")
+		}
+	}
+}

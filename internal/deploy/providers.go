@@ -1,0 +1,137 @@
+package deploy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/store/disk"
+)
+
+// ProbeRequest specifies the resource, plan, phase and observed digests that
+// an independent operator-controlled monitor must attest to.
+type ProbeRequest struct {
+	StageName string          `json:"stage_name,omitempty"`
+	Plan      string          `json:"plan"`
+	Device    device.Device   `json:"device"`
+	Phase     string          `json:"phase"`
+	Action    int             `json:"action"`
+	Stage     int             `json:"stage"`
+	Subject   string          `json:"subject,omitempty"`
+	Port      string          `json:"port,omitempty"`
+	Verify    string          `json:"verify,omitempty"`
+	Targets   []string        `json:"targets,omitempty"`
+	Before    evidence.Digest `json:"before,omitempty"`
+	Observed  evidence.Digest `json:"observed,omitempty"`
+}
+
+// ProbeFunc returns nil only for an affirmative, fresh result.
+type ProbeFunc func(context.Context, ProbeRequest) error
+
+// ProbeCommand invokes the configured executable directly, with the complete
+// request on stdin. It runs without inherited credentials or shell expansion.
+func ProbeCommand(path string) ProbeFunc {
+	return func(ctx context.Context, r ProbeRequest) error {
+		if !filepath.IsAbs(path) {
+			return errors.New("deploy: absolute verification provider path required")
+		}
+		if err := disk.CheckPrivate(filepath.Dir(path)); err != nil {
+			return errors.New("deploy: verification provider directory is not private")
+		}
+		st, err := os.Lstat(path)
+		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o022 != 0 || st.Mode().Perm()&0o100 == 0 {
+			return errors.New("deploy: unsafe verification provider")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		payload, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		// #nosec G204 -- absolute operator-selected executable; plan data travels only via stdin.
+		cmd := exec.CommandContext(ctx, path)
+		cmd.Dir = filepath.Dir(path)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+		cmd.Stdin = bytes.NewReader(payload)
+		cmd.WaitDelay = time.Second
+		var dst boundedOutput
+		cmd.Stdout = &dst
+		if err := cmd.Run(); err != nil {
+			return errors.New("deploy: verification provider failed")
+		}
+		var answer struct {
+			OK bool `json:"ok"`
+		}
+		dec := json.NewDecoder(&dst.data)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&answer); err != nil || !answer.OK || dec.Decode(new(any)) != io.EOF {
+			return errors.New("deploy: no affirmative verification evidence")
+		}
+		return nil
+	}
+}
+
+type boundedOutput struct{ data bytes.Buffer }
+
+func (w *boundedOutput) Write(p []byte) (int, error) {
+	if len(p) > 4096-w.data.Len() {
+		return 0, errors.New("deploy: oversized verification response")
+	}
+	return w.data.Write(p)
+}
+
+// ResolveFunc provides immutable, explicitly versioned credential references.
+type ResolveFunc func(ctx context.Context, nameVersion string) (string, error)
+
+var reference = regexp.MustCompile(`\{\{secret:([A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+)\}\}`)
+var secretToken = regexp.MustCompile(`^[A-Za-z0-9_@.+/=-]{1,255}$`)
+
+func resolveCommands(ctx context.Context, resolve ResolveFunc, lines []change.Command) ([]change.Command, error) {
+	out := make([]change.Command, 0, len(lines))
+	for _, c := range lines {
+		if !c.Sensitive {
+			if strings.Contains(c.Text, "{{") || strings.Contains(c.Text, "}}") {
+				return nil, errors.New("deploy: secret reference in public command")
+			}
+			out = append(out, c)
+			continue
+		}
+		slots := reference.FindAllStringSubmatchIndex(c.Text, -1)
+		if len(slots) == 0 || resolve == nil {
+			return nil, errors.New("deploy: sensitive command requires a versioned reference")
+		}
+		var b strings.Builder
+		start := 0
+		for _, slot := range slots {
+			// Device quoting varies; substitute an entire, validated CLI token.
+			if (slot[0] > 0 && c.Text[slot[0]-1] != ' ') || (slot[1] < len(c.Text) && c.Text[slot[1]] != ' ') {
+				return nil, errors.New("deploy: credential is not an isolated token")
+			}
+			value, err := resolve(ctx, c.Text[slot[2]:slot[3]])
+			if err != nil || !secretToken.MatchString(value) {
+				return nil, errors.New("deploy: invalid credential or reference")
+			}
+			b.WriteString(c.Text[start:slot[0]])
+			b.WriteString(value)
+			start = slot[1]
+		}
+		b.WriteString(c.Text[start:])
+		if strings.ContainsAny(b.String(), "{}") {
+			return nil, fmt.Errorf("deploy: malformed credential reference")
+		}
+		out = append(out, change.Command{Text: b.String(), Sensitive: true})
+	}
+	return out, nil
+}

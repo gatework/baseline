@@ -58,6 +58,7 @@ func (r Result) Open() bool { return r.Waiver == nil }
 type Device struct {
 	// SNMPVersions are observed on an enabled agent, even if the version rule is disabled.
 	SNMPVersions    []baseline.SNMPVersion              `json:"snmp_versions,omitempty"`
+	SiteParameters  map[assess.RuleID][]string          `json:"site_parameters,omitempty"`
 	EnabledBy       map[assess.RuleID]string            `json:"enabled_by,omitempty"`
 	Wired           baseline.WiredRole                  `json:"wired,omitempty"`
 	WiredDeployment *baseline.WiredDeployment           `json:"wired_deployment,omitempty"`
