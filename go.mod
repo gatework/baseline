@@ -3,10 +3,10 @@ module github.com/gatework/baseline
 go 1.26.0
 
 require (
-	github.com/gatework/expect v0.6.0
-	github.com/gatework/net-connector v0.17.0
-	github.com/gatework/netops v0.18.1
-	github.com/gatework/wireless v0.10.0
+	github.com/gatework/expect v0.6.1
+	github.com/gatework/net-connector v0.20.0
+	github.com/gatework/netops v0.20.0
+	github.com/gatework/wireless v0.11.0
 	github.com/google/renameio/v2 v2.0.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
