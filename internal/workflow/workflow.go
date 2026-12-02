@@ -269,7 +269,7 @@ func (r *Runner) CheckSelection(ctx context.Context, selection Selection, ids []
 	return r.checkSelection(ctx, selection, scope, events, nil)
 }
 
-func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope ruleScope, events batch.Events[report.Device], models map[string]*baseline.Posture) (report.Report, error) {
+func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope ruleScope, events batch.Events[report.Device], emit assessmentOutput) (report.Report, error) {
 	ts := selection.targets
 	if len(ts) == 0 {
 		return report.Report{}, ErrNoTargets
@@ -297,11 +297,26 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 			return report.NewWithChecks(now, checks, []report.Device{invalid}), fmt.Errorf("%w: %w", policy.ErrInvalid, err)
 		}
 	}
-	peers := selection.all
-	if scope.excluded["nac.ports"] {
-		peers = ts
+	evaluate := func(ctx context.Context, i int, x Extracted) report.Device {
+		d := r.evaluate(ctx, x, policies[i], checks, scope)
+		if emit != nil {
+			return emit(d, x.Extraction.Posture, checks)
+		}
+		return d
 	}
-	results, err := r.checkTargets(ctx, peers, ts, policies, checks, scope, events, models)
+	var results []report.Device
+	var err error
+	if scope.topology() {
+		peers := selection.all
+		if scope.excluded["nac.ports"] {
+			peers = ts
+		}
+		results, err = r.checkTargets(ctx, peers, ts, events, evaluate)
+	} else {
+		results, err = runTargets(ctx, ts, r.o, events, func(ctx context.Context, i int) report.Device {
+			return evaluate(ctx, i, r.extract(ctx, ts[i]))
+		}, func(i int, code string) report.Device { return evaluate(ctx, i, r.unavailable(ts[i], code)) })
+	}
 	return report.NewWithChecks(now, checks, results), err
 }
 

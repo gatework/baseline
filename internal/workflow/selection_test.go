@@ -14,6 +14,7 @@ import (
 	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/device"
 
+	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/workflow"
@@ -151,6 +152,18 @@ waivers:
 	if _, err := r.CheckSelection(t.Context(), one, nil, events); err != nil || calls.Load() != 1 {
 		t.Errorf("full run after scoped run: calls %d, error %v", calls.Load(), err)
 	}
+	// A visitor failure must survive batch cancellation and release the frozen selection.
+	stop := errors.New("stop review")
+	err = r.ReviewEach(t.Context(), one, ids, func(row report.Device, model *baseline.Posture, checks []report.Check) error {
+		if row.Device.ID != d.Device.ID || model == nil || len(checks) != len(ids) {
+			t.Error("streamed review did not receive its selected device and checks")
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("visitor error: %v", err)
+	}
+
 }
 
 func TestRunnerScopedCommunityWaiver(t *testing.T) {
