@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -70,15 +71,22 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if env.WriteFile == nil {
 		env.WriteFile = func(path string, data []byte) error { _, err := disk.WriteFile(ctx, path, data); return err }
 	}
+	// MultiWriter detects short writes. The buffer retains the first output error for Flush.
+	stdout := bufio.NewWriter(io.MultiWriter(env.Stdout))
+	env.Stdout = stdout
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	err := root.ExecuteContext(ctx)
+	outputErr := stdout.Flush()
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		return term.ExitInterrupted
+	case outputErr != nil:
+		fmt.Fprintln(env.Stderr, "写入标准输出失败：", outputErr)
+		return ExitIncomplete
 	case a.partialLive && (err == nil || errors.Is(err, errFindings)):
 		return ExitIncomplete
 	case err == nil:

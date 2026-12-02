@@ -46,6 +46,8 @@ type Target struct {
 	Device device.Device
 	Source report.Source
 	Read   func(context.Context) (string, report.Source, error)
+	// ReadArchived supplies peer evidence without accessing an unselected device.
+	ReadArchived func(context.Context) (string, report.Source, error)
 }
 
 // Source indexes the inventory once per operation, including unavailable targets.

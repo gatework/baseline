@@ -32,6 +32,8 @@ func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
 		src := report.Source{Environment: s.environment, Status: backup.StatusAvailable}
 		targets = append(targets, workflow.Target{Device: d, Source: src, Read: func(ctx context.Context) (string, report.Source, error) {
 			return s.read(ctx, d, s.mode)
+		}, ReadArchived: func(ctx context.Context) (string, report.Source, error) {
+			return s.read(ctx, d, cache.ModeOffline)
 		}})
 	}
 	return targets, nil

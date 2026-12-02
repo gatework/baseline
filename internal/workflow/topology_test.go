@@ -32,6 +32,7 @@ type topologyDevice struct {
 	ports          []baseline.Interface
 	missing        bool
 	reads          atomic.Int32
+	live           atomic.Int32
 }
 
 type topologySource struct {
@@ -48,9 +49,13 @@ func (s *topologySource) Scan(context.Context) ([]workflow.Target, error) {
 		if row.missing {
 			src.Status = backup.StatusMissing
 		}
-		targets = append(targets, workflow.Target{Device: d, Source: src, Read: func(context.Context) (string, report.Source, error) {
+		archive := func(context.Context) (string, report.Source, error) {
 			row.reads.Add(1)
 			return "#\n sysname " + row.name + "\n#\ninterface Ethernet1/1\n description synthetic\n#", src, nil
+		}
+		targets = append(targets, workflow.Target{Device: d, Source: src, ReadArchived: archive, Read: func(ctx context.Context) (string, report.Source, error) {
+			row.live.Add(1)
+			return archive(ctx)
 		}})
 	}
 	return targets, nil
@@ -147,6 +152,9 @@ func TestCheckReciprocalSwitchLinks(t *testing.T) {
 		t.Fatalf("reciprocal evidence: %+v", first[0].Link)
 	}
 	for i, want := range []int32{1, 1, 0, 1, 1, 1, 1, 0, 0, 0} {
+		if i != 0 && st.rows[i].live.Load() != 0 {
+			t.Fatalf("unselected device %d was accessed live", i)
+		}
 		if got := st.rows[i].reads.Load(); got != want {
 			t.Errorf("selected run read row %d %d times, want %d", i, got, want)
 		}

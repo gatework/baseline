@@ -98,6 +98,7 @@ func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
 				}
 				return text, result, err
 			}
+			out[i].ReadArchived = out[i].Read
 		}
 	}
 	d.mu.Lock()

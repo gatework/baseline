@@ -56,7 +56,8 @@ func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, polic
 	if err == nil {
 		var peers []Target
 		for _, t := range all {
-			if needed[t.Device.ID] && !seen[t.Device.ID] && t.Source.Status == backup.StatusAvailable {
+			if needed[t.Device.ID] && !seen[t.Device.ID] && t.Source.Status == backup.StatusAvailable && t.ReadArchived != nil {
+				t.Read = t.ReadArchived
 				peers = append(peers, t)
 			}
 		}

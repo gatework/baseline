@@ -119,6 +119,7 @@ func (d *Dir) snapshotTarget(ctx context.Context, dir string) workflow.Target {
 	t.Read = func(ctx context.Context) (string, report.Source, error) {
 		return d.readSnapshot(ctx, dir, selected, src, platform)
 	}
+	t.ReadArchived = t.Read
 	return t
 }
 
