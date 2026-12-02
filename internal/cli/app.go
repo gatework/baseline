@@ -113,13 +113,6 @@ func (a *app) root() *cobra.Command {
 
 	root.Example = "  baseline cache import ./backups --environment lab\n  baseline check --environment lab --offline --topic snmp"
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		if cmd.Parent() != nil && cmd.Parent().Name() == "change" {
-			c, err := a.settings(cmd.Context())
-			if err != nil {
-				return err
-			}
-			a.stateEnvironment = cmp.Or(a.read.Environment, a.env.Environ["GATEWORK_ENVIRONMENT"], c.Environment)
-		}
 		collect, _ := cmd.Flags().GetBool("collect")
 		if a.read.Offline && (cmd.Name() == "collect" || collect) {
 			return fmt.Errorf("%w：--offline 不能与采集同时使用", ncli.ErrUsage)
