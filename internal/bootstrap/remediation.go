@@ -97,7 +97,7 @@ func RepairCapabilities(checks []assess.Meta) []RepairCapability {
 			canAudit := !slices.ContainsFunc(m.Requires, func(d evidence.Dimension) bool { return !slices.Contains(facets, d) })
 			status := repairvendor.Capability(platform, m.ID)
 			script := canAudit && (status == remediate.Ready || status == remediate.Manual)
-			out = append(out, RepairCapability{platform, m.ID, canAudit, script, canAudit && status == remediate.Ready, script})
+			out = append(out, RepairCapability{platform, m.ID, canAudit, script, canAudit && status == remediate.Ready, canAudit})
 		}
 	}
 	return out

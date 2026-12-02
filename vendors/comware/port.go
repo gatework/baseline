@@ -9,6 +9,7 @@ import (
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/mgmt"
 	"github.com/gatework/baseline/internal/token"
 )
 
@@ -305,7 +306,15 @@ func (x *extraction) acl(n *parse.Node, w token.Words) {
 		}
 	}
 	for _, k := range keys {
-		x.p.ACLs[k] = baseline.ACL{Name: k, Rules: rules, Line: n.Line.Number}
+		a := baseline.ACL{Name: k, Rules: rules, Line: n.Line.Number}
+		if w.Prefix("acl", "basic") && len(w) == 3 {
+			var bad *parse.Node
+			a.Sources, bad = mgmt.SourceSet(n, true)
+			if bad != nil {
+				x.unknown(bad, baseline.FacetACL)
+			}
+		}
+		x.p.ACLs[k] = a
 	}
 }
 

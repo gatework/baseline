@@ -179,12 +179,16 @@ func sshACL(in Input) []assess.Finding {
 		switch {
 		case l.ACL == "":
 			bare = append(bare, lineName(l))
+		case p.ACLs[l.ACL].Sources != nil && !p.ACLs[l.ACL].SourceRestricted():
+			out = append(out, found(p, lineSubject(p, l), p.ACLs[l.ACL].Line, fixService, detailACLAll, l.ACL))
 		case !p.HasACL(l.ACL):
 			out = append(out, found(p, lineSubject(p, l), cmp.Or(l.ACLLine, l.Line), fixService, detailACLUndefined, l.ACL))
 		}
 	}
 	line := cmp.Or(p.Services.SSH.AccessLine, p.Services.SSH.Line)
 	switch acl := p.Services.SSH.ACL; {
+	case p.ACLs[acl].Sources != nil && !p.ACLs[acl].SourceRestricted():
+		out = append(out, found(p, sub, p.ACLs[acl].Line, fixService, detailACLAll, acl))
 	case acl != "" && !p.HasACL(acl):
 		out = append(out, found(p, sub, line, fixService, detailACLUndefined, acl))
 	case p.SSHAccess() == baseline.AccessUnrestricted:

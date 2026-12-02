@@ -109,8 +109,13 @@ func New(src Source, vendors Vendors, pol *policy.Policy, catalog *assess.Catalo
 		o.SensitiveParam = func(string, string) bool { return true }
 	}
 	r := &Runner{src: src, vendors: vendors, policy: pol, catalog: catalog, o: o, profiles: map[string]*profile{}}
-	for _, m := range catalog.Metas() {
-		r.checks = append(r.checks, report.Declaration(m, o.SensitiveParam))
+	for rule := range catalog.Rules() {
+		m := rule.Meta()
+		c := report.Declaration(m, o.SensitiveParam)
+		if text, ok := rule.(interface{ DefinitionDigest() evidence.Digest }); ok {
+			c.Definition = text.DefinitionDigest()
+		}
+		r.checks = append(r.checks, c)
 		for _, dim := range m.Requires {
 			if strings.HasPrefix(string(dim), "dialect.") && !slices.Contains(r.dialects, dim) {
 				r.dialects = append(r.dialects, dim)

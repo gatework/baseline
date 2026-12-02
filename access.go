@@ -2,8 +2,11 @@ package baseline
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"time"
+
+	"go4.org/netipx"
 )
 
 // LineKind is the kind of a login line.
@@ -188,10 +191,15 @@ type Account struct {
 // CanLogin reports whether some login service is allowed.
 func (a Account) CanLogin() bool { return a.Services == nil || len(a.Services) > 0 }
 
-// ACL is a named or numbered access list, kept so that references from
-// lines and services can be resolved.
+// SourceRestricted reports whether the evaluated ACL excludes some IPv4 sources.
+func (a ACL) SourceRestricted() bool {
+	return a.Sources != nil && !a.Sources.ContainsPrefix(netip.PrefixFrom(netip.IPv4Unspecified(), 0))
+}
+
+// ACL holds a named or numbered access list and any evaluated IPv4 source set.
 type ACL struct {
-	Name  string `json:"name"`
-	Rules int    `json:"rules"`
-	Line  int    `json:"line,omitempty"`
+	Sources *netipx.IPSet `json:"-"`
+	Name    string        `json:"name"`
+	Rules   int           `json:"rules"`
+	Line    int           `json:"line,omitempty"`
 }

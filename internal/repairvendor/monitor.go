@@ -44,7 +44,7 @@ func serverSpec(params map[string]any) (check.ServerSpec, bool) {
 	case int64:
 		spec.Min = int(v)
 	}
-	if !spec.Order.Valid() || len(spec.Expected) == 0 {
+	if !spec.Order.Valid() || (len(spec.Expected) == 0 && params["endpoints"] == nil) {
 		return spec, false
 	}
 	for i, h := range spec.Expected {
@@ -69,6 +69,16 @@ func monitoring(in remediate.RenderInput, p string) remediate.RenderResult {
 			return blocked("NTP 认证密钥和目标关联需单独确认")
 		}
 	}
+	endpoints, err := check.EndpointItems(in.Params[id]["endpoints"], isNTP)
+	if err != nil {
+		return blocked("目标端点属性无效")
+	}
+	if len(endpoints) > 0 {
+		return endpointChanges(in, p, spec, actual, endpoints, isNTP, verify)
+	}
+	if len(spec.Expected) == 0 {
+		return blocked("缺少明确目标地址")
+	}
 	if len(baseline.Hosts(actual)) != len(actual) {
 		return blocked("存在同名服务器或多路由实例，需指定实例")
 	}
@@ -83,8 +93,11 @@ func monitoring(in remediate.RenderInput, p string) remediate.RenderResult {
 	base := ""
 	for _, s := range actual {
 		pattern, ok := serverPattern(p, isNTP, source(in, s.Line), s.Host)
-		if !ok || (base != "" && base != pattern) {
-			return blocked("服务器关联的来源、路由实例或原生选项无法唯一确定")
+		if !ok {
+			return blocked(fmt.Sprintf("端点 %s 的原生选项尚不支持生成", s.Host))
+		}
+		if base != "" && base != pattern {
+			return blocked(fmt.Sprintf("端点 %s 的配置模板与其他目标不同，需通过 endpoints 指定 VRF、来源和端口", s.Host))
 		}
 		base = pattern
 	}
@@ -351,4 +364,93 @@ func manualStages(stages []remediate.Stage) remediate.RenderResult {
 		return blocked("槽位配置不能满足目标")
 	}
 	return remediate.RenderResult{Status: remediate.Manual, Reason: "审阅命名对象后按平台原生事务提交并核对持久化结果", Stages: stages}
+}
+
+// endpointChanges only adds associations. Templates must have matching
+// effective attributes and agree on options outside the typed model.
+func endpointChanges(in remediate.RenderInput, p string, spec check.ServerSpec, actual []baseline.Server, targets []check.Endpoint, ntp bool, verify string) remediate.RenderResult {
+	if len(spec.Expected) > 0 {
+		return blocked("servers 与 endpoints 只能选一个")
+	}
+	sourceName := in.Posture.Logging.Source
+	if ntp {
+		sourceName = in.Posture.Time.Source
+	}
+	var have []string
+	for _, s := range baseline.Ordered(actual) {
+		key := check.EndpointOf(s, ntp, sourceName).String()
+		if !slices.Contains(have, key) {
+			have = append(have, key)
+		}
+	}
+	spec.EndpointIdentity = true
+	var commands []change.Command
+	for index, e := range targets {
+		key := e.String()
+		spec.Expected = append(spec.Expected, key)
+		if slices.Contains(have, key) {
+			continue
+		}
+		for _, prior := range targets[:index] {
+			if prior.Host == e.Host && (p != "comware" || prior.VRF == e.VRF) {
+				return blocked("目标 " + key + " 与另一目标共用原生关联")
+			}
+		}
+		template, reason := endpointTemplate(in, p, actual, e, ntp, sourceName)
+		if reason != "" {
+			return blocked(reason)
+		}
+		commands = append(commands, change.Command{Text: strings.Replace(template, "{host}", e.Host, 1)})
+		have = append(have, key)
+	}
+	if len(spec.Compare(have)) > 0 {
+		return blocked("端点顺序、数量或独占要求需人工核对")
+	}
+	if len(commands) == 0 {
+		return blocked("没有可验证的端点变更")
+	}
+	return steps(remediate.Stage{Name: "configure_targets", Commands: commands, Verify: verify, Targets: spec.Expected})
+}
+
+func endpointTemplate(in remediate.RenderInput, p string, actual []baseline.Server, e check.Endpoint, ntp bool, sourceName string) (string, string) {
+	key := e.String()
+	template := ""
+	for _, s := range actual {
+		observed := check.EndpointOf(s, ntp, sourceName)
+		if observed.Host == e.Host && (p != "comware" || observed.VRF == e.VRF) {
+			return "", "目标 " + key + " 已存在其他关联，需确认原生更新范围"
+		}
+		observed.Host = e.Host
+		if observed != e {
+			continue
+		}
+		pattern, ok := serverPattern(p, ntp, source(in, s.Line), s.Host)
+		if !ok || template != "" && template != pattern {
+			return "", "目标 " + key + " 的原生选项无法唯一确定"
+		}
+		template = pattern
+	}
+	if template == "" {
+		if p != "comware" {
+			return "", "目标 " + key + " 缺少相同属性的已验证模板"
+		}
+		template = serverPrefix(p, ntp)
+		if e.VRF != "" {
+			if !identifier.MatchString(e.VRF) {
+				return "", "目标 VRF 无效"
+			}
+			template += " vpn-instance " + e.VRF
+		}
+		template += " {host}"
+		if !ntp && e.Port != 514 {
+			template += " port " + strconv.Itoa(e.Port)
+		}
+		if e.Source != sourceName {
+			if !ntp || e.Source == "" || !interfaceToken.MatchString(e.Source) {
+				return "", "目标 " + key + " 需确认来源接口"
+			}
+			template += " source " + e.Source
+		}
+	}
+	return template, ""
 }

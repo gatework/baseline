@@ -21,10 +21,11 @@ func (o Order) Valid() bool { return o == OrderStrict || o == OrderPrimary || o 
 
 // ServerSpec is the expectation on an ordered server list.
 type ServerSpec struct {
-	Expected  []string // hosts in expected order; empty checks only Min
-	Order     Order
-	Exclusive bool // hosts outside Expected are violations
-	Min       int  // minimum number of servers
+	EndpointIdentity bool     // compare canonical endpoint keys, preserving VRF and source case
+	Expected         []string // hosts in expected order; empty checks only Min
+	Order            Order
+	Exclusive        bool // hosts outside Expected are violations
+	Min              int  // minimum number of servers
 }
 
 // Problem is one way a server list deviates from its spec.
@@ -49,7 +50,12 @@ const (
 // compare case-insensitively.
 func (s ServerSpec) Compare(actual []string) []Problem {
 	var out []Problem
-	norm := func(h string) string { return strings.ToLower(strings.TrimSpace(h)) }
+	norm := func(h string) string {
+		if s.EndpointIdentity {
+			return h
+		}
+		return strings.ToLower(strings.TrimSpace(h))
+	}
 	have := make([]string, len(actual))
 	for i, h := range actual {
 		have[i] = norm(h)

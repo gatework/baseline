@@ -142,3 +142,30 @@ func TestOneReplacementCannotRetireTwoDeclarations(t *testing.T) {
 		}
 	}
 }
+
+func TestManualRecheckEvidence(t *testing.T) {
+	rep, models := sample(t)
+	old := rep.Devices[0]
+	check := rep.Checks[:1]
+	for _, tc := range []struct {
+		name, want string
+		update     func(*report.Device)
+	}{
+		{"object missing", "insufficient_evidence", func(d *report.Device) { d.Results = nil }},
+		{"coverage partial", "insufficient_evidence", func(d *report.Device) { d.Coverage = d.Coverage.With(baseline.FacetSNMP, evidence.StatusPartial) }},
+		{"policy disabled", "policy_changed", func(d *report.Device) {
+			d.Policy = map[assess.RuleID]assess.RulePolicy{check[0].ID: {Enabled: new(false)}}
+		}},
+		{"waived", "waived", func(d *report.Device) { d.Results[0].Waiver = &report.Waiver{ID: "exception"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fresh := old
+			fresh.Results = slices.Clone(old.Results)
+			tc.update(&fresh)
+			rows := remediate.Recheck(old, fresh, models[old.Device.ID], check, check)
+			if len(rows) != 1 || rows[0].State != tc.want {
+				t.Fatalf("%+v", rows)
+			}
+		})
+	}
+}

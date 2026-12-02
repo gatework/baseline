@@ -565,7 +565,15 @@ func (x *extraction) ip(n *parse.Node, w token.Words, no bool) {
 		if w.At(2) != "standard" && w.At(2) != "extended" {
 			name = w.At(2)
 		}
-		x.p.ACLs[name] = baseline.ACL{Name: name, Rules: len(n.Children), Line: n.Line.Number}
+		a := baseline.ACL{Name: name, Rules: len(n.Children), Line: n.Line.Number}
+		if len(w) == 4 && w.At(2) == "standard" {
+			var bad *parse.Node
+			a.Sources, bad = mgmt.SourceSet(n, false)
+			if bad != nil {
+				x.tally.Unrecognized(baseline.FacetACL, bad.Line.Number, token.Keyword(bad, x.p.Config.Dialect()))
+			}
+		}
+		x.p.ACLs[name] = a
 	}
 }
 

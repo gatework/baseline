@@ -280,75 +280,9 @@ func sshACL(in remediate.RenderInput, p string, t remediate.Target) remediate.Re
 // permits is deliberately limited to IPv4 source-only permit lists. A complex
 // ACL requires an independent proof of effective first-match behavior.
 func permits(in remediate.RenderInput, p, acl, host string) bool {
-	a, ok := in.Posture.ACLs[acl]
-	if !ok || !identifier.MatchString(acl) || !ipv4(host) {
-		return false
-	}
-	n := nodeAt(in, a.Line)
-	if n == nil {
-		return false
-	}
-	h := token.Split(n.Text)
-	switch p {
-	case "comware":
-		if len(h) != 3 || !h.Prefix("acl", "basic") || h[2] != acl {
-			return false
-		}
-	case "ios":
-		if len(h) != 4 || !h.Prefix("ip", "access-list", "standard") || h[3] != acl {
-			return false
-		}
-	default:
-		return false
-	}
-	client := netip.MustParseAddr(host).As4()
-	allowed := false
-	for _, c := range n.Children {
-		match, valid := sourcePermit(p, token.Split(c.Text), client)
-		if !valid {
-			return false
-		}
-		allowed = allowed || match
-	}
-	return allowed
-}
-
-func sourcePermit(p string, w token.Words, client [4]byte) (match, valid bool) {
-	if p == "comware" {
-		if len(w) != 6 || w[0] != "rule" || !numeric.MatchString(w[1]) || w[2] != "permit" || w[3] != "source" {
-			return false, false
-		}
-		w = w[4:]
-	} else {
-		if numeric.MatchString(w.At(0)) {
-			w = w[1:]
-		}
-		if w.At(0) != "permit" {
-			return false, false
-		}
-		w = w[1:]
-		if w.At(0) == "host" && len(w) == 2 {
-			w = token.Words{w[1], "0.0.0.0"}
-		}
-	}
-	if len(w) != 2 {
-		return false, false
-	}
-	addr, err := netip.ParseAddr(w[0])
-	if err != nil || !addr.Is4() {
-		return false, false
-	}
-	mask, err := netip.ParseAddr(w[1])
-	if err != nil || !mask.Is4() || w[1] == "255.255.255.255" {
-		return false, false
-	}
-	src, wild := addr.As4(), mask.As4()
-	for i := range src {
-		if (client[i]^src[i]) & ^wild[i] != 0 {
-			return false, true
-		}
-	}
-	return true, true
+	a := in.Posture.ACLs[acl]
+	addr, err := netip.ParseAddr(host)
+	return (p == "ios" || p == "comware") && identifier.MatchString(acl) && err == nil && addr.Is4() && a.SourceRestricted() && a.Sources.Contains(addr)
 }
 
 func aaa(in remediate.RenderInput, p string, t remediate.Target) remediate.RenderResult {

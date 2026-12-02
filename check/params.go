@@ -22,6 +22,15 @@ func SensitiveParam(id, name string) bool {
 // ValidateParams checks the domain constraints on resolved policy overrides.
 // The assessment engine checks declared names and types before this step.
 func ValidateParams(id string, params map[string]any) error {
+	if raw, ok := params["endpoints"]; ok {
+		items, err := EndpointItems(raw, id == "ntp.servers")
+		if err != nil {
+			return err
+		}
+		if len(items) > 0 && listLen(params["servers"]) > 0 {
+			return fmt.Errorf(errEndpointConflict, ErrParam)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(params)) {
 		if message := paramConstraint(name, params[name]); message != "" {
 			return fmt.Errorf("%w: %s.%s: %s", ErrParam, id, name, message)

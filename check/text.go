@@ -36,7 +36,9 @@ func Text(dialect string, rules []textrule.Rule) ([]Rule, error) {
 		id := assess.RuleID(TextPrefix + slug(dialect) + "." + slug(r.ID))
 		m := meta(id, fmt.Sprintf(textRuleTitle, r.Title), sev, assess.CategoryCompliance,
 			facets(baseline.DialectFacet(dialect)))
-		out = append(out, assess.Check(m, func(in Input) []assess.Finding { return textFindings(in.Model, r) }))
+		rule := assess.Check(m, func(in Input) []assess.Finding { return textFindings(in.Model, r) })
+		digest := evidence.NewHasher("baseline/text-rule/v1").Strings("section", r.Section).Strings("require", r.Require).Strings("forbid", r.Forbid).Sum()
+		out = append(out, textRule{rule, digest})
 	}
 	return out, nil
 }
@@ -72,3 +74,10 @@ func slug(s string) string {
 	s = slugPattern.ReplaceAllString(strings.ToLower(s), "_")
 	return strings.Trim(s, "_")
 }
+
+type textRule struct {
+	Rule
+	digest evidence.Digest
+}
+
+func (r textRule) DefinitionDigest() evidence.Digest { return r.digest }

@@ -158,12 +158,13 @@ type Report struct {
 
 // Check is the declaration of one check, for report legends.
 type Check struct {
-	Requires []evidence.Dimension `json:"requires,omitempty"`
-	Params   map[string]Parameter `json:"params,omitempty"`
-	ID       assess.RuleID        `json:"id"`
-	Title    string               `json:"title"`
-	Severity assess.Severity      `json:"severity"`
-	Category assess.Category      `json:"category"`
+	Definition evidence.Digest      `json:"definition_sha256,omitempty"`
+	Requires   []evidence.Dimension `json:"requires,omitempty"`
+	Params     map[string]Parameter `json:"params,omitempty"`
+	ID         assess.RuleID        `json:"id"`
+	Title      string               `json:"title"`
+	Severity   assess.Severity      `json:"severity"`
+	Category   assess.Category      `json:"category"`
 }
 
 // New returns a report of devices, ordered by device.

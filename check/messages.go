@@ -3,6 +3,7 @@ package check
 // Operator-facing titles, details and remediation summaries (STANDARD
 // NAM-10). Keep every Chinese string here.
 const (
+	detailACLAll          = "管理 ACL %s 的有效规则允许全部 IPv4 来源"
 	titleAAALogin         = "管理登录须先走远端 AAA（TACACS+/RADIUS）"
 	titleAAAFallback      = "管理登录须保留本地兜底且不得使用 none"
 	titleAAACommandAuthz  = "须启用命令授权"
@@ -129,4 +130,15 @@ const (
 	paramDeployment = "可选 consistent、required 或 off"
 	paramGlob       = "通配模式无效"
 	paramVLAN       = "VLAN 应为 1 至 4094 的十进制编号"
+)
+
+const (
+	errEndpointAddress   = "%w: endpoints 缺少目标地址"
+	errEndpointIPv4      = "%w: endpoints 需要 IPv4 地址"
+	errEndpointAttribute = "%w: endpoints 属性重复或无效"
+	errEndpointPort      = "%w: endpoints 端口无效"
+	errEndpointUnknown   = "%w: endpoints 未知属性"
+	errEndpointDuplicate = "%w: endpoints 目标重复"
+	errEndpointList      = "%w: endpoints 需要字符串列表"
+	errEndpointConflict  = "%w: servers 与 endpoints 只能选一个"
 )

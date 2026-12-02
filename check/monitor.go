@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"slices"
 	"strings"
@@ -22,7 +23,7 @@ func loggingRules() []Rule {
 				return enabled(in.Model, in.Model.Logging.State, "info-center", fixLogging)
 			}),
 		assess.NewRule(meta("logging.hosts", titleLoggingHosts, assess.SeverityMedium, assess.CategoryConfiguration, f,
-			serverParams(1)...), func(_ context.Context, in Input) ([]assess.Finding, error) {
+			append(serverParams(1), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
 			return serverList(in, "logging", in.Model.Logging.Hosts, fixLogging)
 		}),
 		assess.Check(meta("logging.source", titleLoggingSource, assess.SeverityLow, assess.CategoryConfiguration, f,
@@ -39,7 +40,7 @@ func timeRules() []Rule {
 		assess.Check(meta("ntp.enabled", titleNTPEnabled, assess.SeverityHigh, assess.CategoryConfiguration, f),
 			func(in Input) []assess.Finding { return enabled(in.Model, in.Model.Time.NTPState, "NTP", fixNTP) }),
 		assess.NewRule(meta("ntp.servers", titleNTPServers, assess.SeverityMedium, assess.CategoryConfiguration, f,
-			serverParams(2)...), func(_ context.Context, in Input) ([]assess.Finding, error) {
+			append(serverParams(2), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
 			return serverList(in, "ntp", in.Model.Time.NTP, fixNTP)
 		}),
 		assess.Check(meta("ntp.source", titleNTPSource, assess.SeverityLow, assess.CategoryConfiguration, f,
@@ -117,6 +118,33 @@ func serverList(in Input, kind string, servers []baseline.Server, fix string) ([
 		return nil, err
 	}
 	p := in.Model
+	if kind == "logging" || kind == "ntp" {
+		endpoints, err := ParseEndpoints(in.Params.List("endpoints"), kind == "ntp")
+		if err != nil {
+			return nil, err
+		}
+		if len(endpoints) > 0 {
+			if len(spec.Expected) > 0 {
+				return nil, fmt.Errorf(errEndpointConflict, ErrParam)
+			}
+			spec.EndpointIdentity = true
+			for _, e := range endpoints {
+				spec.Expected = append(spec.Expected, e.String())
+			}
+			source := p.Logging.Source
+			if kind == "ntp" {
+				source = p.Time.Source
+			}
+			var actual []string
+			for _, s := range baseline.Ordered(servers) {
+				key := EndpointOf(s, kind == "ntp", source).String()
+				if !slices.Contains(actual, key) {
+					actual = append(actual, key)
+				}
+			}
+			return serverFindings(p, device(p).Child(kind, "servers"), firstLine(servers), fix, spec, actual), nil
+		}
+	}
 	return serverFindings(p, device(p).Child(kind, "servers"), firstLine(servers), fix, spec, baseline.Hosts(servers)), nil
 }
 
@@ -208,6 +236,8 @@ func communityACL(in Input) []assess.Finding {
 		switch {
 		case c.ACL == "":
 			out = append(out, found(p, sub, c.Line, fixSNMP, detailCommunityNoACL, c.Line))
+		case p.ACLs[c.ACL].Sources != nil && !p.ACLs[c.ACL].SourceRestricted():
+			out = append(out, found(p, sub, p.ACLs[c.ACL].Line, fixSNMP, detailACLAll, c.ACL))
 		case !p.HasACL(c.ACL):
 			f := found(p, sub, c.Line, fixSNMP, detailCommunityBadACL, c.ACL)
 			f.Evidence = appendLines(f.Evidence, p, c.ACLLine)

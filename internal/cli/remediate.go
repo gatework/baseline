@@ -34,7 +34,7 @@ func (a *app) remediationState() string {
 
 func (a *app) remediateCmd() *cobra.Command {
 	group := &cobra.Command{Use: "remediate", Short: "生成、审阅、执行与复验配置修复计划"}
-	group.AddCommand(a.repairPlan(), a.repairShow(), a.repairRun(false), a.repairRun(true), a.repairCapabilities())
+	group.AddCommand(a.repairPlan(), a.repairRecheck(), a.repairShow(), a.repairRun(false), a.repairRun(true), a.repairCapabilities())
 	return group
 }
 

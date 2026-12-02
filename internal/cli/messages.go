@@ -185,3 +185,11 @@ var repairReasons = map[string]string{
 	"waived":                       "当前存在有效豁免",
 	"wired_deployment_unconfirmed": "需确认设备准入部署目标",
 }
+
+const (
+	shortRecheck       = "用新备份逐对象复验原报告中的未结配置偏离"
+	errRecheckReport   = "需要 --report 指定原检查报告"
+	flagRecheckCollect = "从授权清单实时采集原报告范围内的设备"
+	flagRecheckRules   = "仅复验指定规则"
+	flagRecheckReport  = "原检查报告 JSON"
+)

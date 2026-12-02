@@ -79,3 +79,43 @@ func TestReviewedRemediation(t *testing.T) {
 		t.Fatal("altered plan accepted")
 	}
 }
+
+func TestManualTimezoneRecheck(t *testing.T) {
+	root := t.TempDir()
+	const config = "LAB1-10-SW01-192.0.2.11.txt"
+	write := func(file string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(file string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(fixtures, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	write("plan.json", read("plan.json"))
+	good := read(config)
+	write(config, bytes.ReplaceAll(good, []byte("08:00:00"), []byte("07:00:00")))
+	args := []string{"--no-settings", "--source", root, "--check", "clock.timezone", "--select", "192.0.2.11", "--json"}
+	_, before, diag := runStreams(t, append([]string{"check"}, args...)...)
+	write("old.json", []byte(before))
+	verify := func(state string) {
+		t.Helper()
+		_, out, err := runStreams(t, append([]string{"remediate", "recheck", "--report", filepath.Join(root, "old.json")}, args...)...)
+		var result struct{ Result []remediate.RecheckReceipt }
+		if json.Unmarshal([]byte(out), &result) != nil || len(result.Result) != 1 || result.Result[0].State != state {
+			t.Fatalf("want %s, got %s %s %s", state, out, err, diag)
+		}
+	}
+	verify("still_open")
+	write(config, good)
+	verify("config_resolved")
+	if err := os.Remove(filepath.Join(root, config)); err != nil {
+		t.Fatal(err)
+	}
+	verify("insufficient_evidence")
+}

@@ -244,3 +244,47 @@ func TestWiredGlobalPortSecurity(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewedACLSourceSet(t *testing.T) {
+	for _, tc := range []struct {
+		rule               string
+		restricted, allows bool
+	}{
+		{"permit source 192.0.2.0 0.0.0.255", true, true},
+		{"deny source 192.0.2.0 0.0.0.255\n rule 5 permit", true, false},
+		{"permit", false, true},
+		{"permit source 0.0.0.0 127.255.255.255\n rule 5 permit source 128.0.0.0 127.255.255.255", false, true},
+	} {
+		in := inputText(t, "sysname LAB\n#\nacl basic 2000\n rule 0 "+tc.rule+"\n#\nreturn", "h3c", "service.ssh_acl")
+		a := in.Posture.ACLs["2000"]
+		if a.Sources == nil || a.SourceRestricted() != tc.restricted || a.Sources.Contains(netip.MustParseAddr("192.0.2.11")) != tc.allows {
+			t.Fatalf("wrong source assessment for %q", tc.rule)
+		}
+	}
+	in := inputText(t, "sysname LAB\n#\nacl basic 2000\n rule 0 permit source\n#\nreturn", "h3c", "service.ssh_acl")
+	if in.Device.Coverage.Complete(baseline.FacetACL) || in.Posture.ACLs["2000"].Sources != nil {
+		t.Fatal("unparsed source produced complete ACL evidence")
+	}
+}
+
+func TestQualifiedSyslogAddition(t *testing.T) {
+	const id assess.RuleID = "logging.hosts"
+	in := input(t, "backup/LAB1-10-SW01-192.0.2.11.txt", "h3c", id)
+	in.Params[id] = map[string]any{"order": "any", "endpoints": []string{"198.51.100.20 port=5141 vrf=LAB source=Vlan-interface20"}}
+	r := repairvendor.Render(in)
+	if len(r.Stages) != 1 || len(r.Stages[0].Commands) != 1 || r.Stages[0].Commands[0].Text != "info-center loghost vpn-instance LAB 198.51.100.20 port 5141" {
+		t.Fatalf("unexpected additive change: %+v", r)
+	}
+	in.Params[id]["endpoints"] = []string{"198.51.100.40 port=5141 source=LoopBack0"}
+	if repairvendor.Render(in).Status != remediate.Blocked {
+		t.Fatal("global source mismatch accepted")
+	}
+}
+
+func TestIOSLoggedSourceACL(t *testing.T) {
+	in := inputText(t, "hostname LAB\n!\nip access-list standard MGMT\n 10 permit 192.0.2.0 0.0.0.255 log\n 20 deny any log\n!\nend", "cisco_ios", "service.ssh_acl")
+	a := in.Posture.ACLs["MGMT"]
+	if !in.Device.Coverage.Complete(baseline.FacetACL) || !a.SourceRestricted() || !a.Sources.Contains(netip.MustParseAddr("192.0.2.10")) {
+		t.Fatal("logged ACL changed the effective source predicate")
+	}
+}

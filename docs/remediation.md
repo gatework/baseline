@@ -62,3 +62,32 @@ baseline remediate verify --settings baseline.yml --source backups --inventory d
 使用审阅时记录的完整摘要。执行端检查本机私有计划签发记录、当前授权清单、SSH 主机密钥、设备身份和生效策略。设备范围与批次在计划中已经固定。独立冗余成员可在清单标注 `ha_group` 或 `redundancy_group`。分批下发先试点，再按角色和站点展开。
 
 回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存，原生提交同时完成持久化的平台另核提交结果。部分写入或断线后先运行 `verify`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。运行日志和签发记录保存在当前用户的数据目录 `~/.local/share/gatework/baseline/remediation/`。
+
+## 人工整改后的配置复验
+
+基于原报告中的未结问题，用相同策略和较新的备份逐对象复查。即使该平台尚无修复脚本，也可以运行以下命令。
+
+```sh
+baseline remediate recheck --report before.json --settings baseline.yml \
+  --source backups-after --check clock.timezone --json
+```
+
+在线复验可将 `--source backups-after` 换为 `--collect --inventory inventory.yml`，用原报告范围与授权清单的交集采集运行配置。每条回执记录设备、规则、对象及前后备份摘要。端口聚合问题拆成逐接口回执。`config_resolved` 表示配置复验通过，`still_open` 表示偏离仍在，`waived` 表示当前违规已获豁免。策略改变返回 `policy_changed`，备份缺失、维度不完整或原对象无法定位返回 `insufficient_evidence`。业务探测及持久化结果见执行计划回执。
+
+## 为 NTP 和 syslog 指定端点
+
+`ntp.servers` 和 `logging.hosts` 保留 `servers` 地址列表。需要区分同一地址的路由实例、端口或来源时，在相应策略层改用 `endpoints`。例如以下 syslog 策略要求接收端使用指定 VRF 和来源。
+
+```yaml
+layers:
+  - name: campus-syslog
+    checks:
+      logging.hosts:
+        params:
+          endpoints:
+            - "192.0.2.20 vrf=ops source=Vlan-interface20 port=5141"
+          order: any
+          exclusive: false
+```
+
+每条端点期望使用 IPv4 地址，省略 VRF 表示默认实例，省略来源表示未显式指定或继承来源，省略端口表示协议默认值。端点修复仅生成可证实的新增关联；需覆盖已有属性、删除关联或无法判断原生模板时，计划记录具体阻塞原因。生成的业务探测请求以完整端点描述作为目标，接收侧应按该描述验证送达或同步。
