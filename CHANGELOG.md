@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## v0.12.0（2026-12-03）
+
+- 修复计划使用 `change --plan`、`--show REF`、`--apply PLAN_ID --confirm PLAN_ID` 和 `--verify ATTEMPT`。执行前须提供两个匹配的完整摘要。导出目录仍可用 `--show` 审阅。
+
 ## v0.11.0（2026-12-02）
 
 - 固定快照中的缺证成员保留设备身份、原因和退出码。`cache status --snapshot ID` 可核对当时应有设备与可分析配置。
