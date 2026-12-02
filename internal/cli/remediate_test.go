@@ -14,6 +14,56 @@ import (
 	"github.com/gatework/baseline/remediate"
 )
 
+func TestChangeModeValidationPrecedesSettingsAndState(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	settings := filepath.Join(root, "missing-settings.yml")
+	id, attempt := strings.Repeat("a", 64), strings.Repeat("b", 32)
+	for _, tc := range []struct {
+		args []string
+		flag string
+	}{
+		{nil, "--plan"},
+		{[]string{"plan"}, "位置参数"},
+		{[]string{"show", id}, "位置参数"},
+		{[]string{"apply", id, "--confirm", id}, "位置参数"},
+		{[]string{"verify", attempt}, "位置参数"},
+		{[]string{"--plan=false"}, "--plan"},
+		{[]string{"--show="}, "--show"},
+		{[]string{"--apply="}, "--apply"},
+		{[]string{"--verify="}, "--verify"},
+		{[]string{"--plan", "--show", id}, "plan"},
+		{[]string{"--show", id, "--apply", id, "--confirm", id}, "show"},
+		{[]string{"--verify", attempt, "--confirm", id}, "--confirm"},
+		{[]string{"--apply", id}, "--confirm"},
+		{[]string{"--apply", id, "--confirm", strings.Repeat("c", 64)}, "--confirm"},
+		{[]string{"--apply", "./plan", "--confirm", id}, "--apply"},
+		{[]string{"--verify", id}, "--verify"},
+		{[]string{"--show", attempt, "--export", "scripts"}, "--export"},
+		{[]string{"--show", id, "--targets", "targets.json"}, "--targets"},
+		{[]string{"--plan", "--inventory", "devices.yml"}, "--inventory"},
+		{[]string{"--apply", id, "--confirm", id, "--offline"}, "--offline"},
+		{[]string{"--verify", attempt, "--select", "id=target"}, "--select"},
+	} {
+		var out, diag bytes.Buffer
+		env := cli.Env{Home: root, Stdout: &out, Stderr: &diag}
+		args := append([]string{"change", "--settings", settings}, tc.args...)
+		if code := cli.Run(t.Context(), args, env); code != cli.ExitUsage || !strings.Contains(diag.String(), tc.flag) || strings.Contains(diag.String(), settings) || out.Len() != 0 {
+			t.Errorf("%v: exit %d stdout %q diagnostics %q", tc.args, code, out.String(), diag.String())
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected state: %v, %v", entries, err)
+	}
+	code, out, diag := runStreams(t, "change", "--help")
+	for _, flag := range []string{"--plan", "--show", "--apply", "--verify", "--confirm"} {
+		if code != 0 || !strings.Contains(out, flag) {
+			t.Fatalf("help missing %s: %d %s %s", flag, code, out, diag)
+		}
+	}
+}
+
 // A scoped saved report must reproduce a private, reviewable artifact. A later
 // apply must respect both the frozen scope and the operator's original digest.
 func TestReviewedRemediation(t *testing.T) {
@@ -39,20 +89,21 @@ func TestReviewedRemediation(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(root, "plan")
-	if code := invoke(append([]string{"change", "plan", "--report", saved, "--output", dir}, args...)...); code != 0 {
+	if code := invoke(append([]string{"change", "--plan", "--report", saved, "--output", dir}, args...)...); code != 0 {
 		t.Fatalf("plan code %d: %s", code, &errOut)
 	}
 	export := filepath.Join(root, "scripts")
-	if code := invoke("change", "show", dir, "--export", export, "--json"); code != 0 {
+	if code := invoke("change", "--show", dir, "--export", export, "--json"); code != 0 {
 		t.Fatalf("show code %d: %s", code, &errOut)
 	}
 	var doc struct {
+		Schema string
 		Result remediate.Plan `json:"result"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if err := doc.Result.Validate(); err != nil || len(doc.Result.Devices) != 1 || len(doc.Result.Waves) != 1 {
+	if err := doc.Result.Validate(); err != nil || doc.Schema != "baseline.change.show.v1" || len(doc.Result.Devices) != 1 || len(doc.Result.Waves) != 1 {
 		t.Fatalf("plan did not schedule one scoped device: %v", err)
 	}
 	files, err := filepath.Glob(filepath.Join(export, "*", "*.cli"))
@@ -63,13 +114,13 @@ func TestReviewedRemediation(t *testing.T) {
 	if err != nil || !strings.Contains(string(body), "198.51.100.50") {
 		t.Fatalf("unexpected NTP script: %q %v", body, err)
 	}
-	if code := invoke("change", "apply", dir, "--confirm", "wrong"); code == 0 || !strings.Contains(errOut.String(), "--confirm") {
-		t.Fatal("digest mismatch should precede dial")
+	if code := invoke("change", "--apply", dir, "--confirm", "wrong"); code == 0 || !strings.Contains(errOut.String(), "--confirm") {
+		t.Fatal("invalid plan ID should precede dial")
 	}
-	if code := invoke("change", "apply", dir, "--confirm", doc.Result.Digest, "--exclude", "192.0.2.11"); code == 0 || !strings.Contains(errOut.String(), "--exclude") {
+	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--exclude", "192.0.2.11"); code == 0 || !strings.Contains(errOut.String(), "--exclude") {
 		t.Fatal("apply silently changed device scope")
 	}
-	if code := invoke("change", "show", doc.Result.Digest, "--json"); code != 0 || doc.Result.Snapshot == "" || doc.Result.Environment != "fixture" || doc.Result.SSHPort != 22 {
+	if code := invoke("change", "--show", doc.Result.Digest, "--json"); code != 0 || doc.Result.Snapshot == "" || doc.Result.Environment != "fixture" || doc.Result.SSHPort != 22 {
 		t.Fatal("private snapshot-bound plan unavailable", code, errOut.String())
 	}
 	// A settings-selected fixed snapshot must go through the same source
@@ -78,14 +129,17 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := os.WriteFile(settings, []byte("environment: fixture\nsnapshot: "+doc.Result.Snapshot+"\npolicy: "+policy+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code := invoke("change", "plan", "--settings", settings, "--select", "192.0.2.11", "--check", "ntp.servers", "-o", filepath.Join(root, "from-settings"), "--json"); code != 0 {
+	if code := invoke("change", "--plan", "--settings", settings, "--select", "192.0.2.11", "--check", "ntp.servers", "-o", filepath.Join(root, "from-settings"), "--json"); code != 0 {
 		t.Fatal(out.String(), errOut.String())
 	}
-	var fromSettings struct{ Result struct{ Digest string } }
-	if err := json.Unmarshal(out.Bytes(), &fromSettings); err != nil || fromSettings.Result.Digest != doc.Result.Digest {
+	var fromSettings struct {
+		Schema string
+		Result struct{ Digest string }
+	}
+	if err := json.Unmarshal(out.Bytes(), &fromSettings); err != nil || fromSettings.Schema != "baseline.change.plan.v1" || fromSettings.Result.Digest != doc.Result.Digest {
 		t.Fatal("settings selected different plan", out.String(), err)
 	}
-	for _, args := range [][]string{{"change", "show"}, {"change", "show", "--plan", dir}, {"change", "apply", "--plan", dir, "--confirm", doc.Result.Digest}, {"change", "apply", dir, dir, "--confirm", doc.Result.Digest}, {"change", "plan", "--out", dir}, {"change", "verify", "--execution", "unknown"}, {"change", "verify", doc.Result.Digest}, {"remediate", "plan"}} {
+	for _, args := range [][]string{{"change", "--show"}, {"change", "--show", "--plan", dir}, {"change", "--apply", "--plan", dir, "--confirm", doc.Result.Digest}, {"change", "--apply", dir, dir, "--confirm", doc.Result.Digest}, {"change", "--plan", "--out", dir}, {"change", "--verify", "--execution", "unknown"}, {"change", "--verify", doc.Result.Digest}, {"remediate", "plan"}} {
 		if code := invoke(args...); code == 0 {
 			t.Fatalf("unexpectedly accepted %q", args)
 		}
@@ -93,24 +147,30 @@ func TestReviewedRemediation(t *testing.T) {
 	// This inventory fails before an SSH session can open. Its execution
 	// remains reviewable, and verify resolves the original bound snapshot.
 	missing := filepath.Join(root, "missing-inventory.yml")
-	if code := invoke("change", "apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--inventory", missing, "--json"); code == 0 {
+	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--inventory", missing, "--json"); code == 0 {
 		t.Fatal(out.String())
 	}
-	var applied struct{ Result deploy.Report }
-	if err := json.Unmarshal(out.Bytes(), &applied); err != nil || applied.Result.Run == "" || applied.Result.Operation != "apply" || applied.Result.Status != "incomplete" {
+	var applied struct {
+		Schema string
+		Result deploy.Report
+	}
+	if err := json.Unmarshal(out.Bytes(), &applied); err != nil || applied.Schema != "baseline.change.apply.v1" || applied.Result.Run == "" || applied.Result.Operation != "apply" || applied.Result.Status != "incomplete" {
 		t.Fatal(out.String(), errOut.String(), err)
 	}
-	if code := invoke("change", "show", applied.Result.Run, "--json"); code != 0 || !strings.Contains(out.String(), doc.Result.Digest) {
+	if code := invoke("change", "--show", applied.Result.Run, "--json"); code != 0 || !strings.Contains(out.String(), doc.Result.Digest) {
 		t.Fatal(out.String(), errOut.String())
 	}
-	if code := invoke("change", "verify", applied.Result.Run, "--inventory", missing, "--json"); code == 0 {
+	if code := invoke("change", "--verify", applied.Result.Run, "--inventory", missing, "--json"); code == 0 {
 		t.Fatal(out.String())
 	}
-	var verified struct{ Result deploy.Report }
-	if err := json.Unmarshal(out.Bytes(), &verified); err != nil || verified.Result.Origin != applied.Result.Run || verified.Result.Run == applied.Result.Run {
+	var verified struct {
+		Schema string
+		Result deploy.Report
+	}
+	if err := json.Unmarshal(out.Bytes(), &verified); err != nil || verified.Schema != "baseline.change.verify.v1" || verified.Result.Origin != applied.Result.Run || verified.Result.Run == applied.Result.Run {
 		t.Fatal(out.String(), errOut.String(), err)
 	}
-	if code := invoke("change", "show", verified.Result.Run, "--json"); code != 0 || !strings.Contains(out.String(), applied.Result.Run) {
+	if code := invoke("change", "--show", verified.Result.Run, "--json"); code != 0 || !strings.Contains(out.String(), applied.Result.Run) {
 		t.Fatal(out.String(), errOut.String())
 	}
 	// Changing a named environment to a different endpoint cannot reuse the old approval.
@@ -118,10 +178,10 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := os.WriteFile(profile, []byte("inventory: devices.yml\nssh: {port: 2222}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code := invoke("change", "apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--json"); code == 0 || !strings.Contains(errOut.String(), "SSH 端口") {
+	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--json"); code == 0 || !strings.Contains(errOut.String(), "SSH 端口") {
 		t.Fatal(out.String(), errOut.String())
 	}
-	if code := invoke("change", "plan", "--settings", settings, "--select", "192.0.2.11", "--check", "ntp.servers", "--json"); code != 0 {
+	if code := invoke("change", "--plan", "--settings", settings, "--select", "192.0.2.11", "--check", "ntp.servers", "--json"); code != 0 {
 		t.Fatal(out.String(), errOut.String())
 	}
 	var rebound struct{ Result struct{ Digest string } }
@@ -136,7 +196,7 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := os.WriteFile(path, bytes.ReplaceAll(b, []byte("198.51.100.50"), []byte("198.51.100.51")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := invoke("change", "show", dir); code == 0 {
+	if code := invoke("change", "--show", dir); code == 0 {
 		t.Fatal("altered plan accepted")
 	}
 }
