@@ -61,7 +61,7 @@ baseline remediate verify --settings baseline.yml --source backups --inventory d
 
 使用审阅时记录的完整摘要。执行端检查本机私有计划签发记录、当前授权清单、SSH 主机密钥、设备身份和生效策略。设备范围与批次在计划中已经固定。独立冗余成员可在清单标注 `ha_group` 或 `redundancy_group`。分批下发先试点，再按角色和站点展开。
 
-回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存，原生提交同时完成持久化的平台另核提交结果。部分写入或断线后先运行 `verify`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。运行日志和签发记录保存在当前用户的数据目录 `~/.local/share/gatework/baseline/remediation/`。
+回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存，原生提交同时完成持久化的平台另核提交结果。监控端点分阶段迁移时，先添加接收端。执行端随即回读运行配置，核对计划中的地址及端口、VRF 和来源等属性，并执行业务探测。阶段回执分别记录设备应答、配置核对和业务探测结果。只有新增阶段通过，才会移除旧接收端。旧计划仅记录地址、无法核对原生端点属性时，执行前须重新生成计划。部分写入或断线后先运行 `verify`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。运行日志和签发记录保存在当前用户的数据目录 `~/.local/share/gatework/baseline/remediation/`。
 
 ## 人工整改后的配置复验
 
@@ -72,7 +72,7 @@ baseline remediate recheck --report before.json --settings baseline.yml \
   --source backups-after --check clock.timezone --json
 ```
 
-在线复验可将 `--source backups-after` 换为 `--collect --inventory inventory.yml`，用原报告范围与授权清单的交集采集运行配置。每条回执记录设备、规则、对象及前后备份摘要。端口聚合问题拆成逐接口回执。`config_resolved` 表示配置复验通过，`still_open` 表示偏离仍在，`waived` 表示当前违规已获豁免。策略改变返回 `policy_changed`，备份缺失、维度不完整或原对象无法定位返回 `insufficient_evidence`。业务探测及持久化结果见执行计划回执。
+在线复验可将 `--source backups-after` 换为 `--collect --inventory inventory.yml`，用原报告范围与授权清单的交集采集运行配置。每条回执记录设备、规则、对象及前后备份摘要。端口聚合问题拆成逐接口回执。`config_resolved` 表示配置复验通过，`still_open` 表示偏离仍在，`waived` 表示当前违规已获豁免。策略改变返回 `policy_changed`，备份缺失、维度不完整或原对象无法定位返回 `insufficient_evidence`。同一对象有多项偏离时，按问题和端点分别销项。旧报告无法区分成员时，用 prior_count、open_count 和 waived_count 显示原始、当前未结和已豁免数量。已退役规则返回 policy_changed，并注明 rule_retired，其余规则继续复验。选择器没有匹配设备时报错，选中设备但没有待办时返回空列表，退出码为 0。业务探测及持久化结果见执行计划回执。
 
 ## 为 NTP 和 syslog 指定端点
 

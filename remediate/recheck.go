@@ -1,7 +1,9 @@
 package remediate
 
 import (
+	"context"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -16,76 +18,128 @@ import (
 
 // RecheckReceipt is the configuration evidence for one previously open object.
 type RecheckReceipt struct {
-	Device  string          `json:"device"`
-	Rule    assess.RuleID   `json:"rule"`
-	Subject assess.Subject  `json:"subject"`
-	Port    string          `json:"interface,omitempty"`
-	Before  evidence.Digest `json:"before,omitempty"`
-	After   evidence.Digest `json:"after,omitempty"`
-	State   string          `json:"state"`
+	Device      string          `json:"device"`
+	Rule        assess.RuleID   `json:"rule"`
+	Subject     assess.Subject  `json:"subject"`
+	Port        string          `json:"interface,omitempty"`
+	Before      evidence.Digest `json:"before,omitempty"`
+	After       evidence.Digest `json:"after,omitempty"`
+	State       string          `json:"state"`
+	Deviation   string          `json:"deviation,omitempty"`
+	Endpoint    string          `json:"endpoint,omitempty"`
+	Reason      string          `json:"reason,omitempty"`
+	PriorCount  int             `json:"prior_count"`
+	OpenCount   int             `json:"open_count,omitempty"`
+	WaivedCount int             `json:"waived_count,omitempty"`
 }
 
-// Recheck compares previously open findings against a fresh assessment of the same device.
+// Recheck compares old findings with a fresh assessment. A nil current catalog
+// denotes unavailable evidence. A loaded catalog may have retired a rule.
 func Recheck(old, now report.Device, p *baseline.Posture, before, after []report.Check) []RecheckReceipt {
-	var out []RecheckReceipt
+	rows, _ := RecheckContext(context.Background(), old, now, p, before, after)
+	return rows
+}
+
+// RecheckContext checks each distinct previously open deviation in report order.
+func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Posture, before, after []report.Check) ([]RecheckReceipt, error) {
+	current := make(map[assess.RuleID]report.Check, len(after))
+	for _, c := range after {
+		current[c.ID] = c
+	}
+	statuses := now.CheckStatuses(after)
+	index, err := indexDeviations(ctx, old, now)
+	if err != nil {
+		return nil, err
+	}
+	var rows []RecheckReceipt
 	for _, c := range before {
-		i := slices.IndexFunc(after, func(other report.Check) bool { return other.ID == c.ID })
-		state := "insufficient_evidence"
-		if i >= 0 && p != nil {
-			state = recheckState(old, now, c, after[i])
+		if len(index.keys[c.ID]) == 0 {
+			continue
 		}
-		for _, r := range old.Results {
-			if !r.Open() || r.Finding.Rule != c.ID {
-				continue
+		fresh, found := current[c.ID]
+		state := "insufficient_evidence"
+		if after != nil && !found {
+			state = "policy_changed"
+		} else if found && p != nil {
+			state = recheckState(old, now, c, fresh, statuses[c.ID])
+		}
+		for _, key := range index.keys[c.ID] {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
-			ports := findingPorts(r.Finding)
-			for _, port := range ports {
-				receipt := RecheckReceipt{Device: old.Device.ID, Rule: c.ID, Subject: r.Finding.Subject, Port: port, Before: old.Source.Digest, After: now.Source.Digest, State: state}
-				if state == "evaluated" {
-					receipt.State = recheckObject(receipt, now, p)
-					if receipt.State == "config_resolved" && after[i].Definition.Valid() && !c.Definition.Valid() {
-						receipt.State = "insufficient_evidence"
-					}
+			counts := index.observed[key]
+			receipt := RecheckReceipt{Device: old.Device.ID, Rule: c.ID, Subject: index.subjects[key.subject], Port: key.port, Deviation: key.deviation, Endpoint: key.endpoint, PriorCount: index.prior[key], Before: old.Source.Digest, After: now.Source.Digest, State: state}
+			if after != nil && !found {
+				receipt.Reason = "rule_retired"
+			}
+			if state == "evaluated" {
+				receipt.OpenCount, receipt.WaivedCount = counts.open, counts.waived
+				switch {
+				case counts.open > 0:
+					receipt.State = "still_open"
+				case counts.waived > 0:
+					receipt.State = "waived"
+				case missingIdentity(key, index.ambiguous) || now.RuleIncomplete(c.ID) || !objectPresent(receipt, now, p) || fresh.Definition.Valid() && !c.Definition.Valid():
+					receipt.State = "insufficient_evidence"
+				default:
+					receipt.State = "config_resolved"
 				}
-				out = append(out, receipt)
 			}
+			rows = append(rows, receipt)
 		}
 	}
-	return out
+	return rows, nil
 }
 
-func findingPorts(f assess.Finding) []string {
-	var ports []string
-	if f.Rule == "nac.ports" || strings.HasPrefix(string(f.Rule), "iface.") {
+type deviationKey struct {
+	rule                               assess.RuleID
+	subject, port, deviation, endpoint string
+}
+type deviationCounts struct{ open, waived int }
+
+func tallyFinding(index map[deviationKey]deviationCounts, key deviationKey, open bool) {
+	count := index[key]
+	if open {
+		count.open++
+	} else {
+		count.waived++
+	}
+	index[key] = count
+}
+
+// The empty deviation key represents the whole object, including for historical
+// findings that recorded individual deviations only in human-readable details.
+func deviationKeys(f assess.Finding) []deviationKey {
+	subject, _ := f.Subject.MarshalText()
+	key := deviationKey{rule: f.Rule, subject: string(subject)}
+	for _, field := range f.Fields {
+		switch field.Key {
+		case "problem", "function", "deviation":
+			key.deviation = field.Key + "=" + field.Value
+		default:
+			continue
+		}
+		break
+	}
+	var keys []deviationKey
+	switch {
+	case key.deviation == "problem=missing" || key.deviation == "problem=unexpected":
+		for _, endpoint := range findingEndpoints(f, key.deviation) {
+			key.endpoint = endpoint
+			keys = append(keys, key)
+		}
+	case f.Rule == "nac.ports" || strings.HasPrefix(string(f.Rule), "iface."):
 		for _, field := range f.Fields {
 			if field.Key == "interface" {
-				ports = append(ports, field.Value)
+				key.port = field.Value
+				keys = append(keys, key)
 			}
 		}
 	}
-	if len(ports) == 0 {
-		return []string{""}
+	if len(keys) == 0 {
+		return []deviationKey{key}
 	}
-	return ports
-}
-
-func recheckObject(r RecheckReceipt, d report.Device, p *baseline.Posture) string {
-	waived := false
-	for _, f := range d.Results {
-		if f.Finding.Rule == r.Rule && slices.Equal(f.Finding.Subject.Parts(), r.Subject.Parts()) && slices.Contains(findingPorts(f.Finding), r.Port) {
-			if f.Open() {
-				return "still_open"
-			}
-			waived = true
-		}
-	}
-	if waived {
-		return "waived"
-	}
-	if d.Status(r.Rule) == report.StatusIncomplete || !objectPresent(r, d, p) {
-		return "insufficient_evidence"
-	}
-	return "config_resolved"
+	return keys
 }
 
 func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool {
@@ -133,7 +187,7 @@ func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool 
 	return false
 }
 
-func recheckState(old, now report.Device, c, current report.Check) string {
+func recheckState(old, now report.Device, c, current report.Check, status report.Status) string {
 	if !old.Source.Digest.Valid() || now.Source.Status != backup.StatusAvailable || !now.Source.Digest.Valid() || now.Error != "" || now.Device.ID != old.Device.ID || now.Device.Label() != old.Device.Label() || now.Vendor != old.Vendor || (!now.Source.CapturedAt.IsZero() && now.Source.CapturedAt.Before(old.Source.CapturedAt)) {
 		return "insufficient_evidence"
 	}
@@ -161,7 +215,7 @@ func recheckState(old, now report.Device, c, current report.Check) string {
 	if !now.Coverage.Complete(current.Requires...) {
 		return "insufficient_evidence"
 	}
-	switch now.Status(c.ID) {
+	switch status {
 	case report.StatusPass, report.StatusFail, report.StatusWaived:
 		return "evaluated"
 	case report.StatusDisabled, report.StatusIncomplete, report.StatusNotApplicable, report.StatusError, report.StatusUnsupported:
@@ -194,4 +248,110 @@ func blockPresent(p *baseline.Posture, parts []assess.SubjectPart) bool {
 		parent = match
 	}
 	return true
+}
+
+func missingIdentity(key deviationKey, ambiguous map[deviationKey]bool) bool {
+	if key.deviation == "" {
+		return false
+	}
+	if key.endpoint != "" {
+		key.endpoint = ""
+		if ambiguous[key] {
+			return true
+		}
+	}
+	key.deviation = ""
+	return ambiguous[key]
+}
+
+type deviationIndex struct {
+	observed  map[deviationKey]deviationCounts
+	ambiguous map[deviationKey]bool
+	prior     map[deviationKey]int
+	keys      map[assess.RuleID][]deviationKey
+	subjects  map[string]assess.Subject
+}
+
+func indexDeviations(ctx context.Context, old, now report.Device) (deviationIndex, error) {
+	observed := make(map[deviationKey]deviationCounts)
+	ambiguous := make(map[deviationKey]bool)
+	for _, r := range now.Results {
+		if err := ctx.Err(); err != nil {
+			return deviationIndex{}, err
+		}
+		for _, key := range deviationKeys(r.Finding) {
+			tallyFinding(observed, key, r.Open())
+			if key.endpoint != "" {
+				key.endpoint = ""
+				tallyFinding(observed, key, r.Open())
+			} else if key.deviation == "problem=missing" || key.deviation == "problem=unexpected" {
+				ambiguous[key] = true
+			}
+			if key.deviation != "" {
+				key.deviation = ""
+				tallyFinding(observed, key, r.Open())
+			} else {
+				ambiguous[key] = true
+			}
+		}
+	}
+	groups := make(map[deviationKey]int)
+	keys := make(map[assess.RuleID][]deviationKey)
+	subjects := make(map[string]assess.Subject)
+	for _, r := range old.Results {
+		if err := ctx.Err(); err != nil {
+			return deviationIndex{}, err
+		}
+		if !r.Open() {
+			continue
+		}
+		for _, key := range deviationKeys(r.Finding) {
+			if groups[key] == 0 {
+				keys[key.rule] = append(keys[key.rule], key)
+				subjects[key.subject] = r.Finding.Subject
+			}
+			groups[key]++
+		}
+	}
+
+	return deviationIndex{observed: observed, ambiguous: ambiguous, prior: groups, keys: keys, subjects: subjects}, nil
+}
+
+// Earlier reports store lists joined with " > ". Only recover an address
+// difference when every token is an IP literal; other legacy forms keep one
+// receipt for the problem with its remaining count.
+func findingEndpoints(f assess.Finding, problem string) []string {
+	var endpoints []string
+	for _, field := range f.Fields {
+		if field.Key == "endpoint" {
+			endpoints = append(endpoints, field.Value)
+		}
+	}
+	if len(endpoints) > 0 {
+		return endpoints
+	}
+	want, have := f.Expected, f.Actual
+	if problem == "problem=unexpected" {
+		want, have = have, want
+	}
+	known := map[string]bool{}
+	for item := range strings.SplitSeq(have, " > ") {
+		if item == "" && have == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(item); err != nil {
+			return nil
+		}
+		known[item] = true
+	}
+	for item := range strings.SplitSeq(want, " > ") {
+		if _, err := netip.ParseAddr(item); err != nil {
+			return nil
+		}
+		if !known[item] {
+			endpoints = append(endpoints, item)
+			known[item] = true
+		}
+	}
+	return endpoints
 }

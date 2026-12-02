@@ -96,6 +96,11 @@ func serverFindings(p *baseline.Posture, sub assess.Subject, line int, fix strin
 		}
 		f.Expected, f.Actual = strings.Join(spec.Expected, " > "), strings.Join(actual, " > ")
 		f.Fields = []evidence.Field{{Key: "problem", Value: string(pr.Kind)}}
+		if pr.Kind == ProblemMissing || pr.Kind == ProblemUnexpected {
+			for _, endpoint := range pr.Hosts {
+				f.Fields = append(f.Fields, evidence.Field{Key: "endpoint", Value: endpoint})
+			}
+		}
 		out = append(out, f)
 	}
 	return out

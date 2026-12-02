@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,4 +119,42 @@ func TestManualTimezoneRecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify("insufficient_evidence")
+}
+
+func TestRecheckRetiredRuleAndSelection(t *testing.T) {
+	root := t.TempDir()
+	pol := filepath.Join(root, "old.yml")
+	if err := os.WriteFile(pol, []byte("layers: []\ntext_rules: [{dialect: comware, rules: [{id: old_site_rule, title: old, require: ['^synthetic missing statement$']}]}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"--no-settings", "--source", fixtures, "--json"}
+	_, old, diag := runStreams(t, append(base, "check", "--select", "192.0.2.11", "--check", "text.comware.old_site_rule,account.forbidden,clock.timezone", "-p", pol)...)
+	saved := filepath.Join(root, "before.json")
+	if old == "" {
+		t.Fatal(diag)
+	}
+	if err := os.WriteFile(saved, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := slices.Concat(base, []string{"remediate", "recheck", "--report", saved})
+	code, out, diag := runStreams(t, args...)
+	var env struct{ Result []remediate.RecheckReceipt }
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("%s %v", diag, err)
+	}
+	states := map[string]string{}
+	for _, r := range env.Result {
+		states[string(r.Rule)] = r.State
+	}
+	if code != cli.ExitIncomplete || states["text.comware.old_site_rule"] != "policy_changed" || states["account.forbidden"] != "still_open" {
+		t.Fatalf("%d %+v %s", code, states, diag)
+	}
+	code, _, _ = runStreams(t, append(args, "--select", "hostname=unmatched")...)
+	if code != cli.ExitIncomplete {
+		t.Fatalf("unknown scope exit %d", code)
+	}
+	code, out, diag = runStreams(t, append(args, "--check", "clock.timezone")...)
+	if code != 0 || !strings.Contains(out, "\"result\": []") {
+		t.Fatalf("clean scope: %d %s %s", code, out, diag)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 )
@@ -57,11 +58,15 @@ func loginFallback(in Input) []assess.Finding {
 			list baseline.MethodList
 		}{{"login", m.Set.Login}, {"authorization", m.Set.Authorization}, {"command", m.Set.Commands}} {
 			if l.list.Has(baseline.MethodNone) {
-				out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailMethodNone, l.name, l.list))
+				f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailMethodNone, l.name, l.list)
+				f.Fields = []evidence.Field{{Key: "deviation", Value: "method_none." + l.name}}
+				out = append(out, f)
 			}
 		}
 		if m.Set.Login.Remote() && !m.Set.Login.Has(baseline.MethodLocal) {
-			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNoFallback, m.Set.Login))
+			f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNoFallback, m.Set.Login)
+			f.Fields = []evidence.Field{{Key: "deviation", Value: "local_fallback"}}
+			out = append(out, f)
 		}
 	}
 	return out
@@ -89,12 +94,16 @@ func lineSwitch(p *baseline.Posture, name string, list func(baseline.MethodSet) 
 	var out []assess.Finding
 	for _, m := range p.ManagementPaths() {
 		if m.Found && !list(m.Set).Remote() {
-			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNotRemote, name, list(m.Set)))
+			f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNotRemote, name, list(m.Set))
+			f.Fields = []evidence.Field{{Key: "function", Value: name}}
+			out = append(out, f)
 		}
 	}
 	for _, l := range p.LinesOf(baseline.LineVTY) {
 		if l.Usable() && !on(l) {
-			out = append(out, found(p, lineSubject(p, l), l.Line, fixAAA, detailLineSwitch, lineName(l), switchName))
+			f := found(p, lineSubject(p, l), l.Line, fixAAA, detailLineSwitch, lineName(l), switchName)
+			f.Fields = []evidence.Field{{Key: "function", Value: name}}
+			out = append(out, f)
 		}
 	}
 	return out
@@ -131,7 +140,9 @@ func serverRank(in Input) []assess.Finding {
 				secondary = secondary || s.Rank == baseline.RankSecondary
 			}
 			if secondary && !primary {
-				out = append(out, found(p, device(p).Child("aaa-group", g.Name), g.Line, fixAAA, detailNoPrimary, g.Name, fn))
+				f := found(p, device(p).Child("aaa-group", g.Name), g.Line, fixAAA, detailNoPrimary, g.Name, fn)
+				f.Fields = []evidence.Field{{Key: "function", Value: fn}}
+				out = append(out, f)
 			}
 		}
 	}
@@ -149,7 +160,9 @@ func serverKey(in Input) []assess.Finding {
 		for _, s := range p.AAA.Servers(m.Set.Login, "authentication") {
 			if !s.Keyed && !seen[s.Host] {
 				seen[s.Host] = true
-				out = append(out, found(p, device(p).Child("aaa", m.Name), s.Line, fixAAA, detailNoKey, s.Host))
+				f := found(p, device(p).Child("aaa", m.Name), s.Line, fixAAA, detailNoKey, s.Host)
+				f.Fields = []evidence.Field{{Key: "deviation", Value: "server_key." + s.Host}}
+				out = append(out, f)
 			}
 		}
 	}

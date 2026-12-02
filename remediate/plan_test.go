@@ -169,3 +169,70 @@ func TestManualRecheckEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestDistinctAndLegacyRecheckReceipts(t *testing.T) {
+	rep, models := sample(t)
+	old := rep.Devices[0]
+	model := models[old.Device.ID]
+	model.AAA.Groups = []baseline.ServerGroup{{Name: "lab"}}
+	c := report.Check{ID: "aaa.server_rank"}
+	checks := []report.Check{c}
+	old.Rules = []assess.RuleOutcome{{Rule: c.ID, State: assess.RuleRan}}
+	sub := assess.NewSubject("device", old.Device.Label()).Child("aaa-group", "lab")
+	finding := func(fn string) report.Result {
+		return report.Result{Finding: assess.Finding{Rule: c.ID, Subject: sub, Fields: []evidence.Field{{Key: "function", Value: fn}}}}
+	}
+	old.Results = []report.Result{finding("authentication"), finding("accounting")}
+	now := old
+	now.Results = []report.Result{finding("accounting")}
+	rows := remediate.Recheck(old, now, model, checks, checks)
+	if len(rows) != 2 || rows[0].Deviation != "function=authentication" || rows[0].State != "config_resolved" || rows[1].Deviation != "function=accounting" || rows[1].State != "still_open" {
+		t.Fatalf("partially corrected association: %+v", rows)
+	}
+	now.Results[0].Waiver = &report.Waiver{ID: "exception"}
+	rows = remediate.Recheck(old, now, model, checks, checks)
+	if rows[0].State != "config_resolved" || rows[1].State != "waived" {
+		t.Fatalf("separate waiver: %+v", rows)
+	}
+	old.Results[0].Finding.Fields = nil
+	old.Results[1].Finding.Fields = nil
+	rows = remediate.Recheck(old, now, model, checks, checks)
+	if len(rows) != 1 || rows[0].PriorCount != 2 || rows[0].WaivedCount != 1 || rows[0].State != "waived" {
+		t.Fatalf("legacy grouping: %+v", rows)
+	}
+}
+
+func TestRecheckOneOfTwoMissingEndpoints(t *testing.T) {
+	rep, models := sample(t)
+	old := rep.Devices[0]
+	c := report.Check{ID: "ntp.servers"}
+	checks := []report.Check{c}
+	old.Rules = []assess.RuleOutcome{{Rule: c.ID, State: assess.RuleRan}}
+	sub := assess.NewSubject("device", old.Device.Label()).Child("ntp", "servers")
+	const first = "192.0.2.21"
+	const second = "192.0.2.22"
+	expected := first + " > " + second
+	missing := func(actual string, hosts ...string) report.Result {
+		fields := []evidence.Field{{Key: "problem", Value: "missing"}}
+		for _, host := range hosts {
+			fields = append(fields, evidence.Field{Key: "endpoint", Value: host})
+		}
+		return report.Result{Finding: assess.Finding{Rule: c.ID, Subject: sub, Fields: fields, Expected: expected, Actual: actual}}
+	}
+	now := old
+	now.Results = []report.Result{missing(first, second)}
+	for _, test := range []struct {
+		name  string
+		prior report.Result
+	}{
+		{"structured endpoints", missing("", first, second)}, {"historical address list", missing("")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			old.Results = []report.Result{test.prior}
+			rows := remediate.Recheck(old, now, models[old.Device.ID], checks, checks)
+			if len(rows) != 2 || rows[0].Endpoint != first || rows[0].State != "config_resolved" || rows[1].Endpoint != second || rows[1].State != "still_open" || rows[1].OpenCount != 1 {
+				t.Fatalf("unexpected endpoint receipts: %+v", rows)
+			}
+		})
+	}
+}

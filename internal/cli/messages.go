@@ -193,3 +193,4 @@ const (
 	flagRecheckRules   = "仅复验指定规则"
 	flagRecheckReport  = "原检查报告 JSON"
 )
+const errRecheckScope = "所选检查项超出已保存报告的范围"

@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"github.com/gatework/netops/assess"
+	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/assess"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/term"
@@ -31,19 +32,19 @@ func (a *app) repairRecheck() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		ids, err := a.checkIDs(cmd.Context(), opt)
+		ids := make([]assess.RuleID, 0, len(opt.checks))
+		for _, id := range opt.checks {
+			ids = append(ids, assess.RuleID(strings.TrimSpace(id)))
+		}
+		saved, err := readRecheckReport(cmd.Context(), path, sel, ids)
 		if err != nil {
 			return err
 		}
-		saved, ids, err := reviewedScope(path, ids)
-		if err != nil {
-			return err
+		if len(saved.Devices) == 0 {
+			return workflow.ErrNoTargets
 		}
-		saved.Devices = slices.DeleteFunc(saved.Devices, func(d report.Device) bool {
-			return !sel.Match(d.Device) || !slices.ContainsFunc(d.Results, func(r report.Result) bool { return r.Open() && slices.Contains(ids, r.Finding.Rule) })
-		})
-		saved.Checks = slices.DeleteFunc(saved.Checks, func(c report.Check) bool { return !slices.Contains(ids, c.ID) })
-		rows, err := a.recheckRows(cmd, opt, *saved, ids)
+		saved.Devices = slices.DeleteFunc(saved.Devices, func(d report.Device) bool { return len(d.Results) == 0 })
+		rows, err := a.recheckRows(cmd, opt, saved)
 		if err != nil {
 			return err
 		}
@@ -53,7 +54,7 @@ func (a *app) repairRecheck() *cobra.Command {
 			}
 		} else {
 			for _, r := range rows {
-				fmt.Fprintln(cmd.OutOrStdout(), term.SingleLine(r.Device), term.SingleLine(string(r.Rule)), term.SingleLine(r.Subject.String()), term.SingleLine(r.Port), r.State)
+				fmt.Fprintln(cmd.OutOrStdout(), term.SingleLine(r.Device), term.SingleLine(string(r.Rule)), term.SingleLine(r.Subject.String()), term.SingleLine(r.Port), term.SingleLine(r.Deviation), term.SingleLine(r.Endpoint), r.State, r.Reason)
 			}
 		}
 		if slices.ContainsFunc(rows, func(r remediate.RecheckReceipt) bool { return r.State != "still_open" && r.State != "config_resolved" }) {
@@ -71,47 +72,94 @@ func (a *app) repairRecheck() *cobra.Command {
 	return cmd
 }
 
-func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Report, ids []assess.RuleID) ([]remediate.RecheckReceipt, error) {
-	var addresses []string
+func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Report) ([]remediate.RecheckReceipt, error) {
+	if len(saved.Devices) == 0 {
+		return []remediate.RecheckReceipt{}, nil
+	}
+	ctx := cmd.Context()
+	catalog, err := loadCatalog(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	ids := []assess.RuleID{}
+	declared := []report.Check{}
+	open := map[assess.RuleID]bool{}
 	for _, d := range saved.Devices {
-		if d.Device.Mgmt.IsValid() {
+		for _, r := range d.Results {
+			open[r.Finding.Rule] = true
+		}
+	}
+	for _, old := range saved.Checks {
+		if _, ok := catalog.Lookup(old.ID); ok && open[old.ID] {
+			ids = append(ids, old.ID)
+			declared = append(declared, report.Check{ID: old.ID})
+		}
+	}
+	byID := make(map[string]int, len(saved.Devices))
+	rows := make([][]remediate.RecheckReceipt, len(saved.Devices))
+	var addresses []string
+	for i, d := range saved.Devices {
+		if _, duplicate := byID[d.Device.ID]; duplicate {
+			return nil, errors.New(errReport)
+		}
+		byID[d.Device.ID] = i
+		if d.Device.Mgmt.IsValid() && slices.ContainsFunc(d.Results, func(r report.Result) bool { return slices.Contains(ids, r.Finding.Rule) }) {
 			addresses = append(addresses, d.Device.Mgmt.String())
 		}
 	}
-	current := report.Report{}
-	var models map[string]*baseline.Posture
-	if len(addresses) > 0 {
-		scope, err := device.ParseSelection(addresses, nil)
+	var mu sync.Mutex
+	accept := func(now report.Device, p *baseline.Posture, checks []report.Check) error {
+		i, ok := byID[now.Device.ID]
+		if !ok {
+			return nil
+		}
+		receipts, err := remediate.RecheckContext(ctx, saved.Devices[i], now, p, saved.Checks, checks)
 		if err != nil {
+			return err
+		}
+		mu.Lock()
+		rows[i] = receipts
+		mu.Unlock()
+		return nil
+	}
+	if len(addresses) > 0 && len(ids) > 0 {
+		if err := a.reviewDevices(cmd, opt, addresses, ids, accept); err != nil {
 			return nil, err
 		}
-		var progress *onlineProgress
-		if opt.collect {
-			progress = newOnlineProgress(cmd.Context(), a.progressOutput(cmd), a.env.Environ["TERM"] == "dumb")
-			defer progress.Close()
-		}
-		app, _, err := a.checkSource(cmd, opt.onlineOptions, scope, progress)
-		if err != nil {
-			return nil, err
-		}
-		selection, err := app.Runner.Select(cmd.Context(), scope)
-		if err != nil && !errors.Is(err, workflow.ErrNoTargets) {
-			return nil, runError(err)
-		}
-		if err == nil {
-			current, models, err = app.Runner.ReviewInputs(cmd.Context(), selection, ids)
+	}
+	out := []remediate.RecheckReceipt{}
+	for i, d := range saved.Devices {
+		if rows[i] == nil {
+			rows[i], err = remediate.RecheckContext(ctx, d, report.Device{}, nil, saved.Checks, declared)
 			if err != nil {
-				return nil, runError(err)
+				return nil, err
 			}
 		}
+		out = append(out, rows[i]...)
 	}
-	byID := map[string]report.Device{}
-	for _, d := range current.Devices {
-		byID[d.Device.ID] = d
+	return out, nil
+}
+
+func (a *app) reviewDevices(cmd *cobra.Command, opt checkOptions, addresses []string, ids []assess.RuleID, accept func(report.Device, *baseline.Posture, []report.Check) error) error {
+	scope, err := device.ParseSelection(addresses, nil)
+	if err != nil {
+		return err
 	}
-	rows := []remediate.RecheckReceipt{}
-	for _, d := range saved.Devices {
-		rows = append(rows, remediate.Recheck(d, byID[d.Device.ID], models[d.Device.ID], saved.Checks, current.Checks)...)
+	var progress *onlineProgress
+	if opt.collect {
+		progress = newOnlineProgress(cmd.Context(), a.progressOutput(cmd), a.env.Environ["TERM"] == "dumb")
+		defer progress.Close()
 	}
-	return rows, nil
+	app, _, err := a.checkSource(cmd, opt.onlineOptions, scope, progress)
+	if err != nil {
+		return err
+	}
+	selection, err := app.Runner.Select(cmd.Context(), scope)
+	if errors.Is(err, workflow.ErrNoTargets) {
+		return nil
+	}
+	if err != nil {
+		return runError(err)
+	}
+	return runError(app.Runner.ReviewEach(cmd.Context(), selection, ids, accept))
 }
