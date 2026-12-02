@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
@@ -25,6 +26,7 @@ var ErrNoConfigs = fmt.Errorf("source: no configurations found: %w", fs.ErrNotEx
 
 // Dir opens an independent index and verification record for each scan.
 type Dir struct {
+	pinned       *snapshot.Set
 	root         string
 	clean        CleanConfig
 	snapshots    []workflow.Target
@@ -48,6 +50,9 @@ func NewDir(root string, clean CleanConfig) *Dir { return &Dir{root: root, clean
 
 // Scan binds every manifest row to its own scan, including unavailable rows.
 func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
+	if d.pinned != nil {
+		return d.scanPinned(ctx)
+	}
 	index, err := backup.Open(ctx, d.root)
 	if err != nil {
 		return nil, err
@@ -180,4 +185,18 @@ func (d *Dir) snapshotObservations(ctx context.Context, snapshots []workflow.Tar
 		}
 	}
 	return report.Observations(d.root, checked), nil
+}
+
+func (d *Dir) scanPinned(ctx context.Context) ([]workflow.Target, error) {
+	ts := make([]workflow.Target, 0, len(d.pinned.Manifest.Members))
+	for _, member := range d.pinned.Manifest.Members {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ts = append(ts, d.pinnedTarget(member))
+	}
+	d.mu.Lock()
+	d.snapshots = ts
+	d.mu.Unlock()
+	return ts, nil
 }

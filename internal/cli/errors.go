@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -10,6 +11,10 @@ import (
 
 	ncli "github.com/gatework/netops/cli"
 )
+
+func usageError(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ncli.ErrUsage, fmt.Sprintf(format, args...))
+}
 
 // usageErrors translates cobra's and pflag's usage errors, which are
 // English and not configurable.

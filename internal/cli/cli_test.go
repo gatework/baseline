@@ -175,7 +175,7 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, args := range [][]string{{"check", "--json"}, {"coverage"}, {"survey", "--draft", filepath.Join(home, "draft.yml")}, {"collection", "status", "--json"}} {
+	for _, args := range [][]string{{"check", "--json"}, {"coverage"}, {"survey", "--draft", filepath.Join(home, "draft.yml")}, {"cache", "status", "--collection", "--json"}} {
 		var out, diag bytes.Buffer
 		code := runFixtureCLI(t, append(args, "--environment", "lab", "--offline", "--select", "site=north"), cli.Env{Home: home, Stdout: &out, Stderr: &diag, WriteFile: func(string, []byte) error { t.Fatal("incomplete evidence wrote a draft"); return nil }})
 		if code != cli.ExitIncomplete {
@@ -202,7 +202,11 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 	// An independent writer populates the environment archive, while its
 	// configured credential file remains absent throughout the CLI reads.
 	env := nboot.Env{App: "baseline", Home: home}
-	st, err := archive.Open(filepath.Join(env.SharedDir("cache"), "lab", "configurations"))
+	profile, err := env.ReadEnvironment(t.Context(), "lab", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := archive.Open(filepath.Join(profile.CacheDir, "configurations"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,11 +251,11 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(batch.Result.Receipts) != 1 || batch.Result.Receipts[0].Source != cache.SourceReused ||
-		batch.Result.Latest != filepath.Join(env.CollectionDir(), "environments", "lab", "latest") {
+		batch.Result.Latest != filepath.Join(env.ToolDir("lab"), "latest") {
 		t.Fatalf("environment batch %+v", batch)
 	}
 	var status struct{ Result backup.Observations }
-	if err := json.Unmarshal(execute("collection", "status"), &status); err != nil {
+	if err := json.Unmarshal(execute("cache", "status", "--collection"), &status); err != nil {
 		t.Fatal(err)
 	}
 	if len(status.Result.Records) != 1 || status.Result.Records[0].Source != cache.SourceReused ||

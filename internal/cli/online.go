@@ -59,7 +59,7 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 			profile.Inventory = o.inventory
 		}
 		if o.backupDir == "" {
-			c.BackupDir = bootstrap.EnvironmentCollectionDir(c.BackupDir, profile.Name)
+			c.BackupDir = bootstrap.EnvironmentCollectionDir(a.runtimeEnv(), c.BackupDir, profile.Name)
 		}
 	}
 	app, result, err := bootstrap.Collect(cmd.Context(), c, a.runtimeEnv(), profile, a.envFile, a.noSettings, sel, a.env.Now(), progress.collectionEvents())
@@ -73,7 +73,7 @@ func (a *app) collectCmd() *cobra.Command {
 			return err
 		}
 		if cmd.Flags().Changed("snapshot") {
-			return fmt.Errorf("collect 使用 --collection-dir 指定备份根目录")
+			return usageError("collect 使用 --collection-dir 指定备份根目录")
 		}
 		sel, err := ncli.DeviceSelector(cmd)
 		if err != nil {
@@ -114,13 +114,13 @@ func (a *app) collectCmd() *cobra.Command {
 func (a *app) checkSource(cmd *cobra.Command, opts onlineOptions, sel device.Selector, progress *onlineProgress) (*bootstrap.App, *bootstrap.Collection, error) {
 	if progress != nil {
 		if cmd.Flags().Changed("snapshot") {
-			return nil, nil, fmt.Errorf("--collect 不能与 --snapshot 同用")
+			return nil, nil, usageError("--collect 不能与 --snapshot 同用")
 		}
 		app, result, err := a.collect(cmd, opts, sel, progress)
 		return app, &result, err
 	}
 	if cmd.Flags().Changed("inventory") || cmd.Flags().Changed("collection-dir") {
-		return nil, nil, fmt.Errorf("--inventory 和 --collection-dir 用于 --collect 模式")
+		return nil, nil, usageError("--inventory 和 --collection-dir 用于 --collect 模式")
 	}
 	app, err := a.build(cmd.Context())
 	return app, nil, err

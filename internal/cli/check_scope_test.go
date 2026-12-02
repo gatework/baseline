@@ -34,7 +34,7 @@ func TestAuditOutputFailure(t *testing.T) {
 		{"report", "--check", "ntp.servers", "--format", "json"},
 		{"check", "--check", "ntp.servers", "--format", "matrix"},
 		{"checks"}, {"checks", "--topics", "--json"},
-		{"collection", "status"}, {"collection", "status", "--json"},
+		{"cache", "status", "--collection"}, {"cache", "status", "--collection", "--json"},
 		{"explain", "ntp.servers"}, {"explain", "ntp.servers", "--json"},
 	} {
 		var diag bytes.Buffer
@@ -67,7 +67,7 @@ func TestCheckAndStatusAgreeOnChangedBackup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, row.File), []byte("sysname new\n#\nreturn"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, op := range [][]string{{"check", "--check", "service.ssh"}, {"collection", "status"}} {
+	for _, op := range [][]string{{"check", "--check", "service.ssh"}, {"cache", "status", "--collection"}} {
 		for _, scope := range [][]string{nil, {"--select", d.Mgmt.String()}} {
 			args := append([]string{"--no-settings", fixtureBackup, root, "--json"}, op...)
 			code, data := run(t, append(args, scope...)...)

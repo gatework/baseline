@@ -122,7 +122,7 @@ func (a *app) explainCmd() *cobra.Command {
 			id := assess.RuleID(args[0])
 			r, ok := catalog.Lookup(id)
 			if !ok {
-				return fmt.Errorf(errUnknownCheck, id)
+				return usageError(errUnknownCheck, id)
 			}
 			m := r.Meta()
 			var e *effectiveRule
@@ -177,7 +177,7 @@ func (a *app) effective(ctx context.Context, filter device.Selector, m assess.Me
 		return nil, err
 	}
 	if len(targets) != 1 {
-		return nil, fmt.Errorf("选择范围包含多台设备（%d 台），请用 --select 指定单一管理 IP", len(targets))
+		return nil, usageError("选择范围包含多台设备（%d 台），请用 --select 指定单一管理 IP", len(targets))
 	}
 	d := targets[0]
 	res, err := app.Policy.Resolve(d, a.env.Now(), app.Catalog.IDs())

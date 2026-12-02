@@ -18,7 +18,7 @@ baseline survey -s ./testdata/backup --draft policy.draft.yml
 # 3. 审阅草案，写进 ~/.gatework/baseline.yml 后，不必再带参数
 baseline check --fail-on high
 baseline report --select 192.0.2.10 --topic snmp --export SNMP合规.xlsx
-baseline collection status
+baseline cache status --collection
 baseline check -f matrix > matrix.csv      # 设备 × 检查项合规矩阵
 baseline check -f json   > report.json     # 完整报告
 baseline explain ntp.servers --select hostname=LAB1-10-SW01
@@ -26,7 +26,7 @@ baseline explain ntp.servers --select hostname=LAB1-10-SW01
 
 上述示例使用本次构建的 `bin/baseline` 和源码目录中的合成备份。
 
-配置文件按 `$BASELINE_CONFIG` → `./baseline.yml` → `~/.gatework/baseline.yml` 查找（gatework 各工具统一布局，见 netops `bootstrap`）。`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里；`-s`、`-p` 覆盖文件中的值。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
+配置文件按 `$BASELINE_CONFIG` → `./baseline.yml` → `~/.gatework/baseline.yml` 查找（gatework 各工具统一布局，见 netops `bootstrap`）。`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里；`--settings`、`-p` 覆盖文件中的值。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
 
 数据源是配置备份目录：`plan.json`（含 host/name/vendor/backup_filename）加 `<名称>-<IP>.txt`；没有 `plan.json` 时按文件名扫描并按内容识别厂商。
 
@@ -44,9 +44,9 @@ baseline check --select site=LAB1 --export LAB1-基线.xlsx
 baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
 ```
 
-`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。各环境的最新批次位于备份根目录下的 `environments/NAME/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
+`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。默认采集入口位于 `$GATEWORK_DATA_HOME/environments/NAME/tools/baseline/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
 
-使用 `baseline cache import DIR --environment NAME --dry-run` 预览所选设备的归档更新。去掉 `--dry-run` 会导入目录中的配置备份或运行回显。`baseline cache status --environment NAME` 显示同一选区的缓存覆盖和最近采集状态。
+使用 `baseline cache import DIR --environment NAME --dry-run` 预览所选设备的归档更新。去掉 `--dry-run` 会导入目录中的配置备份或运行回显。`baseline cache status --environment NAME` 显示同一选区的缓存覆盖和最近采集状态。加 `--collection` 查看配置采集回执，加 `--snapshot ID` 查看固定成员及可用配置数。运行态成员的 `not_in_source` 表示导入时缺席，`configuration_missing` 表示已导入的回显中缺少完整配置命令。两种情况都计入缺失。
 
 默认摘要展示设备结论、检查项通过率及最多五个优先处理项。顺序由未豁免问题的实际严重级、影响设备数决定，同一设备同一检查项只计一台。`--details` 显示逐项统计、按严重级排列的问题和失败设备。`--limit 0` 展开全部问题。
 
@@ -166,7 +166,7 @@ baseline check
 
 在线检查先按选择器筛选设备，再通过 SSH 读取运行配置。每次生成一个私有批次目录，
 原始配置按 `hostname-IP.txt` 命名，缺少主机名时使用 `config-IP.txt`。批次还写入设备清单、plan.json 和含 SHA-256 的 summary.json。备份可能含凭据。
-默认采集目录是 `~/.local/share/gatework/baseline/latest`。`baseline check` 从这里读取最近一次已结束且取得配置的采集。目录中的设备范围与该次选择器一致。取消或整批失败会保留上次入口，部分失败的批次保留逐设备回执。用 `GATEWORK_COLLECTIONS_DIR` 更改公共根目录，或用 `--snapshot ID` 复核导入的备份。进度写到 stderr。
+默认环境的采集入口是 `~/.local/share/gatework/environments/default/tools/baseline/latest`。`baseline check` 从这里读取最近一次已结束且取得配置的采集。目录中的设备范围与该次选择器一致。取消或整批失败会保留上次入口，部分失败的批次保留逐设备回执。用 `GATEWORK_COLLECTIONS_DIR` 更改公共根目录，或用 `--snapshot ID` 复核导入的备份。进度写到 stderr。
 JSON 报告的 `result.collection.path` 指向本次独立批次，可用于日后重放。部分设备失败时仍检查成功设备并返回退出码 1。
 
 在线运行期间按 Ctrl+C，终端用一行汇总当前阶段成功、执行中断、未开始和此前失败的设备数量。程序收尾后以 130 退出；已保存的配置可从本批目录离线读取。

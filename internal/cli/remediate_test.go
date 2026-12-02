@@ -20,7 +20,7 @@ func TestReviewedRemediation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	var out, errOut bytes.Buffer
-	env := cli.Env{Home: root, Stdout: &out, Stderr: &errOut}
+	env := cli.Env{Home: root, Environ: map[string]string{"GATEWORK_ENVIRONMENT": "fixture"}, Stdout: &out, Stderr: &errOut}
 	invoke := func(args ...string) int {
 		out.Reset()
 		errOut.Reset()

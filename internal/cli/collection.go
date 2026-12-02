@@ -8,9 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/cache"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store"
@@ -20,15 +22,9 @@ import (
 	"github.com/gatework/baseline/internal/workflow"
 )
 
-func (a *app) collectionStatus() *cobra.Command {
-	group := &cobra.Command{Use: "collection", Short: "查看采集证据"}
-	group.AddCommand(&cobra.Command{Use: "status", Short: "查看配置备份的观测时间、覆盖范围和失败原因", Args: cobra.NoArgs, RunE: a.status})
-	return group
-}
-
 func (a *app) status(cmd *cobra.Command, _ []string) error {
 	if a.read.Live {
-		return fmt.Errorf("%w：collection status 读取归档，请使用 collect 采集设备", ncli.ErrUsage)
+		return fmt.Errorf("%w：cache status 读取归档，请使用 collect 采集设备", ncli.ErrUsage)
 	}
 	c, err := a.load(cmd.Context())
 	if err != nil {
@@ -43,7 +39,28 @@ func (a *app) status(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if a.json {
-		err = writeResult(cmd, status)
+		if c.Pinned == nil {
+			err = writeResult(cmd, status)
+		} else {
+			type record struct {
+				backup.Record
+				Device device.Device `json:"device"`
+			}
+			records := make([]record, 0, len(status.Records))
+			ids := map[netip.Addr]device.Device{}
+			for _, m := range c.Pinned.Manifest.Members {
+				ids[m.Device.Mgmt] = m.Device
+			}
+			for _, r := range status.Records {
+				records = append(records, record{r, ids[r.Host]})
+			}
+			err = writeResult(cmd, struct {
+				backup.Observations
+				Environment string   `json:"environment"`
+				Snapshot    string   `json:"snapshot_id"`
+				Records     []record `json:"records"`
+			}{status, c.Environment, c.Snapshot, records})
+		}
 	} else {
 		err = runError(writeStatus(cmd.OutOrStdout(), status))
 	}
@@ -62,7 +79,7 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 		return backup.Observations{}, err
 	}
 	if profile != nil {
-		c.BackupDir = bootstrap.EnvironmentCollectionDir(c.BackupDir, profile.Name)
+		c.BackupDir = bootstrap.EnvironmentCollectionDir(a.runtimeEnv(), c.BackupDir, profile.Name)
 	}
 	if latest || profile != nil {
 		path, err := backup.LatestAttempt(ctx, c.BackupDir)
@@ -72,14 +89,14 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 		case !errors.Is(err, fs.ErrNotExist):
 			return backup.Observations{}, runError(err)
 		case profile != nil:
-			app, err := a.buildConfig(ctx, c, profile)
+			app, err := bootstrap.BuildEnvironment(ctx, c, a.runtimeEnv(), *profile, cache.ModeOffline, slog.New(slog.DiscardHandler), a.env.Now)
 			if err != nil {
 				return backup.Observations{}, err
 			}
 			return selectedObservations(ctx, app, sel)
 		}
 	}
-	if sel.Empty() {
+	if sel.Empty() && c.Pinned == nil {
 		idx, err := backup.Open(ctx, c.Source)
 		if err != nil {
 			return backup.Observations{}, fmt.Errorf("%w：无法读取配置备份，请先运行 baseline collect：%w", errRuntime, err)

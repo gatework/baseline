@@ -155,23 +155,23 @@ func (x *explanation) applyWiredDeployment(d report.Device) {
 
 func (a *app) inspectDevice(cmd *cobra.Command, id assess.RuleID, name, file, port string) error {
 	if file != "" && a.read.Live {
-		return errors.New(errReportLive)
+		return usageError(errReportLive)
 	}
 	sel, err := ncli.DeviceSelector(cmd)
 	if err != nil {
 		return err
 	}
 	if cmd.Flags().Changed("device") && strings.TrimSpace(name) == "" {
-		return errors.New(flagDevice)
+		return usageError(flagDevice)
 	}
 	if cmd.Flags().Changed("report") && file == "" {
-		return errors.New(flagReport)
+		return usageError(flagReport)
 	}
 	if cmd.Flags().Changed("interface") && (id != "nac.ports" || strings.TrimSpace(port) == "") {
-		return errors.New(errInterfaceContext)
+		return usageError(errInterfaceContext)
 	}
 	if name == "" && sel.Empty() {
-		return errors.New(errNeedDevice)
+		return usageError(errNeedDevice)
 	}
 	var rep report.Report
 	if file != "" {
@@ -184,7 +184,7 @@ func (a *app) inspectDevice(cmd *cobra.Command, id assess.RuleID, name, file, po
 	}
 	i := slices.IndexFunc(rep.Checks, func(c report.Check) bool { return c.ID == id })
 	if i < 0 {
-		return fmt.Errorf(errUnknownCheck, id)
+		return usageError(errUnknownCheck, id)
 	}
 	dev, err := findDevice(rep.Devices, sel, name)
 	if err != nil {
@@ -206,7 +206,7 @@ func (a *app) inspectFromSource(cmd *cobra.Command, id assess.RuleID, name strin
 		return report.Report{}, err
 	}
 	if _, ok := app.Catalog.Lookup(id); !ok {
-		return report.Report{}, fmt.Errorf(errUnknownCheck, id)
+		return report.Report{}, usageError(errUnknownCheck, id)
 	}
 	selection, err := app.Runner.Select(ctx, sel)
 	if err != nil {
@@ -218,7 +218,7 @@ func (a *app) inspectFromSource(cmd *cobra.Command, id assess.RuleID, name strin
 			continue
 		}
 		if target != nil {
-			return report.Report{}, fmt.Errorf(errDuplicateDevice, name)
+			return report.Report{}, usageError(errDuplicateDevice, name)
 		}
 		target = &d
 	}
@@ -262,7 +262,7 @@ func findDevice(devices []report.Device, sel device.Selector, name string) (*rep
 			continue
 		}
 		if match != nil {
-			return nil, fmt.Errorf(errDuplicateDevice, name)
+			return nil, usageError(errDuplicateDevice, name)
 		}
 		match = &devices[i]
 	}

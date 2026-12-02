@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"errors"
@@ -59,6 +58,7 @@ type app struct {
 	read                       ncli.ReadOptions
 	env                        Env
 	config, snapshotID, policy string
+	stateEnvironment           string
 	noSettings, json           bool
 	partialLive, quiet         bool
 	workers                    int
@@ -72,29 +72,26 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if env.WriteFile == nil {
 		env.WriteFile = func(path string, data []byte) error { _, err := disk.WriteFile(ctx, path, data); return err }
 	}
-	// MultiWriter detects short writes. The buffer retains the first output error for Flush.
-	stdout := bufio.NewWriter(io.MultiWriter(env.Stdout))
-	env.Stdout = stdout
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return fmt.Errorf("%w: %w", ncli.ErrUsage, err) })
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
-	err := root.ExecuteContext(ctx)
-	outputErr := stdout.Flush()
+	_, err := ncli.Execute(ctx, root)
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
-		return term.ExitInterrupted
-	case outputErr != nil:
-		fmt.Fprintln(env.Stderr, "写入标准输出失败：", outputErr)
-		return ExitIncomplete
+		return ncli.ExitCode(ctx.Err())
 	case errors.Is(err, ncli.ErrNoData):
 		fmt.Fprintln(env.Stderr, term.SingleLine(err.Error()))
 		return ExitIncomplete
 	case a.partialLive && (err == nil || errors.Is(err, errFindings)):
 		return ExitIncomplete
 	case err == nil:
-		return ExitOK
+		return ncli.ExitCode(nil)
+	case errors.Is(err, policy.ErrInvalid), errors.Is(err, workflow.ErrUnknownTopic), errors.Is(err, workflow.ErrUnknownCheck), errors.Is(err, workflow.ErrNoChecks):
+		fmt.Fprintln(env.Stderr, errText(err))
+		return ncli.ExitCode(ncli.ErrUsage)
 	case errors.Is(err, errRuntime), errors.Is(err, inventory.ErrNoTargets), errors.Is(err, workflow.ErrNoTargets):
 		fmt.Fprintln(env.Stderr, errText(err))
 		return ExitIncomplete
@@ -104,7 +101,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 		return ExitIncomplete
 	default:
 		fmt.Fprintln(env.Stderr, errText(err))
-		return ExitError
+		return ncli.ExitCode(err)
 	}
 }
 
@@ -116,6 +113,13 @@ func (a *app) root() *cobra.Command {
 
 	root.Example = "  baseline cache import ./backups --environment lab\n  baseline check --environment lab --offline --topic snmp"
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if cmd.Parent() != nil && cmd.Parent().Name() == "change" {
+			c, err := a.settings(cmd.Context())
+			if err != nil {
+				return err
+			}
+			a.stateEnvironment = cmp.Or(a.read.Environment, a.env.Environ["GATEWORK_ENVIRONMENT"], c.Environment)
+		}
 		collect, _ := cmd.Flags().GetBool("collect")
 		if a.read.Offline && (cmd.Name() == "collect" || collect) {
 			return fmt.Errorf("%w：--offline 不能与采集同时使用", ncli.ErrUsage)
@@ -137,8 +141,13 @@ func (a *app) root() *cobra.Command {
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("snapshot", "live")
 	root.AddCommand(settings.Command(a.runtimeEnv(), settings.WithSnapshotIDs(settings.Schema[bootstrap.Config], "snapshot")))
-	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.collectionStatus(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
-	(ncli.Groups{Inspect: []string{"survey", "check", "checks", "coverage", "explain", "report", "recheck", "capabilities"}}).Apply(root)
+	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	ncli.ApplySections(root,
+		ncli.Section{ID: "evidence", Title: "证据与采集", Commands: []string{"cache", "snapshot", "collect"}},
+		ncli.Section{ID: "inspection", Title: "基线检查", Commands: []string{"check", "checks", "coverage", "explain", "survey", "report"}},
+		ncli.Section{ID: "repair", Title: "整改与复验", Commands: []string{"change", "recheck", "capabilities"}},
+		ncli.Section{ID: "settings", Title: "工具设置", Commands: []string{"settings"}},
+	)
 	ncli.Configure(root)
 	for _, name := range []string{"select", "exclude"} {
 		flag := f.Lookup(name)
@@ -185,6 +194,7 @@ func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
 		if err != nil {
 			return c, err
 		}
+		c.Pinned = set
 		c.Source, c.Environment, c.Snapshot = set.ConfigDir(), set.Manifest.Environment, set.ID
 		if set.Manifest.Kind == "runtime" {
 			c.Source = set.RuntimeDir()
@@ -241,7 +251,7 @@ func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault b
 }
 
 func (a *app) cacheCmd(group cachecmd.Factory) *cobra.Command {
-	return group(func(cmd *cobra.Command) (cachecmd.Scope, error) {
+	parent := group(func(cmd *cobra.Command) (cachecmd.Scope, error) {
 		if a.read.Live || a.snapshotID != "" {
 			return cachecmd.Scope{}, fmt.Errorf("%w: 环境缓存操作与 --live 或 --snapshot 冲突", ncli.ErrUsage)
 		}
@@ -262,6 +272,19 @@ func (a *app) cacheCmd(group cachecmd.Factory) *cobra.Command {
 		}
 		return cachecmd.Open(cmd.Context(), *profile, sel, nil)
 	})
+	if parent.Name() == "cache" {
+		status, _, _ := parent.Find([]string{"status"})
+		var collection bool
+		status.Flags().BoolVar(&collection, "collection", false, "查看最近一次配置采集的逐设备回执和覆盖")
+		shared := status.RunE
+		status.RunE = func(cmd *cobra.Command, args []string) error {
+			if collection || a.snapshotID != "" {
+				return a.status(cmd, args)
+			}
+			return shared(cmd, args)
+		}
+	}
+	return parent
 }
 
 func runError(err error) error {

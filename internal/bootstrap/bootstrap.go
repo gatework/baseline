@@ -22,6 +22,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/store/snapshot"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -46,6 +47,7 @@ const Name = "baseline"
 type Config struct {
 	Environment string        `yaml:"environment,omitempty"`
 	MaxAge      time.Duration `yaml:"-"`
+	Pinned      *snapshot.Set `yaml:"-"`
 	Source      string        `yaml:"-"`
 	Snapshot    string        `yaml:"snapshot,omitempty"`
 	Inventory   string        `yaml:"inventory,omitempty"`
@@ -171,6 +173,9 @@ func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() t
 		return nil, errors.New("bootstrap: no source directory")
 	}
 	src := source.NewDir(c.Source, ncboot.CleanConfig)
+	if c.Pinned != nil {
+		src = source.NewPinnedSet(c.Pinned, ncboot.CleanConfig)
+	}
 	app, err := buildSource(c, logger, naming, now, src)
 	if err != nil {
 		return nil, err

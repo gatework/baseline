@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/inventory"
 	"github.com/gatework/netops/store/archive"
 	"github.com/gatework/netops/store/backup"
 )
@@ -21,12 +23,13 @@ import (
 type networkSource struct {
 	environment string
 	path        string
-	configs     *ncboot.Configurations
+	inventory   *device.Inventory
+	observe     func(context.Context, device.Device, cache.Mode) (archive.Observation, error)
 	mode        cache.Mode
 }
 
 func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
-	devices := s.configs.Inventory.All()
+	devices := s.inventory.All()
 	targets := make([]workflow.Target, 0, len(devices))
 	for _, d := range devices {
 		src := report.Source{Environment: s.environment, Status: backup.StatusAvailable}
@@ -41,7 +44,7 @@ func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
 
 func (s *networkSource) read(ctx context.Context, d device.Device, mode cache.Mode) (string, report.Source, error) {
 	src := report.Source{Environment: s.environment, Status: backup.StatusAvailable}
-	obs, err := s.configs.Read(ctx, d, mode)
+	obs, err := s.observe(ctx, d, mode)
 	src.Attempt = obs.Attempt
 	if obs.Receipt != nil {
 		src.Origin = obs.Receipt.Source
@@ -68,7 +71,7 @@ func (s *networkSource) observations(ctx context.Context, selected []device.Devi
 	out := backup.Observations{Path: s.path, Records: []backup.Record{}}
 	if checked == nil {
 		if selected == nil {
-			selected = s.configs.Inventory.All()
+			selected = s.inventory.All()
 		}
 		for _, d := range selected {
 			_, src, _ := s.read(ctx, d, cache.ModeOffline)
@@ -84,15 +87,34 @@ func (s *networkSource) observations(ctx context.Context, selected []device.Devi
 // BuildEnvironment wires the shared inventory and configuration archive into
 // the same baseline runner used for backup directories.
 func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboot.Environment, mode cache.Mode, logger *slog.Logger, now func() time.Time) (*App, error) {
-	configs, err := ncboot.OpenConfigurations(ctx, env, profile)
-	if err != nil {
-		return nil, err
+	source := &networkSource{environment: profile.Name, mode: mode, path: filepath.Join(profile.CacheDir, "configurations")}
+	if mode == cache.ModeOffline {
+		inv, err := inventory.ReadFile(ctx, profile.Inventory)
+		if err != nil {
+			return nil, err
+		}
+		area, err := archive.OpenExisting(source.path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		source.inventory = inv
+		source.observe = func(ctx context.Context, d device.Device, _ cache.Mode) (archive.Observation, error) {
+			if area == nil {
+				return archive.Observation{}, archive.ErrNotFound
+			}
+			return area.Observe(ctx, d, d.Labels["view"], cache.ModeOffline, profile.ConfigTTL, nil)
+		}
+	} else {
+		configs, err := ncboot.OpenConfigurations(ctx, env, profile)
+		if err != nil {
+			return nil, err
+		}
+		source.inventory, source.observe = configs.Inventory, configs.Read
 	}
 	naming, err := c.namingRules()
 	if err != nil {
 		return nil, err
 	}
-	source := &networkSource{environment: profile.Name, configs: configs, mode: mode, path: filepath.Join(profile.CacheDir, "configurations")}
 	app, err := buildSource(c, logger, naming, now, source)
 	if err != nil {
 		return nil, err

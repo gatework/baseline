@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/netip"
@@ -29,6 +30,94 @@ const (
 	nxPlatform     = "cisco_nxos"
 	iosPlatform    = "cisco_ios"
 )
+
+// NewPinnedSet uses the immutable import membership, including devices with no files.
+func NewPinnedSet(set *snapshot.Set, clean CleanConfig) *Dir {
+	root := set.RuntimeDir()
+	if set.Manifest.Kind == "configuration" {
+		root = set.ConfigDir()
+	}
+	return &Dir{pinned: set, root: root, clean: clean}
+}
+
+func (d *Dir) pinnedTarget(m snapshot.Member) workflow.Target {
+	t := workflow.Target{Device: m.Device, Source: report.Source{Environment: d.pinned.Manifest.Environment, Reason: m.Reason}}
+	switch m.Status {
+	case "available", "partial":
+		t.Source.Status = backup.StatusAvailable
+		t.Read = func(ctx context.Context) (string, report.Source, error) {
+			if d.pinned.Manifest.Kind == "configuration" {
+				body, _, err := d.pinned.ReadConfig(ctx, m.Device.Mgmt)
+				src := t.Source
+				src.File = backup.Target(m.Device).File
+				if err != nil {
+					src.Status, src.Reason = backup.StatusInvalid, "integrity_mismatch"
+					if errors.Is(err, fs.ErrNotExist) {
+						src.Status, src.Reason = backup.StatusMissing, "file_missing"
+					}
+					return "", src, err
+				}
+				src.CapturedAt, src.Digest, src.Bytes = m.ObservedAt, m.Digest, int64(len(body))
+				return body, src, nil
+			}
+			return d.readRuntimeMember(ctx, m)
+		}
+		t.ReadArchived = t.Read
+	case "missing":
+		t.Source.Status = backup.StatusMissing
+	case "identity_conflict", "conflict":
+		t.Source.Status = backup.StatusConflict
+	default:
+		t.Source.Status = backup.StatusInvalid
+	}
+	return t
+}
+
+func (d *Dir) readRuntimeMember(ctx context.Context, m snapshot.Member) (string, report.Source, error) {
+	src := report.Source{Environment: d.pinned.Manifest.Environment, Status: backup.StatusInvalid, Reason: "integrity_mismatch"}
+	host := m.Device.Mgmt.String()
+	// Shared replay verifies all sidecar receipts against the manifest and opens only configuration bodies.
+	var position, number int
+	c, err := d.pinned.ReadCommands(ctx, m.Device.Mgmt, func(command string) bool {
+		number++
+		if configCommand(command) {
+			position = number
+			return true
+		}
+		return false
+	})
+	if err != nil {
+		return "", src, err
+	}
+	if len(c.Outputs) > 1 {
+		src.Status, src.Reason = backup.StatusConflict, "multiple_configurations"
+		return "", src, backup.ErrIntegrity
+	}
+	var config *capture.Output
+	if len(c.Outputs) == 1 {
+		config = &c.Outputs[0]
+	}
+	if config == nil {
+		src.Status, src.Reason = backup.StatusMissing, "configuration_missing"
+		return "", src, ErrNoConfigs
+	}
+	src.Reason = "unverified_configuration"
+	if !config.OK() || config.RecordedPrompts == nil {
+		return "", src, backup.ErrIntegrity
+	}
+	platform := m.Device.Platform
+	if config.Command == showRunning {
+		platform = ciscoHeader(strings.NewReader(config.Normalized()), *config.RecordedPrompts)
+	}
+	text, err := d.fullConfig(ctx, *config, platform)
+	if err != nil {
+		return "", src, err
+	}
+	src.File = filepath.Join(host, fmt.Sprintf("%02d-%s.output", position, strings.ReplaceAll(config.Command, " ", "-")))
+	src.Status, src.Reason = backup.StatusAvailable, ""
+	src.CapturedAt, src.Bytes, src.Digest = config.RecordedAt, int64(len(text)), evidence.DigestString(text)
+	return text, src, nil
+}
 
 func configCommand(command string) bool {
 	return command == showRunning || command == displayCurrent

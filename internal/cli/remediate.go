@@ -27,7 +27,7 @@ import (
 )
 
 func (a *app) remediationState() string {
-	if base := a.runtimeEnv().DataDir(); base != "" {
+	if base := a.runtimeEnv().ToolDir(a.stateEnvironment); base != "" {
 		return filepath.Join(base, "remediation")
 	}
 	return ""
@@ -159,7 +159,7 @@ func (a *app) repairShow() *cobra.Command {
 		ref := args[0]
 		if raw, err := hex.DecodeString(ref); err == nil && len(raw) == 16 {
 			if export != "" {
-				return errors.New("--export 需要计划摘要或目录")
+				return usageError("--export 需要计划摘要或目录")
 			}
 			r, err := deploy.Show(cmd.Context(), a.remediationState(), ref)
 			if err != nil {
@@ -196,7 +196,7 @@ func (a *app) loadRepair(cmd *cobra.Command, dir string) (remediate.Plan, error)
 		return remediate.Plan{}, err
 	}
 	if !sel.Empty() {
-		return remediate.Plan{}, errors.New("计划已固定设备范围，请在 change plan 时使用 --select 或 --exclude")
+		return remediate.Plan{}, usageError("计划已固定设备范围，请在 change plan 时使用 --select 或 --exclude")
 	}
 	if evidence.Digest(dir).Valid() {
 		p, err := repairfile.ByDigest(cmd.Context(), a.remediationState(), dir)
@@ -220,7 +220,7 @@ func (a *app) repairRun(verify bool) *cobra.Command {
 				return runError(err)
 			}
 			if r.Operation != "apply" {
-				return errors.New("复验需要原下发的执行 ID")
+				return usageError("复验需要原下发的执行 ID")
 			}
 			ref, origin = r.Plan, r.Run
 		}
@@ -229,7 +229,7 @@ func (a *app) repairRun(verify bool) *cobra.Command {
 			return err
 		}
 		if !verify && confirm != p.Digest {
-			return errors.New("--confirm 必须与已审阅的完整计划摘要一致")
+			return usageError("--confirm 必须与已审阅的完整计划摘要一致")
 		}
 		// Older exported manifests have an issuance receipt but no private
 		// payload. Store the validated copy before starting an attempt.
@@ -271,7 +271,7 @@ func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm
 func (a *app) configureDeploy(cmd *cobra.Command, inventory string, p remediate.Plan, opts *deploy.Options) error {
 	ctx := cmd.Context()
 	if a.read.Offline {
-		return errors.New("在线下发与复验不能使用 --offline")
+		return usageError("在线下发与复验不能使用 --offline")
 	}
 	if a.snapshotID != "" && p.Snapshot != "" && a.snapshotID != p.Snapshot || a.read.Environment != "" && p.Environment != "" && a.read.Environment != p.Environment {
 		return errors.New("当前快照或设备环境与原计划不同")

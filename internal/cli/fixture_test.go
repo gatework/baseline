@@ -10,6 +10,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/gatework/baseline/internal/cli"
+	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/inventory"
 	"github.com/gatework/netops/store/backup"
@@ -49,7 +50,8 @@ func runFixtureCLI(t *testing.T, args []string, env cli.Env) int {
 		}
 	}
 	inv, _ := device.New(ds)
-	conf := filepath.Join(env.Home, ".gatework", "environments")
+	shared := nboot.Env{App: "baseline", Home: env.Home, Environ: env.Environ}
+	conf := filepath.Join(shared.ConfigDir(), "environments")
 	if err = os.MkdirAll(conf, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +65,11 @@ func runFixtureCLI(t *testing.T, args []string, env cli.Env) int {
 	if err = os.WriteFile(filepath.Join(conf, "fixture.yml"), []byte("inventory: devices.yml\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, set, err := snapshot.ImportSet(t.Context(), filepath.Join(env.Home, ".local", "share", "gatework", "cache", "fixture"), "fixture", inv, src, false)
+	profile, err := shared.ReadEnvironment(t.Context(), "fixture", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, set, err := snapshot.ImportSet(t.Context(), profile.CacheDir, "fixture", inv, src, false)
 	if set == nil {
 		t.Fatal(err)
 	}

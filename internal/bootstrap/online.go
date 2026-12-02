@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"path/filepath"
+	"maps"
 
 	"time"
 
@@ -129,8 +129,17 @@ func collect(ctx context.Context, c Config, sel device.Selector, now time.Time, 
 }
 
 // EnvironmentCollectionDir isolates the latest batch for each named environment.
-func EnvironmentCollectionDir(root, name string) string {
-	return filepath.Join(root, "environments", name)
+func EnvironmentCollectionDir(env nboot.Env, root, name string) string {
+	if root == env.ToolDir("") {
+		return env.ToolDir(name)
+	}
+	// An explicit backup root retains its environment-specific collection layout.
+	env.Environ = maps.Clone(env.Environ)
+	if env.Environ == nil {
+		env.Environ = map[string]string{}
+	}
+	env.Environ["GATEWORK_DATA_HOME"] = root
+	return env.EnvironmentDir(name)
 }
 
 func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (archive.Observation, error)) (*App, Collection, error) {

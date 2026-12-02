@@ -48,7 +48,7 @@ func (x *explanation) selectPort(name string) error {
 			x.Status, x.Reason = report.StatusIncomplete, "interface_unobserved"
 			return nil
 		default:
-			return fmt.Errorf(errUnknownInterface, x.Device.Label(), name)
+			return usageError(errUnknownInterface, x.Device.Label(), name)
 		}
 	}
 	p := x.Port

@@ -62,20 +62,20 @@ func (o checkOptions) validate(cmd *cobra.Command) (assess.Severity, error) {
 	}
 	switch {
 	case o.format != "table" && o.format != "json" && o.format != "matrix":
-		return 0, fmt.Errorf(errFormat, o.format)
+		return 0, usageError(errFormat, o.format)
 	case o.limit < 0:
-		return 0, errors.New("--limit 必须大于或等于 0")
+		return 0, usageError("--limit 必须大于或等于 0")
 	case cmd.Flags().Changed("export") && !strings.EqualFold(filepath.Ext(o.excel), ".xlsx"):
-		return 0, errors.New("--export 需要 .xlsx 文件路径")
+		return 0, usageError("--export 需要 .xlsx 文件路径")
 	case cmd.Flags().Changed("topic") && len(o.topics) == 0, cmd.Flags().Changed("check") && len(o.checks) == 0:
-		return 0, errors.New("--topic 和 --check 需要指定名称")
+		return 0, usageError("--topic 和 --check 需要指定名称")
 	}
 	if o.failOn == "" {
 		return assess.SeverityUnset, nil
 	}
 	s, err := assess.ParseSeverity(o.failOn)
 	if err != nil {
-		return 0, fmt.Errorf(errSeverity, o.failOn)
+		return 0, usageError(errSeverity, o.failOn)
 	}
 	return s, nil
 }

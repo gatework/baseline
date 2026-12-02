@@ -26,7 +26,7 @@ func (a *app) repairRecheck() *cobra.Command {
 	cmd := &cobra.Command{Use: "recheck", Short: shortRecheck, Args: cobra.NoArgs}
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		if path == "" {
-			return errors.New(errRecheckReport)
+			return usageError(errRecheckReport)
 		}
 		sel, err := ncli.DeviceSelector(cmd)
 		if err != nil {
