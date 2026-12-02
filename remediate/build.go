@@ -31,6 +31,9 @@ func PolicyFingerprint(d report.Device, checks []report.Check) (evidence.Digest,
 			return "", err
 		}
 		h.String("rule", string(c.ID)).Bool("enabled", enabled).String("enabled_by", d.EnabledBy[c.ID]).Int("severity", int64(sev)).String("params", string(b))
+		if c.Definition.Valid() {
+			h.String("definition", string(c.Definition))
+		}
 		for _, dim := range c.Requires {
 			h.String("requires", string(dim))
 		}

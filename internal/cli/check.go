@@ -168,7 +168,7 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 	}
 	selection, err := app.Runner.Select(cmd.Context(), sel)
 	if errors.Is(err, fs.ErrNotExist) {
-		return result, fmt.Errorf("%w：没有可读的配置备份，请使用 baseline collect 或 check --source DIR", errRuntime)
+		return result, fmt.Errorf("%w：没有可读的配置备份，请使用 baseline collect 或 cache import DIR", errRuntime)
 	}
 	if err != nil {
 		return result, fmt.Errorf("%w：%w", errRuntime, err)

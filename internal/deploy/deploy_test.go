@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/store"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/remediate"
@@ -23,6 +24,7 @@ import (
 
 type testDevice struct {
 	config        string
+	commits       bool
 	accepted      bool
 	failSend      bool
 	failSave      bool
@@ -46,7 +48,7 @@ func (d *testDevice) Apply(_ context.Context, lines []change.Command) (Ack, erro
 	}
 	d.config = "after"
 	d.accepted = true
-	return Ack{Accepted: len(lines)}, nil
+	return Ack{Accepted: len(lines), Committed: d.commits}, nil
 }
 func testPlan() remediate.Plan {
 	p := remediate.Plan{Schema: 1}
@@ -101,12 +103,12 @@ func TestCanaryStopsAndUncertainIsNeverRepeated(t *testing.T) {
 	if err == nil || first.writes != 1 {
 		t.Fatal("resent an unresolved native block", err)
 	}
-	opt.VerifyOnly = true
+	opt.VerifyOnly, opt.Origin = true, r.Run
 	verified, err := Run(t.Context(), p, opt)
 	if err == nil || !verified.Devices[p.Devices[0].Device.ID].Restored || first.writes != 1 || first.saves != 0 {
 		t.Fatal("original live state could not be reconciled without resending", verified, err)
 	}
-	opt.VerifyOnly = false
+	opt.VerifyOnly, opt.Origin = false, ""
 	if _, err := Run(t.Context(), p, opt); err != nil || first.writes != 2 || next.writes != 1 {
 		t.Fatal("reconciled original state blocked an explicit new run", err)
 	}
@@ -124,7 +126,7 @@ func TestVerifyAndBoundRecovery(t *testing.T) {
 	if first.saves != 1 || !r.Devices[id].BusinessVerified || !r.Devices[id].Persisted {
 		t.Fatal(r.Devices[id])
 	}
-	opt.VerifyOnly = true
+	opt.VerifyOnly, opt.Origin = true, r.Run
 	rep, err := Run(t.Context(), p, opt)
 	if err != nil {
 		t.Fatal(rep, err)
@@ -304,15 +306,16 @@ func TestSaveOnlyRecoveryRequiresPositiveBusinessAndUnchangedReadback(t *testing
 	opt, ds := harness(t, p)
 	first := ds[p.Devices[0].Device.ID]
 	first.failSave = true
-	if _, err := Run(t.Context(), p, opt); err == nil || first.writes != 1 || first.saved {
+	failed, err := Run(t.Context(), p, opt)
+	if err == nil || first.writes != 1 || first.saved {
 		t.Fatal("failed save advanced run", err)
 	}
 	first.failSave = false
-	opt.VerifyOnly = true
+	opt.VerifyOnly, opt.Origin = true, failed.Run
 	if _, err := Run(t.Context(), p, opt); err == nil || first.saves != 1 || first.writes != 1 {
 		t.Fatal("read-only verification attempted to persist", err)
 	}
-	opt.VerifyOnly = false
+	opt.VerifyOnly, opt.Origin = false, ""
 	r, err := Run(t.Context(), p, opt)
 	if err != nil || !first.saved || first.saves != 2 || first.writes != 1 {
 		t.Fatal("apply did not perform save-only recovery", r, err)
@@ -382,5 +385,59 @@ func TestReadAssessesAllActionsAgainstOneSnapshot(t *testing.T) {
 	}
 	if snapshots != 2 || checks != 4 {
 		t.Fatalf("snapshots=%d checks=%d", snapshots, checks)
+	}
+}
+
+func TestRestartBindsPendingToExactReadAndNativeCommit(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		p := testPlan()
+		p.Devices, p.Waves = p.Devices[:1], p.Waves[:1]
+		p = seal(p)
+		opt, ds := harness(t, p)
+		id := p.Devices[0].Device.ID
+		d := ds[id]
+		d.commits = true
+		first, err := Run(t.Context(), p, opt)
+		if err == nil || d.saves != 0 || d.writes != 1 {
+			t.Fatal(first, err)
+		}
+		files, err := store.OpenExisting(opt.StateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "pending/" + store.Name(p.Devices[0].Device.Mgmt.String()) + ".json"
+		var marker pending
+		if err := files.ReadJSON(t.Context(), path, 4096, &marker); err != nil {
+			t.Fatal(err)
+		}
+		if marker.Committed == nil || !*marker.Committed {
+			t.Fatal(marker)
+		}
+		if legacy {
+			marker.Committed = nil
+			if _, err := files.WriteJSON(t.Context(), path, marker); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Run(t.Context(), p, opt); err == nil || d.saves != 0 || d.writes != 1 {
+			t.Fatal("unconfirmed commit was saved or repeated", err)
+		}
+		// A device may still satisfy the rule after an unrelated change.
+		d.config, d.saved = "different but satisfies policy", true
+		opt.Assess = func(context.Context, remediate.DevicePlan, string) (Assessment, error) {
+			return func(remediate.Action, *remediate.Stage) (bool, error) { return true, nil }, nil
+		}
+		opt.VerifyOnly, opt.Origin = true, first.Run
+		verified, err := Run(t.Context(), p, opt)
+		if err == nil || verified.Devices[id].Persisted || verified.Devices[id].Recovery != nil {
+			t.Fatal("unbound state accepted", verified, err)
+		}
+		if err := files.ReadJSON(t.Context(), path, 4096, &marker); err != nil || marker.Run != first.Run {
+			t.Fatal("original marker lost", err)
+		}
+		d.config = "after"
+		if _, err := Run(t.Context(), p, opt); err != nil || d.writes != 1 || d.saves != 0 {
+			t.Fatal("verified native commit did not reconcile", err)
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/disk"
 	"github.com/gatework/netops/term"
@@ -48,18 +49,35 @@ func Write(ctx context.Context, dir, state string, plan remediate.Plan) error {
 	if err := plan.Validate(); err != nil {
 		return err
 	}
-	if err := publish(dir, func(tmp *store.Store) error {
-		_, err := tmp.WriteJSON(ctx, "plan.json", plan)
-		return err
-	}); err != nil {
-		return err
+	if dir != "" {
+		if err := publish(dir, func(tmp *store.Store) error {
+			_, err := tmp.WriteJSON(ctx, "plan.json", plan)
+			return err
+		}); err != nil {
+			return err
+		}
 	}
 	trusted, err := store.Open(state)
 	if err != nil {
 		return err
 	}
+	if _, err := trusted.WriteJSON(ctx, "plans/"+plan.Digest+"/plan.json", plan); err != nil {
+		return err
+	}
 	_, err = trusted.Write(ctx, issued(plan.Digest), []byte(plan.Digest))
 	return err
+}
+
+// ByDigest opens the operator's private copy of the reviewed manifest.
+func ByDigest(ctx context.Context, state, digest string) (remediate.Plan, error) {
+	if !evidence.Digest(digest).Valid() {
+		return remediate.Plan{}, errors.New("repairfile: invalid plan digest")
+	}
+	p, err := Load(ctx, filepath.Join(state, "plans", digest))
+	if err == nil && p.Digest != digest {
+		return remediate.Plan{}, errors.New("repairfile: plan binding mismatch")
+	}
+	return p, err
 }
 
 func issued(digest string) string { return "issued/" + store.Name(digest) }

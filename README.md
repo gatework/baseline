@@ -4,7 +4,7 @@
 
 3A（TACACS+/RADIUS、方法列表、命令授权与计费、主备服务器）· syslog · NTP（含主备次序）· 时区 · SNMP · VTY/Console · 管理服务（Telnet/HTTP/SSHv1）与 SSH ACL · 本地账户 · 802.1X/MAC 认证 · 接口 · 厂商最佳实践。
 
-从检查结果生成逐设备脚本、审批后分批下发和回读验证，见[配置修复操作手册](docs/remediation.md)。
+`baseline change plan` 从检查结果生成逐设备脚本。`change show <ref>` 审阅方案或执行记录，`change apply <plan> --confirm <digest>` 分批下发，`change verify <attempt>` 按原执行 ID 回读设备。操作示例见[配置修复操作手册](docs/remediation.md)。
 
 ## 快速开始
 
@@ -44,7 +44,7 @@ baseline check --select site=LAB1 --export LAB1-基线.xlsx
 baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
 ```
 
-`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。各环境的最新批次位于备份根目录下的 `environments/NAME/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。`--source DIR` 选择独立备份目录。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
+`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。各环境的最新批次位于备份根目录下的 `environments/NAME/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
 
 使用 `baseline cache import DIR --environment NAME --dry-run` 预览所选设备的归档更新。去掉 `--dry-run` 会导入目录中的配置备份或运行回显。`baseline cache status --environment NAME` 显示同一选区的缓存覆盖和最近采集状态。
 
@@ -65,11 +65,12 @@ baseline explain nac.ports --report report.json --select hostname=LAB1-10-SW01 -
 
 `explain snmp.v3_only` 同时显示策略状态和已启用 SNMP 代理的版本。即使该规则关闭，检查报告仍按版本保留配置行号或厂商默认值依据，供离线复查。
 
-在共享清单中选定设备后，普通检查优先使用环境缓存。使用 `--live` 强制采集，使用 `--offline` 断网检查。固定备份和按设备导出的运行快照都可交给 `--source`。回放会校验选中配置的回执和正文。
+在共享清单中选定设备后，普通检查优先使用环境缓存。使用 `--live` 强制采集，使用 `--offline` 断网检查。固定备份和按设备导出的运行快照均通过 `cache import` 导入。回放会校验选中配置的回执和正文。
 
 ```sh
 baseline check --environment dc1 --select 192.0.2.10 --offline --json
-baseline coverage --source ./snapshots --select 192.0.2.10
+baseline cache import ./snapshots --environment lab
+baseline coverage --environment lab --snapshot "$SNAPSHOT" --select 192.0.2.10
 ```
 
 `check`、`coverage`、`survey` 和按设备执行的 `explain` 将配置证据写入 JSON 的 `.freshness[]`。每行包含设备、来源、观测时间和 SHA-256。自动刷新失败后采用旧配置时，`source` 为 `fallback`，`reason` 给出失败原因。缺失设备仍计入选中范围，检查不完整时退出码为 `1`。
@@ -130,6 +131,8 @@ IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端
 
 ## 工具设置
 
+设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.18.0/docs/cli-contract.md)。
+
 `baseline settings show --json` 显示配置来源和路径。用 `baseline settings validate FILE` 检查 YAML 字段及类型。
 
 `baseline settings import FILE --dry-run` 预览默认位置；去掉 `--dry-run` 后，命令在 `~/.gatework/baseline.yml` 建立指向源文件的符号链接。源文件须保留在原处，重复导入同一文件可直接成功，替换已有配置需要 `--replace`。
@@ -163,7 +166,7 @@ baseline check
 
 在线检查先按选择器筛选设备，再通过 SSH 读取运行配置。每次生成一个私有批次目录，
 原始配置按 `hostname-IP.txt` 命名，缺少主机名时使用 `config-IP.txt`。批次还写入设备清单、plan.json 和含 SHA-256 的 summary.json。备份可能含凭据。
-默认采集目录是 `~/.local/share/gatework/baseline/latest`。`baseline check` 从这里读取最近一次已结束且取得配置的采集。目录中的设备范围与该次选择器一致。取消或整批失败会保留上次入口，部分失败的批次保留逐设备回执。用 `GATEWORK_COLLECTIONS_DIR` 更改公共根目录，或用 `--source` 读取指定旧备份。进度写到 stderr。
+默认采集目录是 `~/.local/share/gatework/baseline/latest`。`baseline check` 从这里读取最近一次已结束且取得配置的采集。目录中的设备范围与该次选择器一致。取消或整批失败会保留上次入口，部分失败的批次保留逐设备回执。用 `GATEWORK_COLLECTIONS_DIR` 更改公共根目录，或用 `--snapshot ID` 复核导入的备份。进度写到 stderr。
 JSON 报告的 `result.collection.path` 指向本次独立批次，可用于日后重放。部分设备失败时仍检查成功设备并返回退出码 1。
 
 在线运行期间按 Ctrl+C，终端用一行汇总当前阶段成功、执行中断、未开始和此前失败的设备数量。程序收尾后以 130 退出；已保存的配置可从本批目录离线读取。

@@ -5,7 +5,7 @@ import "github.com/gatework/netops/term"
 // Operator-facing CLI text (STANDARD NAM-10).
 const (
 	shortRoot     = "多厂商网络设备配置基线检查"
-	longRoot      = "使用 check --collect 采集并备份设备运行配置，或使用 check --source 分析已有备份。\n从配置中提取厂商无关的管理面模型，按可分层、可例外的策略检查 3A、syslog、NTP、SNMP、VTY/Console、SSH ACL、本地账户、802.1X、接口与厂商最佳实践。\n\n默认采集目录：~/.local/share/gatework/baseline/latest\n配置文件：~/.gatework/baseline.yml（可选）"
+	longRoot      = "检查设备管理面配置是否符合策略，按设备、厂商或检查项查看差异。可从设备环境读取配置，也可用 --snapshot ID 复核一次固定的备份。"
 	shortCheck    = "检查设备合规与检查项通过率"
 	shortCoverage = "输出各厂商对基线维度的覆盖能力"
 	shortSurvey   = "分析现网配置分布并生成草案策略（自举）"
@@ -13,7 +13,6 @@ const (
 	shortChecks   = "列出全部检查项"
 
 	flagConfig    = "配置文件（默认 $BASELINE_CONFIG、./baseline.yml、~/.gatework/baseline.yml）"
-	flagSource    = "配置备份目录（含 plan.json 或 <名称>-<IP>.txt）"
 	flagPolicy    = "基线策略文件"
 	flagSelect    = "选择纳入范围的设备，可重复"
 	flagFormat    = "输出格式"

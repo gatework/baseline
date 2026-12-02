@@ -56,7 +56,7 @@ func (a *app) status(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device.Selector) (backup.Observations, error) {
-	latest := a.source == "" && c.Source == store.LatestDir(c.BackupDir)
+	latest := a.snapshotID == "" && c.Source == store.LatestDir(c.BackupDir)
 	profile, err := a.profile(ctx, c, latest)
 	if err != nil {
 		return backup.Observations{}, err

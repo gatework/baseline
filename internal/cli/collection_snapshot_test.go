@@ -21,7 +21,7 @@ func TestCollectionStatusReadsFixedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, flags := range [][]string{nil, {"--select", addr.String()}} {
-		args := append([]string{"collection", "status", "--source", root, "--json"}, flags...)
+		args := append([]string{"collection", "status", fixtureBackup, root, "--json"}, flags...)
 		code, body, msg := runStreams(t, args...)
 		var out struct{ Result backup.Observations }
 		if err := json.Unmarshal([]byte(body), &out); err != nil || code != cli.ExitOK || out.Result.Counts.Available != 1 || len(out.Result.Records) != 1 || out.Result.Records[0].Digest == "" {

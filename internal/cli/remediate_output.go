@@ -53,7 +53,13 @@ func printRepairCapabilities(cmd *cobra.Command, rows []bootstrap.RepairCapabili
 
 func printDeployment(cmd *cobra.Command, r deploy.Report) {
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "运行 %s  计划 %s\n", term.SingleLine(r.Run), term.SingleLine(r.Plan))
+	fmt.Fprintf(out, "执行 %s  计划 %s  %s  %s\n", term.SingleLine(r.Run), term.SingleLine(r.Plan), term.SingleLine(r.Operation), term.SingleLine(r.Status))
+	if r.Origin != "" {
+		fmt.Fprintln(out, "原下发", term.SingleLine(r.Origin))
+	}
+	if r.Failure != "" {
+		fmt.Fprintln(out, "失败原因", term.SingleLine(string(r.Failure)))
+	}
 	fmt.Fprintf(out, "计划内动作  可执行 %d  人工 %d  待处理 %d  不适用 %d\n", r.Actions[remediate.Ready], r.Actions[remediate.Manual], r.Actions[remediate.Blocked], r.Actions[remediate.NotApplicable])
 	for _, id := range slices.Sorted(maps.Keys(r.Devices)) {
 		d := r.Devices[id]

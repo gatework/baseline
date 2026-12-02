@@ -1,7 +1,8 @@
 # baseline.yml — put it at ~/.gatework/baseline.yml (or ./baseline.yml, or
-# name it with $BASELINE_CONFIG / -c). Relative paths resolve against this
+# name it with $BASELINE_CONFIG / --settings). Relative paths resolve against this
 # file; "~" is the home directory.
-# source: ../testdata/backup   # pin an offline example instead of the latest collection
+# environment: lab
+# snapshot: <ID returned by cache import>
 # The policy: a path, as here, or the policy document itself inline:
 #   policy:
 #     layers:
@@ -34,7 +35,7 @@ naming:
 vendors:
   hp_comware: comware
 
-workers: 8
+parallel: 8
 
 # 在线模式。路径相对于本配置文件；每次运行都创建独立的备份批次。
 # inventory: devices.yml

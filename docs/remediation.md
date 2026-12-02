@@ -1,17 +1,19 @@
 # 配置修复操作手册
 
-从检查报告选择规则和设备，生成逐对象修复计划。计划记录原备份摘要、配置行、策略、命令顺序、验证要求和批次。调查入口是 `baseline remediate capabilities`，显示各库存平台的检查、脚本、自动下发和配置回读能力。每条计划还会校验本机型号、原生声明、豁免及证据完整性。
+从检查报告选择规则和设备，生成逐对象修复计划。计划记录原备份摘要、配置行、策略、命令顺序、验证要求和批次。调查入口是 `baseline capabilities`，显示各库存平台的检查、脚本、自动下发和配置回读能力。每条计划还会校验本机型号、原生声明、豁免及证据完整性。
 
 ## 生成与审阅
 
 ```sh
-baseline check --settings baseline.yml --source backups --json > report.json
-baseline remediate plan --settings baseline.yml --source backups --report report.json \
+baseline check --settings baseline.yml --environment lab --snapshot "$SNAPSHOT" --json > report.json
+baseline change plan --settings baseline.yml --environment lab --snapshot "$SNAPSHOT" --report report.json \
   --select site=LAB1 --check ntp.servers -o work/ntp
-baseline remediate show --plan work/ntp --export work/scripts
+baseline change show work/ntp --export work/scripts
 ```
 
-`-o` 和 `--export` 指定新目录。每台有待处理事项的设备都有一份 `review.txt`。有原生命令的阶段另存为独立的 `.cli` 文件，先进入说明中的配置视图，完成本阶段验证，再执行下一份。计划正文和 JSON 输出保留原始规则 ID、资源和回退条件。状态 `ready` 表示已达到生成和排期条件，`manual` 表示可审阅原生脚本，`blocked` 的原因说明待补采、待确认或待适配的内容。
+计划按完整摘要保存在本机私有数据目录。可用 `--output DIR`（`-o`）另存审阅副本。`--export` 将脚本写入新目录。每台有待处理事项的设备都有一份 `review.txt`。有原生命令的阶段另存为独立的 `.cli` 文件，先进入说明中的配置视图，完成本阶段验证，再执行下一份。计划正文和 JSON 输出保留原始规则 ID、资源和回退条件。状态 `ready` 表示已达到生成和排期条件，`manual` 表示可审阅原生脚本，`blocked` 的原因说明待补采、待确认或待适配的内容。
+
+若计划只有人工阶段，已确认的 `change apply` 会留下未完成的执行 ID。操作员完成审阅的人工步骤后，用 `change verify <attempt>` 回读该次执行的设备和业务证据。
 
 通过 `--targets targets.json` 指定备份之外的运维决策。第一层键为清单中的准确设备 ID，第二层为检查项。以下示例确认站点时间源，并为某一条团体声明指定已经批准的监控源、ACL 和凭据版本。
 
@@ -25,7 +27,6 @@ baseline remediate show --plan work/ntp --export work/scripts
           "approved": true,
           "acl": "2000",
           "management_source": "192.0.2.10",
-          "probe": "monitoring-poller",
           "credential_ref": "campus-read@v2",
           "previous_credential_ref": "campus-old@v1"
         }
@@ -35,7 +36,7 @@ baseline remediate show --plan work/ntp --export work/scripts
 }
 ```
 
-确认站点目标前，核对生效策略中的主备服务器。办公网准入使用同机部署证据、接口角色、互联及聚合关系。可在 `nac.ports` 的目标中指定 `domain`、`probe` 和 `approved`，或按 `subjects` 限定单口。已经豁免、互联或用途未确定的端口保留相应结论。
+确认站点目标前，核对生效策略中的主备服务器。办公网准入使用同机部署证据、接口角色、互联及聚合关系。可在 `nac.ports` 的目标中指定 `domain` 和 `approved`，或按 `subjects` 限定单口。已经豁免、互联或用途未确定的端口保留相应结论。
 
 ## 接入业务验证
 
@@ -53,26 +54,27 @@ baseline remediate show --plan work/ntp --export work/scripts
 ## 执行、复验与恢复
 
 ```sh
-baseline remediate apply --settings baseline.yml --source backups --inventory devices.yml \
-  --plan work/ntp --confirm "$REVIEWED_DIGEST" --json > run.json
-baseline remediate verify --settings baseline.yml --source backups --inventory devices.yml \
-  --plan work/ntp --json > verify.json
+baseline change apply "$REVIEWED_DIGEST" --confirm "$REVIEWED_DIGEST" \
+  --settings baseline.yml --inventory devices.yml --json > run.json
+execution=$(jq -r '.result.execution_id' run.json)
+baseline change show "$execution"
+baseline change verify "$execution" --settings baseline.yml --inventory devices.yml --json
 ```
 
-使用审阅时记录的完整摘要。执行端检查本机私有计划签发记录、当前授权清单、SSH 主机密钥、设备身份和生效策略。设备范围与批次在计划中已经固定。独立冗余成员可在清单标注 `ha_group` 或 `redundancy_group`。分批下发先试点，再按角色和站点展开。
+每次下发和复验均生成独立的 `execution_id`。复验回执的 `source_execution_id` 指向原下发记录。使用审阅时记录的完整摘要。执行端检查本机私有计划签发记录、当前授权清单、审批时的 SSH 端口、当前 SSH 主机密钥、设备身份和生效策略。修改环境端口后须重新生成计划。设备范围与批次在计划中已经固定。独立冗余成员可在清单标注 `ha_group` 或 `redundancy_group`。分批下发先试点，再按角色和站点展开。
 
-回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存，原生提交同时完成持久化的平台另核提交结果。监控端点分阶段迁移时，先添加接收端。执行端随即回读运行配置，核对计划中的地址及端口、VRF 和来源等属性，并执行业务探测。阶段回执分别记录设备应答、配置核对和业务探测结果。只有新增阶段通过，才会移除旧接收端。旧计划仅记录地址、无法核对原生端点属性时，执行前须重新生成计划。部分写入或断线后先运行 `verify`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。运行日志和签发记录保存在当前用户的数据目录 `~/.local/share/gatework/baseline/remediation/`。
+回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存。原生提交的 ACK 与阶段回读摘要一起落盘，重启后通过持久化探测复核。配置仍满足规则但与阶段回读摘要不同，会保留待核标记。监控端点分阶段迁移时，先添加接收端。执行端随即回读运行配置，核对计划中的地址及端口、VRF 和来源等属性，并执行业务探测。阶段回执分别记录设备应答、配置核对和业务探测结果。只有新增阶段通过，才会移除旧接收端。旧计划仅记录地址、无法核对原生端点属性时，执行前须重新生成计划。部分写入或断线后先运行 `change verify <attempt>`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。运行日志和签发记录保存在当前用户的数据目录 `~/.local/share/gatework/baseline/remediation/`。
 
 ## 人工整改后的配置复验
 
 基于原报告中的未结问题，用相同策略和较新的备份逐对象复查。即使该平台尚无修复脚本，也可以运行以下命令。
 
 ```sh
-baseline remediate recheck --report before.json --settings baseline.yml \
-  --source backups-after --check clock.timezone --json
+baseline recheck --report before.json --settings baseline.yml \
+  --environment lab --snapshot "$AFTER_SNAPSHOT" --check clock.timezone --json
 ```
 
-在线复验可将 `--source backups-after` 换为 `--collect --inventory inventory.yml`，用原报告范围与授权清单的交集采集运行配置。每条回执记录设备、规则、对象及前后备份摘要。端口聚合问题拆成逐接口回执。`config_resolved` 表示配置复验通过，`still_open` 表示偏离仍在，`waived` 表示当前违规已获豁免。策略改变返回 `policy_changed`，备份缺失、维度不完整或原对象无法定位返回 `insufficient_evidence`。同一对象有多项偏离时，按问题和端点分别销项。旧报告无法区分成员时，用 prior_count、open_count 和 waived_count 显示原始、当前未结和已豁免数量。已退役规则返回 policy_changed，并注明 rule_retired，其余规则继续复验。选择器没有匹配设备时报错，选中设备但没有待办时返回空列表，退出码为 0。业务探测及持久化结果见执行计划回执。
+在线复验可将 `--environment lab --snapshot "$AFTER_SNAPSHOT"` 换为 `--collect --inventory inventory.yml`，用原报告范围与授权清单的交集采集运行配置。每条回执记录设备、规则、对象及前后备份摘要。端口聚合问题拆成逐接口回执。`config_resolved` 表示配置复验通过，`still_open` 表示偏离仍在，`waived` 表示当前违规已获豁免。策略改变返回 `policy_changed`，备份缺失、维度不完整或原对象无法定位返回 `insufficient_evidence`。同一对象有多项偏离时，按问题和端点分别销项。旧报告无法区分成员时，用 prior_count、open_count 和 waived_count 显示原始、当前未结和已豁免数量。已退役规则返回 policy_changed，并注明 rule_retired，其余规则继续复验。选择器没有匹配设备时报错，选中设备但没有待办时返回空列表，退出码为 0。业务探测及持久化结果见执行计划回执。
 
 ## 为 NTP 和 syslog 指定端点
 

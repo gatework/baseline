@@ -46,7 +46,8 @@ const Name = "baseline"
 type Config struct {
 	Environment string        `yaml:"environment,omitempty"`
 	MaxAge      time.Duration `yaml:"-"`
-	Source      string        `yaml:"source,omitempty"`
+	Source      string        `yaml:"-"`
+	Snapshot    string        `yaml:"snapshot,omitempty"`
 	Inventory   string        `yaml:"inventory,omitempty"`
 	BackupDir   string        `yaml:"backup_dir,omitempty"`
 	SSH         struct {
@@ -63,7 +64,7 @@ type Config struct {
 	} `yaml:"naming,omitempty"`
 	// Vendors maps inventory vendor keys to extractor names.
 	Vendors map[string]string `yaml:"vendors,omitempty"`
-	Workers int               `yaml:"workers,omitempty"`
+	Workers int               `yaml:"parallel,omitempty"`
 }
 
 // Policy is the policy entry of baseline.yml: a path or an inline

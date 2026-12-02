@@ -236,3 +236,26 @@ func TestRecheckOneOfTwoMissingEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestReplayBindsEffectiveRuleDefinition(t *testing.T) {
+	rep, models := sample(t)
+	d := rep.Devices[0]
+	rep.Checks[0].Definition = evidence.DigestString("original condition")
+	saved := rep
+	saved.Checks = slices.Clone(rep.Checks)
+	rep.Checks[0].Definition = evidence.DigestString("updated condition")
+	p, err := remediate.Build(&saved, rep, models, nil)
+	if err != nil || len(p.Waves) != 0 || p.Devices[0].Actions[0].Reason != "report_policy_mismatch" {
+		t.Fatal(p, err)
+	}
+	rows := remediate.Recheck(d, d, models[d.Device.ID], saved.Checks[:1], rep.Checks[:1])
+	if len(rows) != 1 || rows[0].State != "policy_changed" {
+		t.Fatal(rows)
+	}
+	// A legacy record can still demonstrate the same unresolved finding.
+	saved.Checks[0].Definition = ""
+	rows = remediate.Recheck(d, d, models[d.Device.ID], saved.Checks[:1], rep.Checks[:1])
+	if len(rows) != 1 || rows[0].State != "still_open" {
+		t.Fatal(rows)
+	}
+}

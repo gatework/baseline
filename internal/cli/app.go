@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,13 +55,13 @@ type Env struct {
 }
 
 type app struct {
-	envFile                string
-	read                   ncli.ReadOptions
-	env                    Env
-	config, source, policy string
-	noSettings, json       bool
-	partialLive, quiet     bool
-	workers                int
+	envFile                    string
+	read                       ncli.ReadOptions
+	env                        Env
+	config, snapshotID, policy string
+	noSettings, json           bool
+	partialLive, quiet         bool
+	workers                    int
 }
 
 // Run executes the command line args and returns the exit code.
@@ -87,6 +88,9 @@ func Run(ctx context.Context, args []string, env Env) int {
 	case outputErr != nil:
 		fmt.Fprintln(env.Stderr, "写入标准输出失败：", outputErr)
 		return ExitIncomplete
+	case errors.Is(err, ncli.ErrNoData):
+		fmt.Fprintln(env.Stderr, term.SingleLine(err.Error()))
+		return ExitIncomplete
 	case a.partialLive && (err == nil || errors.Is(err, errFindings)):
 		return ExitIncomplete
 	case err == nil:
@@ -110,18 +114,7 @@ func (a *app) root() *cobra.Command {
 		SilenceUsage: true, SilenceErrors: true,
 	}
 
-	root.AddGroup(&cobra.Group{ID: "data", Title: "采集与数据"}, &cobra.Group{ID: "audit", Title: "合规检查"})
-	root.Example = "  baseline check --collect\n  baseline check --topic snmp\n  baseline check --select hostname=LAB1-10-SW01 --export 设备合规.xlsx"
-	root.SetGlobalNormalizationFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
-		switch name {
-		case "config":
-			return "settings"
-		case "workers":
-			return "parallel"
-		default:
-			return pflag.NormalizedName(name)
-		}
-	})
+	root.Example = "  baseline cache import ./backups --environment lab\n  baseline check --environment lab --offline --topic snmp"
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		collect, _ := cmd.Flags().GetBool("collect")
 		if a.read.Offline && (cmd.Name() == "collect" || collect) {
@@ -133,26 +126,19 @@ func (a *app) root() *cobra.Command {
 	f.StringVar(&a.envFile, "env-file", "", "设备凭据文件")
 	a.read.BindPersistent(root)
 
-	f.StringVarP(&a.config, "settings", "c", "", flagConfig)
+	f.StringVar(&a.config, "settings", "", flagConfig)
 	f.BoolVar(&a.noSettings, "no-settings", false, flagNoSettings)
-	f.StringVarP(&a.source, "source", "s", "", flagSource)
+	f.StringVar(&a.snapshotID, "snapshot", "", "固定配置备份快照 ID")
 	f.StringVarP(&a.policy, "policy", "p", "", flagPolicy)
 	f.Lookup("select").Usage = flagSelect
 	f.BoolVar(&a.quiet, "quiet", false, "隐藏采集与检查进度")
 	f.IntVar(&a.workers, "parallel", 0, flagWorkers)
 	f.BoolVar(&a.json, "json", false, flagJSON)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
-	root.MarkFlagsMutuallyExclusive("source", "live")
-	root.AddCommand(settings.Command(a.runtimeEnv(), settings.Schema[bootstrap.Config]))
-	root.AddCommand(a.remediateCmd(), ncli.RetiredCommand("health", "baseline check"), a.collectionStatus(), a.cacheCmd(), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
-	for _, child := range root.Commands() {
-		switch child.Name() {
-		case "collection", "cache", "collect", "survey":
-			child.GroupID = "data"
-		case "report", "check", "checks", "coverage", "explain", "remediate":
-			child.GroupID = "audit"
-		}
-	}
+	root.MarkFlagsMutuallyExclusive("snapshot", "live")
+	root.AddCommand(settings.Command(a.runtimeEnv(), settings.WithSnapshotIDs(settings.Schema[bootstrap.Config], "snapshot")))
+	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.collectionStatus(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
+	(ncli.Groups{Inspect: []string{"survey", "check", "checks", "coverage", "explain", "report", "recheck", "capabilities"}}).Apply(root)
 	ncli.Configure(root)
 	for _, name := range []string{"select", "exclude"} {
 		flag := f.Lookup(name)
@@ -177,18 +163,32 @@ func (f regionSelectionFlag) GetSlice() []string {
 	return exprs
 }
 
-// load reads the discovered or named baseline.yml and applies the flag
-// overrides.
-func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
+// settings reads tool defaults without opening a configured snapshot.
+func (a *app) settings(ctx context.Context) (bootstrap.Config, error) {
 	c, err := bootstrap.LoadSettings(ctx, a.config, a.env.Environ, a.env.Home, a.noSettings)
+	if a.policy != "" {
+		c.Policy = bootstrap.Policy{Path: a.policy}
+	}
+	return c, err
+}
+
+func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
+	c, err := a.settings(ctx)
 	if err != nil {
 		return c, err
 	}
-	if a.source != "" {
-		c.Source = a.source
+	if a.read.Live {
+		c.Snapshot = ""
 	}
-	if a.policy != "" {
-		c.Policy = bootstrap.Policy{Path: a.policy}
+	if id := cmp.Or(a.snapshotID, c.Snapshot); id != "" {
+		set, err := cachecmd.Pinned(ctx, a.runtimeEnv(), a.read.Environment, c.Environment, id)
+		if err != nil {
+			return c, err
+		}
+		c.Source, c.Environment, c.Snapshot = set.ConfigDir(), set.Manifest.Environment, set.ID
+		if set.Manifest.Kind == "runtime" {
+			c.Source = set.RuntimeDir()
+		}
 	}
 	return c, nil
 }
@@ -199,6 +199,10 @@ func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 	if err != nil {
 		return nil, err
 	}
+	return a.buildLoaded(ctx, c)
+}
+
+func (a *app) buildLoaded(ctx context.Context, c bootstrap.Config) (*bootstrap.App, error) {
 	if a.workers > 0 {
 		c.Workers = a.workers
 	}
@@ -226,7 +230,7 @@ func (a *app) runtimeEnv() nboot.Env {
 }
 
 func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault bool) (*nboot.Environment, error) {
-	if a.source != "" || (a.read.Environment == "" && c.Environment == "" && a.env.Environ["GATEWORK_ENVIRONMENT"] == "" && !a.read.Live && (!discoverDefault || a.noSettings)) {
+	if a.snapshotID != "" || c.Snapshot != "" || (a.read.Environment == "" && c.Environment == "" && a.env.Environ["GATEWORK_ENVIRONMENT"] == "" && !a.read.Live && (!discoverDefault || a.noSettings)) {
 		return nil, nil //nolint:nilnil // Standalone sources run without a network profile.
 	}
 	profile, err := a.runtimeEnv().ReadEnvironment(ctx, a.read.Environment, c.Environment)
@@ -236,16 +240,16 @@ func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault b
 	return profile, err
 }
 
-func (a *app) cacheCmd() *cobra.Command {
-	return cachecmd.Command(func(cmd *cobra.Command) (cachecmd.Scope, error) {
-		if a.read.Live || a.source != "" {
-			return cachecmd.Scope{}, fmt.Errorf("%w: 环境缓存操作与 --live 或 --source 冲突", ncli.ErrUsage)
+func (a *app) cacheCmd(group cachecmd.Factory) *cobra.Command {
+	return group(func(cmd *cobra.Command) (cachecmd.Scope, error) {
+		if a.read.Live || a.snapshotID != "" {
+			return cachecmd.Scope{}, fmt.Errorf("%w: 环境缓存操作与 --live 或 --snapshot 冲突", ncli.ErrUsage)
 		}
-		cfg, err := a.load(cmd.Context())
+		cfg, err := a.settings(cmd.Context())
 		if err != nil {
 			return cachecmd.Scope{}, err
 		}
-		profile, err := a.profile(cmd.Context(), cfg, true)
+		profile, err := a.runtimeEnv().ReadEnvironment(cmd.Context(), a.read.Environment, cfg.Environment)
 		if err != nil {
 			return cachecmd.Scope{}, err
 		}

@@ -27,13 +27,13 @@ func TestLoad(t *testing.T) {
 		inline   bool
 		policyOK bool
 	}{
-		{"policy path relative to the file", "source: ~/backups\npolicy: policy.yml\n",
+		{"policy path relative to the file", "snapshot: reviewed\npolicy: policy.yml\n",
 			func(h string) (string, string) {
 				return filepath.Join(h, "backups"), filepath.Join(h, ".gatework", "policy.yml")
 			}, false, false},
-		{"inline policy", "source: /data/b\npolicy:\n  layers:\n    - name: default\n      disable: [ntp.auth]\n",
+		{"inline policy", "snapshot: reviewed\npolicy:\n  layers:\n    - name: default\n      disable: [ntp.auth]\n",
 			func(string) (string, string) { return "/data/b", "" }, true, true},
-		{"no policy", "source: b\n",
+		{"no policy", "snapshot: reviewed\n",
 			func(h string) (string, string) { return filepath.Join(h, ".gatework", "b"), "" }, false, true},
 	}
 	for _, tt := range tests {
@@ -49,8 +49,8 @@ func TestLoad(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			source, policy := tt.want(home)
-			if c.Source != source || c.Policy.Path != policy || (c.Policy.Inline != nil) != tt.inline {
+			_, policy := tt.want(home)
+			if c.Snapshot != "reviewed" || c.Policy.Path != policy || (c.Policy.Inline != nil) != tt.inline {
 				t.Errorf("config %+v", c)
 			}
 			if tt.policyOK {

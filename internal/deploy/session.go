@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/gatework/netops/capture"
@@ -16,9 +17,10 @@ import (
 // pending remains on disk from before the first send until a successful
 // persistence probe. A process restart never blindly repeats a native block.
 type pending struct {
-	Run      string          `json:"run"`
-	Plan     string          `json:"plan"`
-	Observed evidence.Digest `json:"observed,omitempty"`
+	Run       string          `json:"run"`
+	Plan      string          `json:"plan"`
+	Committed *bool           `json:"committed,omitempty"`
+	Observed  evidence.Digest `json:"observed,omitempty"`
 }
 type stageSession struct {
 	native             Session
@@ -83,11 +85,13 @@ func (s *stageSession) Write(ctx context.Context, c change.Command) error {
 	if err := s.stageEvidence(ctx, k, config, false); err != nil {
 		return errors.Join(err, s.record(ctx))
 	}
+	s.receipt.Observed = s.observed
 	r.ConfigVerified = true
 	if err := s.record(ctx); err != nil {
 		return err
 	}
 	s.pending.Observed = s.observed
+	s.pending.Committed = new(s.committed)
 	if _, err := s.files.WriteJSON(ctx, s.pendingPath(), s.pending); err != nil {
 		return err
 	}
@@ -294,15 +298,7 @@ func (s *stageSession) read(ctx context.Context) (model, error) {
 	// A pre-satisfied change is never saved blindly. With an unresolved
 	// matching run, allow save-only recovery after an exact post-write read.
 	if len(s.receipt.Stages) == 0 {
-		if err := s.probe(ctx, "persisted", nil); err != nil {
-			if s.opt.VerifyOnly || s.pending.Plan == "" || s.pending.Observed != digest {
-				return model{}, err
-			}
-			s.receipt.Problem = ""
-			if err := s.Save(ctx); err != nil {
-				return model{}, err
-			}
-		} else if err := s.finish(ctx); err != nil {
+		if err := s.reconcilePersistence(ctx, digest); err != nil {
 			return model{}, err
 		}
 	} else {
@@ -313,6 +309,47 @@ func (s *stageSession) read(ctx context.Context) (model, error) {
 	}
 	return model{Digest: digest, Satisfied: done}, nil
 }
+
+func (s *stageSession) reconcilePersistence(ctx context.Context, digest evidence.Digest) error {
+	if s.pending.Plan != "" && (!s.pending.Observed.Valid() || s.pending.Observed != digest) {
+		return s.stop("pending write does not match current readback")
+	}
+	probeErr := s.probe(ctx, "persisted", nil)
+	if probeErr == nil {
+		return s.finish(ctx)
+	}
+	if s.opt.VerifyOnly || s.pending.Plan == "" {
+		return probeErr
+	}
+	committed, known, err := s.priorCommit(ctx)
+	if err != nil {
+		return err
+	}
+	if committed || !known {
+		return probeErr
+	}
+	s.receipt.Problem = ""
+	return s.Save(ctx)
+}
+
+// priorCommit recovers the last native acknowledgement for pending records
+// issued before the commit mode was stored alongside the observed fingerprint.
+func (s *stageSession) priorCommit(ctx context.Context) (committed, known bool, err error) {
+	if s.pending.Committed != nil {
+		return *s.pending.Committed, true, nil
+	}
+	var prev DeviceReceipt
+	if err := s.files.ReadJSON(ctx, "runs/"+s.pending.Run+"/devices/"+store.Name(s.d.Device.ID)+".json", 0, &prev); err != nil {
+		return false, false, err
+	}
+	for _, stage := range slices.Backward(prev.Stages) {
+		if ack := stage.Ack; ack.Committed || ack.Accepted > 0 {
+			return ack.Committed, true, nil
+		}
+	}
+	return false, false, nil
+}
+
 func (s *stageSession) prepare(ctx context.Context, config string) error {
 	s.secrets = make(map[string]string)
 	if err := s.probe(ctx, "prepare_persistence", nil); err != nil {
@@ -339,16 +376,14 @@ func (s *stageSession) prepare(ctx context.Context, config string) error {
 }
 
 func (s *stageSession) finish(ctx context.Context) error {
+	if s.pending.Plan != "" && (s.pending.Plan != s.plan || !s.pending.Observed.Valid() || s.pending.Observed != s.observed) {
+		return s.stop("pending write does not match current readback")
+	}
 	s.receipt.Persisted = true
 	if err := s.record(ctx); err != nil {
 		return err
 	}
-	if s.pending.Plan == s.plan {
-		if s.pending.Observed.Valid() && s.pending.Observed == s.observed {
-			if _, err := s.files.WriteJSON(ctx, s.historyPath(), s.pending); err != nil {
-				return err
-			}
-		}
+	if s.pending.Plan != "" {
 		return s.files.Remove(s.pendingPath())
 	}
 	return nil
@@ -356,8 +391,7 @@ func (s *stageSession) finish(ctx context.Context) error {
 
 func (s *stageSession) precheck(ctx context.Context, config string, done bool, digest evidence.Digest) error {
 	s.before = digest
-	err := s.files.ReadJSON(ctx, s.pendingPath(), 4096, &s.pending)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.loadPending(ctx); err != nil {
 		return err
 	}
 	s.checked = true
@@ -399,6 +433,27 @@ func (s *stageSession) precheck(ctx context.Context, config string, done bool, d
 	if !done {
 		if err := s.prepare(ctx, config); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (s *stageSession) loadPending(ctx context.Context) error {
+	err := s.files.ReadJSON(ctx, s.pendingPath(), 4096, &s.pending)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if s.pending.Plan == s.plan && s.pending.Run != "" {
+		s.receipt.PreviousRun = s.pending.Run
+		if s.opt.VerifyOnly && s.pending.Run != s.opt.Origin {
+			// An earlier release did not issue shared execution IDs. A new
+			// apply may explicitly record the pending run that blocked it.
+			var origin DeviceReceipt
+			path := "runs/" + s.opt.Origin + "/devices/" + store.Name(s.d.Device.ID) + ".json"
+			err := s.files.ReadJSON(ctx, path, 0, &origin)
+			if err != nil || origin.PreviousRun != s.pending.Run {
+				return s.stop("pending write belongs to a different execution")
+			}
 		}
 	}
 	return nil

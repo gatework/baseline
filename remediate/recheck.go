@@ -201,6 +201,11 @@ func recheckState(old, now report.Device, c, current report.Check, status report
 			c.Params["endpoints"] = e
 		}
 	}
+	// Older observations can still establish an open deviation. The caller
+	// requires a reviewed definition before accepting its disappearance.
+	if !c.Definition.Valid() {
+		current.Definition = ""
+	}
 	a, err := PolicyFingerprint(old, []report.Check{c})
 	if err != nil {
 		return "insufficient_evidence"
@@ -209,7 +214,7 @@ func recheckState(old, now report.Device, c, current report.Check, status report
 	if err != nil {
 		return "insufficient_evidence"
 	}
-	if a != b || c.Definition.Valid() && c.Definition != current.Definition {
+	if a != b {
 		return "policy_changed"
 	}
 	if !now.Coverage.Complete(current.Requires...) {

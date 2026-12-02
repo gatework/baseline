@@ -32,7 +32,7 @@ func run(t *testing.T, args ...string) (int, string) {
 func runStreams(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code := cli.Run(t.Context(), args, cli.Env{
+	code := runFixtureCLI(t, args, cli.Env{
 		Stdout: &out, Stderr: &errOut, Now: func() time.Time { return time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC) },
 		WriteFile: func(path string, data []byte) error { return os.WriteFile(path, data, 0o600) },
 	})
@@ -41,7 +41,7 @@ func runStreams(t *testing.T, args ...string) (int, string, string) {
 
 func TestRun_check(t *testing.T) {
 	t.Parallel()
-	code, out := run(t, "check", "-c", "", "-s", fixtures, "--select", "LAB1-*", "--fail-on", "high")
+	code, out := run(t, "check", "--settings", "", fixtureBackup, fixtures, "--select", "LAB1-*", "--fail-on", "high")
 	if code != cli.ExitFindings {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -54,7 +54,7 @@ func TestRun_check(t *testing.T) {
 
 func TestRun_checkJSON(t *testing.T) {
 	t.Parallel()
-	code, out := run(t, "check", "-c", "", "-s", fixtures, "-f", "json", "--select", "vendor=cisco_nxos")
+	code, out := run(t, "check", "--settings", "", fixtureBackup, fixtures, "-f", "json", "--select", "vendor=cisco_nxos")
 	if code != cli.ExitOK {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -84,7 +84,7 @@ waivers:
 	if err := os.WriteFile(pol, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out := run(t, "check", "-c", "", "-s", fixtures, "--select", "LAB1-*", "-p", pol, "--fail-on", "low")
+	code, out := run(t, "check", "--settings", "", fixtureBackup, fixtures, "--select", "LAB1-*", "-p", pol, "--fail-on", "low")
 	if code != cli.ExitOK || !strings.Contains(out, "已豁免 1 项") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -93,13 +93,13 @@ waivers:
 func TestRun_surveyAndCoverage(t *testing.T) {
 	t.Parallel()
 	draft := filepath.Join(t.TempDir(), "draft.yml")
-	if code, out := run(t, "survey", "-c", "", "-s", fixtures, "--draft", draft); code != cli.ExitIncomplete {
+	if code, out := run(t, "survey", "--settings", "", fixtureBackup, fixtures, "--draft", draft); code != cli.ExitIncomplete {
 		t.Fatalf("survey exit %d\n%s", code, out)
 	}
-	if code, out := run(t, "check", "-c", "", "-s", fixtures, "-p", draft); code != cli.ExitIncomplete {
+	if code, out := run(t, "check", "--settings", "", fixtureBackup, fixtures, "-p", draft); code != cli.ExitIncomplete {
 		t.Fatalf("draft policy rejected: %d\n%s", code, out)
 	}
-	code, out := run(t, "coverage", "-c", "", "-s", fixtures)
+	code, out := run(t, "coverage", "--settings", "", fixtureBackup, fixtures)
 	if code != cli.ExitIncomplete || !strings.Contains(out, "panos") {
 		t.Fatalf("coverage exit %d\n%s", code, out)
 	}
@@ -107,11 +107,11 @@ func TestRun_surveyAndCoverage(t *testing.T) {
 
 func TestRun_explain(t *testing.T) {
 	t.Parallel()
-	code, out := run(t, "explain", "ntp.servers", "-c", "", "-s", fixtures, "--select", "LAB1-10-SW01")
+	code, out := run(t, "explain", "ntp.servers", "--settings", "", fixtureBackup, fixtures, "--select", "LAB1-10-SW01")
 	if code != cli.ExitOK || !strings.Contains(out, "order") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if code, _ := run(t, "explain", "no.such", "-c", ""); code != cli.ExitError {
+	if code, _ := run(t, "explain", "no.such", "--settings", ""); code != cli.ExitError {
 		t.Errorf("unknown check exit %d", code)
 	}
 }
@@ -134,6 +134,33 @@ func TestRun_helpIsChinese(t *testing.T) {
 	}
 }
 
+func TestCacheOperationsWithDefaultSnapshot(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	profiles := filepath.Join(home, ".gatework", "environments")
+	if err := os.MkdirAll(profiles, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{
+		filepath.Join(profiles, "lab.yml"):               "inventory: devices.yml\n",
+		filepath.Join(profiles, "devices.yml"):           "devices: []\n",
+		filepath.Join(home, ".gatework", "baseline.yml"): "environment: lab\nsnapshot: " + strings.Repeat("a", 64) + "\n",
+	} {
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, diag bytes.Buffer
+	env := cli.Env{Home: home, Stdout: &out, Stderr: &diag}
+	for _, args := range [][]string{{"snapshot", "list", "--json"}, {"cache", "status", "--json"}} {
+		out.Reset()
+		diag.Reset()
+		if code := cli.Run(t.Context(), args, env); code != cli.ExitOK || !json.Valid(out.Bytes()) {
+			t.Fatalf("%v with missing default snapshot: exit %d, stderr %q", args, code, diag.String())
+		}
+	}
+}
+
 func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".gatework", "environments")
@@ -150,7 +177,7 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 	}
 	for _, args := range [][]string{{"check", "--json"}, {"coverage"}, {"survey", "--draft", filepath.Join(home, "draft.yml")}, {"collection", "status", "--json"}} {
 		var out, diag bytes.Buffer
-		code := cli.Run(t.Context(), append(args, "--environment", "lab", "--offline", "--select", "site=north"), cli.Env{Home: home, Stdout: &out, Stderr: &diag, WriteFile: func(string, []byte) error { t.Fatal("incomplete evidence wrote a draft"); return nil }})
+		code := runFixtureCLI(t, append(args, "--environment", "lab", "--offline", "--select", "site=north"), cli.Env{Home: home, Stdout: &out, Stderr: &diag, WriteFile: func(string, []byte) error { t.Fatal("incomplete evidence wrote a draft"); return nil }})
 		if code != cli.ExitIncomplete {
 			t.Fatalf("%s: exit %d: %s", args[0], code, diag.String())
 		}
@@ -190,7 +217,7 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		t.Helper()
 		var out, diag bytes.Buffer
 		flags := []string{"--environment", "lab", "--select", "site=north", "--json"}
-		code := cli.Run(t.Context(), append(flags, args...), cli.Env{Home: home, Stdout: &out, Stderr: &diag, Now: func() time.Time { return obs.RecordedAt.Add(time.Minute) }})
+		code := runFixtureCLI(t, append(flags, args...), cli.Env{Home: home, Stdout: &out, Stderr: &diag, Now: func() time.Time { return obs.RecordedAt.Add(time.Minute) }})
 		if code != cli.ExitOK {
 			t.Fatalf("%v: exit %d, stderr %s stdout %s", args, code, &diag, &out)
 		}

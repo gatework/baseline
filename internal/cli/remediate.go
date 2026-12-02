@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"cmp"
+	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,6 +15,8 @@ import (
 	nboot "github.com/gatework/netops/bootstrap"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
@@ -21,20 +26,16 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
-func (a *app) remediationEnv() nboot.Env {
-	return nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}
-}
-
 func (a *app) remediationState() string {
-	if base := a.remediationEnv().DataDir(); base != "" {
+	if base := a.runtimeEnv().DataDir(); base != "" {
 		return filepath.Join(base, "remediation")
 	}
 	return ""
 }
 
-func (a *app) remediateCmd() *cobra.Command {
-	group := &cobra.Command{Use: "remediate", Short: "生成、审阅、执行与复验配置修复计划"}
-	group.AddCommand(a.repairPlan(), a.repairRecheck(), a.repairShow(), a.repairRun(false), a.repairRun(true), a.repairCapabilities())
+func (a *app) changeCmd() *cobra.Command {
+	group := &cobra.Command{Use: "change", Short: "生成、审阅、执行与复验配置修复计划"}
+	group.AddCommand(a.repairPlan(), a.repairShow(), a.repairRun(false), a.repairRun(true))
 	return group
 }
 
@@ -64,7 +65,7 @@ func (a *app) repairPlan() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&o.report, "report", "", "本次范围对应的检查报告 JSON，省略时重新检查")
 	f.StringVar(&o.targets, "targets", "", "按设备 ID 和检查项提供的修复目标 JSON")
-	f.StringVarP(&o.output, "out", "o", "", "保存计划的目录")
+	f.StringVarP(&o.output, "output", "o", "", "保存计划的目录")
 	f.StringSliceVar(&o.scope.topics, "topic", nil, flagTopic)
 	f.StringSliceVar(&o.scope.checks, "check", nil, "选择检查项，可重复或用逗号分隔")
 	return cmd
@@ -73,9 +74,6 @@ func (a *app) repairPlan() *cobra.Command {
 func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if a.remediationState() == "" {
 		return errors.New("无法定位当前用户的私有数据目录")
-	}
-	if o.output == "" {
-		return errors.New("请用 -o 指定计划目录")
 	}
 	sel, err := ncli.DeviceSelector(cmd)
 	if err != nil {
@@ -93,12 +91,34 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if err != nil {
 		return err
 	}
-	app, err := a.build(cmd.Context())
+	c, err := a.load(cmd.Context())
+	if err != nil {
+		return err
+	}
+	profile, err := a.profile(cmd.Context(), c, c.Source == store.LatestDir(c.BackupDir))
+	if err != nil {
+		return err
+	}
+	if a.workers > 0 {
+		c.Workers = a.workers
+	}
+	app, err := a.buildConfig(cmd.Context(), c, profile)
 	if err != nil {
 		return err
 	}
 	p, err := app.Remediation(cmd.Context(), sel, ids, saved, targets)
 	if err != nil {
+		return runError(err)
+	}
+	environment := c.Environment
+	if profile != nil {
+		environment = profile.Name
+	}
+	endpoint, err := a.repairSSH(cmd.Context(), c, environment, profile)
+	if err != nil {
+		return err
+	}
+	if p, err = p.WithSource(environment, c.Snapshot, endpoint.Port); err != nil {
 		return runError(err)
 	}
 	binding := deploy.BindCredentials(cmd.Context(), p, a.remediationState(), a.env.Environ["GATEWORK_BASELINE_SECRETS"])
@@ -134,9 +154,24 @@ func reviewedScope(file string, ids []assess.RuleID) (*report.Report, []assess.R
 }
 
 func (a *app) repairShow() *cobra.Command {
-	var plan, export string
-	cmd := &cobra.Command{Use: "show", Short: "查看逐设备修复原因、分步脚本和业务验收要求", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		p, err := loadRepair(cmd, plan)
+	var export string
+	cmd := &cobra.Command{Use: "show <ref>", Short: "查看方案或执行记录", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		ref := args[0]
+		if raw, err := hex.DecodeString(ref); err == nil && len(raw) == 16 {
+			if export != "" {
+				return errors.New("--export 需要计划摘要或目录")
+			}
+			r, err := deploy.Show(cmd.Context(), a.remediationState(), ref)
+			if err != nil {
+				return runError(err)
+			}
+			if a.json {
+				return writeResult(cmd, r)
+			}
+			printDeployment(cmd, r)
+			return nil
+		}
+		p, err := a.loadRepair(cmd, ref)
 		if err != nil {
 			return err
 		}
@@ -151,43 +186,63 @@ func (a *app) repairShow() *cobra.Command {
 		printRepairPlan(cmd, p)
 		return nil
 	}}
-	cmd.Flags().StringVar(&plan, "plan", "", "已生成的计划目录")
 	cmd.Flags().StringVar(&export, "export", "", "保存逐设备、逐阶段原生脚本的目录")
 	return cmd
 }
 
-func loadRepair(cmd *cobra.Command, dir string) (remediate.Plan, error) {
-	if dir == "" {
-		return remediate.Plan{}, errors.New("请用 --plan 指定计划目录")
-	}
+func (a *app) loadRepair(cmd *cobra.Command, dir string) (remediate.Plan, error) {
 	sel, err := ncli.DeviceSelector(cmd)
 	if err != nil {
 		return remediate.Plan{}, err
 	}
 	if !sel.Empty() {
-		return remediate.Plan{}, errors.New("计划已固定设备范围，请在 remediate plan 时使用 --select 或 --exclude")
+		return remediate.Plan{}, errors.New("计划已固定设备范围，请在 change plan 时使用 --select 或 --exclude")
+	}
+	if evidence.Digest(dir).Valid() {
+		p, err := repairfile.ByDigest(cmd.Context(), a.remediationState(), dir)
+		return p, runError(err)
 	}
 	p, err := repairfile.Load(cmd.Context(), dir)
 	return p, runError(err)
 }
 
 func (a *app) repairRun(verify bool) *cobra.Command {
-	var dir, confirm, inventory string
-	name, short := "apply", "按已审阅的批次执行并保存设备配置"
+	var confirm, inventory string
+	name, short := "apply <plan>", "按已审阅的批次执行并保存设备配置"
 	if verify {
-		name, short = "verify", "回读设备配置并验证已审阅计划的修复结果"
+		name, short = "verify <attempt>", "回读原执行绑定的设备并核对配置、业务和持久化"
 	}
-	cmd := &cobra.Command{Use: name, Short: short, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		p, err := loadRepair(cmd, dir)
+	cmd := &cobra.Command{Use: name, Short: short, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		ref, origin := args[0], ""
+		if verify {
+			r, err := deploy.Show(cmd.Context(), a.remediationState(), ref)
+			if err != nil {
+				return runError(err)
+			}
+			if r.Operation != "apply" {
+				return errors.New("复验需要原下发的执行 ID")
+			}
+			ref, origin = r.Plan, r.Run
+		}
+		p, err := a.loadRepair(cmd, ref)
 		if err != nil {
 			return err
 		}
-		if !verify && (confirm == "" || confirm != p.Digest) {
+		if !verify && confirm != p.Digest {
 			return errors.New("--confirm 必须与已审阅的完整计划摘要一致")
 		}
-		return a.runRepair(cmd, p, inventory, confirm, verify)
+		// Older exported manifests have an issuance receipt but no private
+		// payload. Store the validated copy before starting an attempt.
+		if !verify && !evidence.Digest(ref).Valid() {
+			if err := repairfile.Issued(cmd.Context(), a.remediationState(), p.Digest); err != nil {
+				return runError(err)
+			}
+			if err := repairfile.Write(cmd.Context(), "", a.remediationState(), p); err != nil {
+				return runError(err)
+			}
+		}
+		return a.runRepair(cmd, p, inventory, confirm, verify, origin)
 	}}
-	cmd.Flags().StringVar(&dir, "plan", "", "已审阅的计划目录")
 	cmd.Flags().StringVar(&inventory, "inventory", "", "授权在线设备清单")
 	if !verify {
 		cmd.Flags().StringVar(&confirm, "confirm", "", "审阅时取得的完整计划摘要")
@@ -195,17 +250,13 @@ func (a *app) repairRun(verify bool) *cobra.Command {
 	return cmd
 }
 
-func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm string, verify bool) error {
+func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm string, verify bool, execution string) error {
 	ctx := cmd.Context()
 	if err := repairfile.Issued(ctx, a.remediationState(), p.Digest); err != nil {
 		return runError(err)
 	}
-	opts := deploy.Options{Confirm: confirm, VerifyOnly: verify, StateDir: a.remediationState(), LeaseDir: a.remediationEnv().SharedDir(nboot.LeaseArea)}
-	if p.HasStages(verify) {
-		if err := a.configureDeploy(cmd, inventory, p, &opts); err != nil {
-			return err
-		}
-	}
+	opts := deploy.Options{Origin: execution, Confirm: confirm, VerifyOnly: verify, StateDir: a.remediationState(), LeaseDir: a.runtimeEnv().SharedDir(nboot.LeaseArea)}
+	opts.Configure = func(opts *deploy.Options) error { return a.configureDeploy(cmd, inventory, p, opts) }
 	result, err := deploy.Run(ctx, p, opts)
 	if a.json {
 		if outputErr := writeResult(cmd, result); outputErr != nil {
@@ -219,14 +270,40 @@ func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm
 
 func (a *app) configureDeploy(cmd *cobra.Command, inventory string, p remediate.Plan, opts *deploy.Options) error {
 	ctx := cmd.Context()
+	if a.read.Offline {
+		return errors.New("在线下发与复验不能使用 --offline")
+	}
+	if a.snapshotID != "" && p.Snapshot != "" && a.snapshotID != p.Snapshot || a.read.Environment != "" && p.Environment != "" && a.read.Environment != p.Environment {
+		return errors.New("当前快照或设备环境与原计划不同")
+	}
+	a.snapshotID, a.read.Environment = cmp.Or(p.Snapshot, a.snapshotID), cmp.Or(p.Environment, a.read.Environment)
 	c, err := a.load(ctx)
 	if err != nil {
 		return err
 	}
-	if inventory != "" {
+	envFile := a.envFile
+	var profile *nboot.Environment
+	if p.Environment != "" {
+		profile, err = a.runtimeEnv().ReadEnvironment(ctx, p.Environment, "")
+		if err != nil {
+			return err
+		}
+		if profile == nil {
+			return errors.New("原设备环境不可用")
+		}
+		c.Inventory = cmp.Or(inventory, profile.Inventory)
+		envFile = cmp.Or(envFile, profile.EnvFile)
+	} else if inventory != "" {
 		c.Inventory = inventory
 	}
-	app, err := a.build(ctx)
+	endpoint, err := a.repairSSH(ctx, c, p.Environment, profile)
+	if err != nil {
+		return err
+	}
+	if endpoint.Port != cmp.Or(p.SSHPort, 22) {
+		return errors.New("当前 SSH 端口与审阅计划不同")
+	}
+	app, err := a.buildLoaded(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -234,7 +311,7 @@ func (a *app) configureDeploy(cmd *cobra.Command, inventory string, p remediate.
 	if err != nil {
 		return runError(err)
 	}
-	open, err := bootstrap.OpenDeploy(ctx, c, a.remediationEnv(), a.envFile, a.noSettings)
+	open, err := bootstrap.OpenDeploy(ctx, c, a.runtimeEnv(), envFile, a.noSettings, endpoint)
 	if err != nil {
 		return runError(err)
 	}
@@ -244,6 +321,26 @@ func (a *app) configureDeploy(cmd *cobra.Command, inventory string, p remediate.
 	opts.Probe = deploy.ProbeCommand(a.env.Environ["GATEWORK_BASELINE_PROBE"])
 	opts.Resolve = deploy.BoundFileResolver(a.env.Environ["GATEWORK_BASELINE_SECRETS"], a.remediationState(), p.Digest)
 	return nil
+}
+
+// repairSSH resolves the same endpoint for fixed snapshots, cached plans and execution.
+func (a *app) repairSSH(ctx context.Context, c bootstrap.Config, environment string, profile *nboot.Environment) (nboot.SSHSettings, error) {
+	settings := nboot.SSHSettings{Port: int(c.SSH.Port), KnownHosts: c.SSH.KnownHosts}
+	if environment != "" && profile == nil {
+		var err error
+		profile, err = a.runtimeEnv().ReadEnvironment(ctx, environment, "")
+		if err != nil {
+			return settings, err
+		}
+		if profile == nil {
+			return settings, errors.New("原设备环境不可用")
+		}
+	}
+	if profile != nil {
+		settings = profile.SSH
+	}
+	settings.Port = cmp.Or(settings.Port, 22)
+	return settings, nil
 }
 
 func (a *app) repairSummary(cmd *cobra.Command, p remediate.Plan, path string) error {
@@ -256,12 +353,16 @@ func (a *app) repairSummary(cmd *cobra.Command, p remediate.Plan, path string) e
 	if a.json {
 		return writeResult(cmd, struct {
 			Digest    string                   `json:"digest"`
-			Directory string                   `json:"directory"`
+			Directory string                   `json:"directory,omitempty"`
 			Devices   int                      `json:"devices"`
 			Waves     int                      `json:"waves"`
 			Actions   map[remediate.Status]int `json:"actions"`
 		}{p.Digest, path, len(p.Devices), len(p.Waves), count})
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "计划 %s\n目录 %s\n设备 %d，批次 %d，可执行 %d，人工 %d，待处理 %d，不适用 %d\n", p.Digest, term.SingleLine(path), len(p.Devices), len(p.Waves), count[remediate.Ready], count[remediate.Manual], count[remediate.Blocked], count[remediate.NotApplicable])
+	fmt.Fprintf(cmd.OutOrStdout(), "计划 %s\n", p.Digest)
+	if path != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "目录 %s\n", term.SingleLine(path))
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "设备 %d，批次 %d，可执行 %d，人工 %d，待处理 %d，不适用 %d\n", len(p.Devices), len(p.Waves), count[remediate.Ready], count[remediate.Manual], count[remediate.Blocked], count[remediate.NotApplicable])
 	return nil
 }

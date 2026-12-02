@@ -38,8 +38,8 @@ func TestAuditOutputFailure(t *testing.T) {
 		{"explain", "ntp.servers"}, {"explain", "ntp.servers", "--json"},
 	} {
 		var diag bytes.Buffer
-		args := append([]string{"--no-settings", "--source", fixtures, "--select", "192.0.2.11"}, cmd...)
-		code := cli.Run(t.Context(), args, cli.Env{Stdout: out, Stderr: &diag})
+		args := append([]string{"--no-settings", fixtureBackup, fixtures, "--select", "192.0.2.11"}, cmd...)
+		code := runFixtureCLI(t, args, cli.Env{Stdout: out, Stderr: &diag})
 		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
 			t.Errorf("%v: exit %d, stderr %q", cmd, code, diag.String())
 		}
@@ -69,7 +69,7 @@ func TestCheckAndStatusAgreeOnChangedBackup(t *testing.T) {
 	}
 	for _, op := range [][]string{{"check", "--check", "service.ssh"}, {"collection", "status"}} {
 		for _, scope := range [][]string{nil, {"--select", d.Mgmt.String()}} {
-			args := append([]string{"--no-settings", "--source", root, "--json"}, op...)
+			args := append([]string{"--no-settings", fixtureBackup, root, "--json"}, op...)
 			code, data := run(t, append(args, scope...)...)
 			var o backup.Observations
 			if op[0] == "check" {
@@ -108,7 +108,7 @@ func TestSingleDeviceScopeAndSourceHealth(t *testing.T) {
 	}{
 		{"lab1-10-sw01", 0, 1, 0, true}, {"192.0.2.99", cli.ExitIncomplete, 0, 1, false},
 	} {
-		code, data := run(t, "check", "--no-settings", "-s", fixtures, "--select", tc.device, "--topic", "SNMP", "--check", "snmp.default_community", "--json")
+		code, data := run(t, "check", "--no-settings", fixtureBackup, fixtures, "--select", tc.device, "--topic", "SNMP", "--check", "snmp.default_community", "--json")
 		var v struct {
 			report.Report
 			Summary report.Summary
@@ -137,7 +137,7 @@ func TestValidationBeforeOnline(t *testing.T) {
 
 func TestDefaultAndDetailedReport(t *testing.T) {
 	t.Parallel()
-	base := []string{"check", "--no-settings", "-s", fixtures}
+	base := []string{"check", "--no-settings", fixtureBackup, fixtures}
 	code, out := run(t, base...)
 	if code != cli.ExitIncomplete || strings.Contains(out, "未豁免问题（显示") || !strings.Contains(out, "检查项通过率") || strings.Count(out, "备份文件缺失") != 1 || strings.Contains(out, "LAB9-GONE") {
 		t.Fatal(code, out)
@@ -158,7 +158,7 @@ func TestPartialExcelIncludesEveryFinding(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "audit.xlsx")
 	var out, diag bytes.Buffer
-	code := cli.Run(t.Context(), []string{"check", "--no-settings", "-s", fixtures, "--json", "--export", path, "--limit", "1"}, cli.Env{Stdout: &out, Stderr: &diag})
+	code := runFixtureCLI(t, []string{"check", "--no-settings", fixtureBackup, fixtures, "--json", "--export", path, "--limit", "1"}, cli.Env{Stdout: &out, Stderr: &diag})
 	var v struct {
 		Devices []report.Device
 		Summary report.Summary
@@ -185,8 +185,8 @@ func TestDeviceAmbiguityAndMissingEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	args := []string{"check", "--no-settings", "-s", dir, "--select", "sw", "--check", "snmp.default_community"}
-	code, out := run(t, "explain", "snmp.default_community", "--no-settings", "-s", dir, "--select", "hostname=SW")
+	args := []string{"check", "--no-settings", fixtureBackup, dir, "--select", "sw", "--check", "snmp.default_community"}
+	code, out := run(t, "explain", "snmp.default_community", "--no-settings", fixtureBackup, dir, "--select", "hostname=SW")
 	if code != cli.ExitError || !strings.Contains(out, "多台设备") {
 		t.Fatal(code, out)
 	}

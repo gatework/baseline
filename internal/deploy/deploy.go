@@ -5,10 +5,9 @@ package deploy
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/lease"
 	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/rollout"
@@ -59,11 +59,13 @@ type AssessFunc func(context.Context, remediate.DevicePlan, string) (Assessment,
 
 // Options are operator-owned services, outside the reviewed plan.
 type Options struct {
+	Configure      func(*Options) error // resolves live services after the durable binding
 	CheckCommunity func(context.Context, device.Device, secret.Secret) error
 	LeaseDir       string
 	StateDir       string
 	Confirm        string
 	VerifyOnly     bool
+	Origin         string // original execution selected for read-only reconciliation
 	Open           OpenSession
 	Assess         AssessFunc
 	Probe          ProbeFunc
@@ -74,13 +76,19 @@ type Options struct {
 type Report struct {
 	Actions    map[remediate.Status]int  `json:"action_counts"`
 	Plan       string                    `json:"plan"`
-	Run        string                    `json:"run"`
+	Run        string                    `json:"execution_id"`
+	Origin     string                    `json:"source_execution_id,omitempty"`
+	Operation  string                    `json:"operation"`
+	Records    []apply.Record            `json:"records,omitempty"`
+	Failure    failure.Code              `json:"failure,omitempty"`
+	Status     string                    `json:"status"`
 	Deployment ops.DeployReport          `json:"deployment"`
 	Devices    map[string]*DeviceReceipt `json:"devices"`
 }
 
 // DeviceReceipt attaches evidence to individual native configuration stages.
 type DeviceReceipt struct {
+	Observed         evidence.Digest        `json:"observed,omitempty"`
 	Restored         bool                   `json:"restored,omitempty"`
 	Actions          map[int]*ActionReceipt `json:"actions,omitempty"`
 	BusinessRequired bool                   `json:"business_required"`
@@ -138,11 +146,57 @@ func (o operation) Render(model) (change.Script, error) {
 
 // Run validates the manifest and uses the reviewed waves and devices verbatim.
 // VerifyOnly collects fresh evidence without issuing configuration or save commands.
-func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
-	r := Report{Plan: p.Digest, Run: rand.Text(), Devices: make(map[string]*DeviceReceipt)}
+func Run(ctx context.Context, p remediate.Plan, opt Options) (r Report, resultErr error) {
+	r = Report{Plan: p.Digest, Origin: opt.Origin, Operation: "apply", Devices: make(map[string]*DeviceReceipt)}
 	if err := p.Validate(); err != nil {
 		return r, err
 	}
+	if opt.VerifyOnly {
+		r.Operation = "verify"
+		if opt.Origin == "" {
+			return r, errors.New("deploy: verification requires an apply attempt")
+		}
+	} else if opt.Confirm != p.Digest {
+		return r, errors.New("deploy: confirmation does not match reviewed plan")
+	}
+	if opt.StateDir == "" {
+		return r, errors.New("deploy: missing private state directory")
+	}
+	if opt.Origin != "" {
+		origin, err := Show(ctx, opt.StateDir, opt.Origin)
+		if err != nil {
+			return r, err
+		}
+		if !opt.VerifyOnly || origin.Plan != p.Digest || origin.Operation != "apply" {
+			return r, errors.New("deploy: source execution is not an apply of this plan")
+		}
+	}
+	files, err := store.Open(opt.StateDir)
+	if err != nil {
+		return r, err
+	}
+	j, err := journal.StartAttempt(ctx, files.Root(), p.Digest)
+	if err != nil {
+		return r, err
+	}
+	r.Run, r.Status = j.ID, "running"
+	path := "runs/" + r.Run + "/report.json"
+	if _, err := files.WriteJSON(ctx, path, r); err != nil {
+		return r, err
+	}
+	defer func() {
+		r.Status = "complete"
+		if resultErr != nil {
+			r.Status = "incomplete"
+			r.Failure = failure.Primary(resultErr)
+		}
+		_, err := files.WriteJSON(context.WithoutCancel(ctx), path, r)
+		resultErr = errors.Join(resultErr, err)
+	}()
+	return execute(ctx, p, opt, r, files, j)
+}
+
+func execute(ctx context.Context, p remediate.Plan, opt Options, r Report, files *store.Store, j *journal.Attempt) (Report, error) {
 	r.Actions = make(map[remediate.Status]int)
 	for _, d := range p.Devices {
 		for _, a := range d.Actions {
@@ -155,19 +209,13 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 		}
 		return r, nil
 	}
-	if !opt.VerifyOnly && opt.Confirm != p.Digest {
-		return r, errors.New("deploy: confirmation does not match reviewed plan")
+	if opt.Configure != nil {
+		if err := opt.Configure(&opt); err != nil {
+			return r, err
+		}
 	}
-	if opt.Assess == nil || opt.StateDir == "" {
-		return r, errors.New("deploy: missing assessment or private state directory")
-	}
-	files, err := store.Open(opt.StateDir)
-	if err != nil {
-		return r, err
-	}
-	j, err := journal.Open(filepath.Join(files.Root(), "journal"), nil)
-	if err != nil {
-		return r, err
+	if opt.Assess == nil {
+		return r, errors.New("deploy: missing assessment")
 	}
 	ls, err := leasefile.Open(cmp.Or(opt.LeaseDir, files.Root()))
 	if err != nil {
@@ -206,11 +254,62 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 		return r, err
 	}
 	r.Deployment, err = ops.Deploy(ctx, req)
-	_, saveErr := files.WriteJSON(context.WithoutCancel(ctx), "runs/"+r.Run+"/report.json", r)
 	if err == nil && !r.Deployment.Succeeded() {
 		err = errors.New("deploy: verification or deployment incomplete")
+		for _, wave := range r.Deployment.Waves {
+			if slices.ContainsFunc(wave.Outcomes, func(o ops.Outcome) bool {
+				return o.Record.Unconfirmed || o.Record.Status == apply.StatusUncertain || slices.Contains(o.Codes, failure.CodeUnconfirmed)
+			}) {
+				return r, failure.Wrap(failure.CodeUnconfirmed, "deploy", err)
+			}
+		}
 	}
-	return r, errors.Join(err, saveErr)
+	return r, err
+}
+
+// Show reads the original attempt, including the most recent device evidence
+// if the process stopped before it could publish the final wave report.
+func Show(ctx context.Context, root, id string) (Report, error) {
+	attempt, err := journal.OpenAttempt(ctx, root, id)
+	if err != nil {
+		return Report{}, err
+	}
+	files, err := store.OpenExisting(root)
+	if err != nil {
+		return Report{}, err
+	}
+	var r Report
+	if err := files.ReadJSON(ctx, "runs/"+id+"/report.json", 0, &r); errors.Is(err, store.ErrNotFound) {
+		return Report{Run: attempt.ID, Plan: attempt.Plan, Status: "incomplete"}, nil
+	} else if err != nil {
+		return r, err
+	}
+	if r.Plan != attempt.Plan || r.Run != attempt.ID {
+		return r, errors.New("deploy: invalid attempt binding")
+	}
+	r.Records, err = attempt.Records(ctx, attempt.Plan)
+	if err != nil {
+		return r, err
+	}
+	if r.Devices == nil {
+		r.Devices = make(map[string]*DeviceReceipt)
+	}
+	for _, rec := range r.Records {
+		if rec.Identity.PlanID != attempt.Plan {
+			return r, errors.New("deploy: invalid device record binding")
+		}
+		var d DeviceReceipt
+		id := rec.Identity.Device.ID
+		err := files.ReadJSON(ctx, "runs/"+r.Run+"/devices/"+store.Name(id)+".json", 0, &d)
+		if err == nil {
+			if r.Status == "running" || r.Devices[id] == nil {
+				r.Devices[id] = &d
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return r, err
+		}
+	}
+	return r, nil
 }
 
 type batchDialer struct {
@@ -228,7 +327,7 @@ func (b *batchDialer) Open(ctx context.Context, d device.Device, fn func(context
 	return b.open.Open(ctx, d, func(ctx context.Context, session Session) error {
 		s := b.devices[d.ID]
 		s.native = session
-		return fn(ctx, s)
+		return errors.Join(fn(ctx, s), s.record(ctx))
 	})
 }
 
@@ -249,7 +348,7 @@ func (b *batchDialer) addPlans(p remediate.Plan, opt Options, r Report, files *s
 		s := &stageSession{opt: opt, d: d, steps: steps, plan: p.Digest, files: files, run: r.Run, receipt: &DeviceReceipt{Actions: make(map[int]*ActionReceipt)}}
 		r.Devices[d.Device.ID] = s.receipt
 		b.devices[d.Device.ID] = s
-		target, err := change.NewPlan(change.Meta{ID: r.Run + "-" + store.Name(d.Device.ID), Created: time.Now().UTC()}, d.Device, model{Digest: s.baseline()},
+		target, err := change.NewPlan(change.Meta{ID: p.Digest, Created: time.Now().UTC()}, d.Device, model{Digest: s.baseline()},
 			operation{p.Digest, d.Device.ID, steps}, func(m model) evidence.Digest { return m.Digest })
 		if err != nil {
 			return err

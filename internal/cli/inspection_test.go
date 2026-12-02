@@ -24,7 +24,7 @@ import (
 func TestSelectedReceiptAndUsage(t *testing.T) {
 	t.Parallel()
 	for _, command := range []string{"check", "coverage", "survey"} {
-		code, out, _ := runStreams(t, command, "--source", fixtures, "--select", "192.0.2.99", "--json")
+		code, out, _ := runStreams(t, command, fixtureBackup, fixtures, "--select", "192.0.2.99", "--json")
 		var doc struct {
 			Freshness []struct{ Source, Status, SHA256 string }
 			Result    struct {
@@ -41,7 +41,7 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 		if code != cli.ExitIncomplete || c.Selected != 1 || c.Available != 0 || c.Missing != 1 {
 			t.Errorf("%s: code %d, source %+v", command, code, c)
 		}
-		code, out, errText := runStreams(t, command, "--source", fixtures, "--select", "region=absent", "--json")
+		code, out, errText := runStreams(t, command, fixtureBackup, fixtures, "--select", "region=absent", "--json")
 		if code != cli.ExitIncomplete || out != "" || !strings.Contains(errText, "没有匹配") {
 			t.Errorf("%s: empty selection: %d %q %q", command, code, out, errText)
 		}
@@ -50,11 +50,11 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 	if err := os.WriteFile(path, []byte("layers: [{name: sample, checks: {ntp.servers: {params: {order: typo}}}}]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errs := runStreams(t, "check", "--source", fixtures, "--policy", path, "--select", "192.0.2.99", "--json")
+	code, out, errs := runStreams(t, "check", fixtureBackup, fixtures, "--policy", path, "--select", "192.0.2.99", "--json")
 	if code != cli.ExitUsage || out != "" || !strings.Contains(errs, "ntp.servers") || !strings.Contains(errs, "order") {
 		t.Fatalf("invalid policy: %d %q %q", code, out, errs)
 	}
-	code, out, errs = runStreams(t, "survey", "--source", fixtures, "--draft", "-", "--select", "region=lab")
+	code, out, errs = runStreams(t, "survey", fixtureBackup, fixtures, "--draft", "-", "--select", "region=lab")
 	var draft struct{ Layers []any }
 	if err := yaml.Unmarshal([]byte(out), &draft); code != cli.ExitIncomplete || err != nil || len(draft.Layers) == 0 {
 		t.Fatalf("draft stdout: %d %v %s", code, err, errs)
@@ -74,7 +74,7 @@ func TestExplainSavedReportMasksSecrets(t *testing.T) {
 	if err := os.WriteFile(pol, []byte(policy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errText := runStreams(t, "check", "--source", dir, "--policy", pol, "--json")
+	code, out, errText := runStreams(t, "check", fixtureBackup, dir, "--policy", pol, "--json")
 	if code != cli.ExitOK || strings.Contains(out+errText, secret) {
 		t.Fatalf("check exit %d or unmasked value", code)
 	}
@@ -89,7 +89,7 @@ func TestExplainSavedReportMasksSecrets(t *testing.T) {
 	if err := os.WriteFile(saved, []byte(out), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errText = runStreams(t, "explain", "snmp.default_community", "--source", filepath.Join(dir, "absent"), "--policy", filepath.Join(dir, "absent.yml"), "--device", "LAB1-SW01", "--report", saved, "--json")
+	code, out, errText = runStreams(t, "explain", "snmp.default_community", "--snapshot", "missing", "--policy", filepath.Join(dir, "absent.yml"), "--device", "LAB1-SW01", "--report", saved, "--json")
 	if code != cli.ExitOK || strings.Contains(out+errText, secret) {
 		t.Fatalf("saved explain exit %d or unmasked value", code)
 	}
@@ -204,7 +204,7 @@ func TestExplainKnownViolationWithPartialConfiguration(t *testing.T) {
 		{"LAB-SW", "nac.dot1x", cli.ExitOK, 1, 0},
 		{"LAB-CN", "line.vty_ssh_only", cli.ExitIncomplete, 6, 2},
 	} {
-		code, out, errs := runStreams(t, "--no-settings", "explain", tc.rule, "--source", dir, "--device", tc.device, "--json")
+		code, out, errs := runStreams(t, "--no-settings", "explain", tc.rule, fixtureBackup, dir, "--device", tc.device, "--json")
 		var doc struct {
 			Result struct {
 				Status   report.Status
@@ -225,7 +225,7 @@ func TestExplainKnownViolationWithPartialConfiguration(t *testing.T) {
 			t.Errorf("%s: missing issue on line %d", tc.rule, tc.issueLine)
 		}
 	}
-	code, out, errs := runStreams(t, "check", "--no-settings", "-s", dir, "--select", "LAB-CN", "--check", "line.vty_ssh_only,text.comware.password_recovery")
+	code, out, errs := runStreams(t, "check", "--no-settings", fixtureBackup, dir, "--select", "LAB-CN", "--check", "line.vty_ssh_only,text.comware.password_recovery")
 	if code != cli.ExitIncomplete || !strings.Contains(out, "不适用 1") || !strings.Contains(out, "已确认不合规且检查不完整的设备 1 台") {
 		t.Fatalf("partial finding and unrelated unsupported rule: exit %d, stdout %q, stderr %q", code, out, errs)
 	}
@@ -271,7 +271,7 @@ func TestWiredDeploymentScope(t *testing.T) {
 				"plan.json": `{"selected":[{"host":"192.0.2.1","name":"LAB-SW","vendor":"cisco_nxos","backup_filename":"nx.txt"}]}`,
 				"nx.txt":    tc.config,
 			}
-			args := []string{"--no-settings", "check", "-s", dir, "--json"}
+			args := []string{"--no-settings", "check", fixtureBackup, dir, "--json"}
 			if tc.policy != "" {
 				files["policy.yml"] = "layers: [{name: lab, " + tc.policy + "}]"
 				args = append(args, "-p", filepath.Join(dir, "policy.yml"))
@@ -336,7 +336,7 @@ func TestSNMPVersionsWithDisabledRule(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, snapshot, _ := runStreams(t, "--no-settings", "check", "-s", dir, "-p", filepath.Join(dir, "policy.yml"), "--json")
+			_, snapshot, _ := runStreams(t, "--no-settings", "check", fixtureBackup, dir, "-p", filepath.Join(dir, "policy.yml"), "--json")
 			saved := filepath.Join(t.TempDir(), "report.json")
 			if err := os.WriteFile(saved, []byte(snapshot), 0o600); err != nil {
 				t.Fatal(err)

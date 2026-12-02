@@ -7,7 +7,10 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/gatework/expect/record"
+	ncboot "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/connector"
+	"github.com/gatework/net-connector/transport/ssh"
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/config"
@@ -23,7 +26,7 @@ import (
 
 // OpenDeploy assembles the write transport using current inventory and strict
 // host identity checks. Plan metadata alone never authorizes a connection.
-func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, disabled bool) (deploy.OpenSession, error) {
+func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, disabled bool, settings nboot.SSHSettings) (deploy.OpenSession, error) {
 	var out deploy.OpenSession
 	if c.Inventory == "" {
 		return out, errors.New("deploy: current inventory required")
@@ -40,7 +43,11 @@ func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, di
 	for _, d := range targets {
 		inv[d.ID] = d.Normalize()
 	}
-	dial, err := deviceDialer(ctx, c, env, envFile, disabled, connector.IdentityEnforce)
+	creds, err := env.LoadCredentials(ctx, c.settingsPath, envFile, disabled)
+	if err != nil {
+		return out, err
+	}
+	dial, err := ncboot.SSH(ssh.Options{HostKeys: ssh.Strict, KnownHosts: settings.KnownHosts, Jump: settings.Jump, Timeout: settings.LoginTimeout, Legacy: settings.Legacy}, settings.ConnectRetries, connector.Options{Port: settings.Port, Timeout: settings.CommandTimeout, Identity: connector.IdentityEnforce, Recorder: record.Disabled()}, creds)
 	if err != nil {
 		return out, err
 	}

@@ -19,29 +19,16 @@ type RecoveryPlan struct {
 	Commands []change.Command `json:"commands"`
 }
 
-func (s *stageSession) historyPath() string {
-	return "observations/" + s.plan + "/" + store.Name(s.d.Device.ID) + ".json"
-}
-
 // recovery consults the original native stage acknowledgements and a fresh
 // read. The boundary has to cover every completed or attempted stage.
 func (s *stageSession) recovery(ctx context.Context) error {
-	last := s.pending
-	if last.Plan == "" {
-		err := s.files.ReadJSON(ctx, s.historyPath(), 4096, &last)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
+	origin := s.opt.Origin
+	if s.pending.Plan == s.plan && s.pending.Run != "" {
+		origin = s.pending.Run
 	}
-	if last.Plan != s.plan || last.Run == "" {
-		return nil
-	}
-	s.receipt.PreviousRun = last.Run
+	s.receipt.PreviousRun = origin
 	var prev DeviceReceipt
-	path := "runs/" + last.Run + "/devices/" + store.Name(s.d.Device.ID) + ".json"
+	path := "runs/" + origin + "/devices/" + store.Name(s.d.Device.ID) + ".json"
 	err := s.files.ReadJSON(ctx, path, 0, &prev)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
@@ -50,10 +37,16 @@ func (s *stageSession) recovery(ctx context.Context) error {
 		return err
 	}
 	s.receipt.PreviousStages = slices.Clone(prev.Stages)
-	if !last.Observed.Valid() || last.Observed != s.observed || len(prev.Stages) == 0 {
+	observed := prev.Observed
+	if s.pending.Run == origin {
+		// A started stage invalidates the previous boundary, including the
+		// window after a write and before its new readback.
+		observed = s.pending.Observed
+	}
+	if !observed.Valid() || observed != s.observed || len(prev.Stages) == 0 {
 		return nil
 	}
-	recovery := RecoveryPlan{FromRun: last.Run, Before: last.Observed, Restore: s.baseline()}
+	recovery := RecoveryPlan{FromRun: origin, Before: observed, Restore: s.baseline()}
 	for _, pr := range slices.Backward(prev.Stages) {
 		if pr.Action < 0 || pr.Action >= len(s.d.Actions) {
 			return errors.New("deploy: invalid historic action")

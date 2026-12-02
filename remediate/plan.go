@@ -120,10 +120,13 @@ type DevicePlan struct {
 
 // Plan is a review artifact. Digest covers the full device set, scripts, targets and waves.
 type Plan struct {
-	Schema  int          `json:"schema"`
-	Digest  string       `json:"digest"`
-	Devices []DevicePlan `json:"devices"`
-	Waves   [][]string   `json:"waves"`
+	Schema      int          `json:"schema"`
+	Digest      string       `json:"digest"`
+	Snapshot    string       `json:"snapshot,omitempty"`
+	Environment string       `json:"environment,omitempty"`
+	SSHPort     int          `json:"ssh_port,omitempty"`
+	Devices     []DevicePlan `json:"devices"`
+	Waves       [][]string   `json:"waves"`
 }
 
 // RenderInput is fresh, in-memory evidence for a single resource. Params contains
@@ -171,7 +174,7 @@ func (p Plan) HasStages(includeManual bool) bool {
 // Validate checks integrity, executable stages and exact, nonduplicated wave membership.
 func (p Plan) Validate() error {
 	sum, err := p.checksum()
-	if err != nil || p.Schema != 1 || sum != p.Digest {
+	if err != nil || p.Schema != 1 || sum != p.Digest || p.SSHPort < 0 || p.SSHPort > 65535 {
 		return fmt.Errorf("%w: schema or digest", ErrInvalid)
 	}
 	seen := map[string]bool{}
@@ -208,6 +211,24 @@ func (p Plan) Validate() error {
 		return fmt.Errorf("%w: wave membership or order", ErrInvalid)
 	}
 	return nil
+}
+
+// WithSource binds an environment and its optional immutable backup set to
+// the already-reviewed actions. This preserves the peer evidence used at planning.
+func (p Plan) WithSource(environment, snapshot string, port int) (Plan, error) {
+	if err := p.Validate(); err != nil {
+		return Plan{}, err
+	}
+	if snapshot != "" && (!evidence.Digest(snapshot).Valid() || environment == "") {
+		return Plan{}, errors.New("remediate: invalid snapshot binding")
+	}
+	if port < 1 || port > 65535 {
+		return Plan{}, errors.New("remediate: invalid SSH port")
+	}
+	p.Environment, p.Snapshot, p.SSHPort = environment, snapshot, port
+	var err error
+	p.Digest, err = p.checksum()
+	return p, err
 }
 
 func (p Plan) checksum() (string, error) {

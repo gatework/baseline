@@ -1,0 +1,72 @@
+package cli_test
+
+import (
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/gatework/baseline/internal/cli"
+	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/store/snapshot"
+)
+
+// fixtureBackup marks a source to import before exercising a CLI command.
+const fixtureBackup = "<backup fixture>"
+
+func runFixtureCLI(t *testing.T, args []string, env cli.Env) int {
+	t.Helper()
+	idx := slices.Index(args, fixtureBackup)
+	if idx < 0 {
+		return cli.Run(t.Context(), args, env)
+	}
+	src := args[idx+1]
+	if env.Home == "" {
+		env.Home = t.TempDir()
+	}
+	hosts, err := snapshot.List(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ds []device.Device
+	if len(hosts) > 0 {
+		for _, dir := range hosts {
+			ds = append(ds, device.Device{Mgmt: netip.MustParseAddr(filepath.Base(dir)), Platform: "cisco_nxos"})
+		}
+	} else {
+		dir, err := backup.Open(t.Context(), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range dir.Records() {
+			d := r.Device()
+			ds = append(ds, d)
+		}
+	}
+	inv, _ := device.New(ds)
+	conf := filepath.Join(env.Home, ".gatework", "environments")
+	if err = os.MkdirAll(conf, 0700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := yaml.Marshal(inventory.File{Devices: inv.All()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(conf, "devices.yml"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(conf, "fixture.yml"), []byte("inventory: devices.yml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, set, err := snapshot.ImportSet(t.Context(), filepath.Join(env.Home, ".local", "share", "gatework", "cache", "fixture"), "fixture", inv, src, false)
+	if set == nil {
+		t.Fatal(err)
+	}
+	args = slices.Replace(slices.Clone(args), idx, idx+2, "--environment", "fixture", "--snapshot", set.ID)
+	return cli.Run(t.Context(), args, env)
+}
