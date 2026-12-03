@@ -65,13 +65,16 @@ type app struct {
 }
 
 // Run executes the command line args and returns the exit code.
-func Run(ctx context.Context, args []string, env Env) int {
+func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
 	if env.WriteFile == nil {
 		env.WriteFile = func(path string, data []byte) error { _, err := disk.WriteFile(ctx, path, data); return err }
 	}
+	output := term.NewCommandOutput(env.Stdout)
+	defer output.Finish(&exitCode)
+	env.Stdout = output
 	a := &app{env: env}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return fmt.Errorf("%w: %w", ncli.ErrUsage, err) })

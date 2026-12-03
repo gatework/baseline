@@ -3,6 +3,7 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -19,6 +20,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/archive"
 	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/store/environment"
 )
 
 const fixtures = "../../testdata/backup"
@@ -241,6 +243,32 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		!result.Devices[0].Source.Cached || !result.Evidence.Newest.Equal(obs.RecordedAt) || result.Evidence.Counts.Available != 1 {
 		t.Fatalf("archived deployment and port evidence: %+v", result)
 	}
+	var assessment struct {
+		Result struct {
+			Collection struct {
+				ID string `json:"collection_id"`
+			} `json:"collection"`
+		}
+	}
+	if err := json.Unmarshal(execute("check", "--collect", "--max-age", "5m", "--check", "nac.dot1x,nac.ports"), &assessment); err != nil {
+		t.Fatal(err)
+	}
+	path, err := environment.Path(env.DataRoot(), "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = environment.Read(t.Context(), path, func(db *sql.DB) error {
+		var status string
+		err := db.QueryRowContext(t.Context(), `SELECT f.status FROM v1_findings f JOIN v1_observations o USING(collection_id,device_key,observation_id) WHERE f.collection_id=? AND f.rule=?`, assessment.Result.Collection.ID, "nac.dot1x").Scan(&status)
+		if err == nil && status != "fail" {
+			t.Fatalf("stored NAC assessment: %s", status)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var batch struct {
 		Result struct {
 			Receipts []backup.FileReceipt

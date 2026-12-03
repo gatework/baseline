@@ -63,6 +63,9 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 		}
 	}
 	app, result, err := bootstrap.Collect(cmd.Context(), c, a.runtimeEnv(), profile, a.envFile, a.noSettings, sel, a.env.Now(), progress.collectionEvents())
+	if result.ID != "" {
+		result.Environment = a.runtimeEnv().EnvironmentName(profile)
+	}
 	return app, result, err
 }
 

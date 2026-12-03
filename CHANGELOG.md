@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## v0.13.0（2026-12-03）
+
+- check --collect 将规则结果、适用性与配置证据登记到环境数据库。
+- 公开检查与变更生命周期的操作目录，支持共享环境的离线回放。
+
 ## v0.12.0（2026-12-03）
 
 - 修复计划使用 `change --plan`、`--show REF`、`--apply PLAN_ID --confirm PLAN_ID` 和 `--verify ATTEMPT`。执行前须提供两个匹配的完整摘要。导出目录仍可用 `--show` 审阅。

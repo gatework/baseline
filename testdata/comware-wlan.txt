@@ -30,3 +30,4 @@ wlan ap lab-ap model radio-model
   service-template fallback
   service-template active
 #
+return

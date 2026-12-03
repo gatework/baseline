@@ -88,7 +88,7 @@ func TestPinnedMembershipAndExitCodes(t *testing.T) {
 		return out.Bytes()
 	}
 	// An unrequested large command body can be absent. Its pinned receipt still binds the selected configuration.
-	if err := os.Remove(filepath.Join(set.RuntimeDir(), host.String(), "01-show-clock.output")); err != nil {
+	if err := os.Remove(filepath.Join(set.RuntimeDir(), host.String(), "01-show-clock.txt")); err != nil {
 		t.Fatal(err)
 	}
 	var status struct {

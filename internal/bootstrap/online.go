@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"maps"
 
+	"github.com/gatework/netops/store/environment"
+
 	"time"
 
 	"github.com/gatework/expect/record"
@@ -31,14 +33,17 @@ import (
 
 // Collection identifies a replayable batch and its unsuccessful targets.
 type Collection struct {
-	Receipts []backup.FileReceipt `json:"receipts,omitempty"`
-	Path     string               `json:"path"`
-	Latest   string               `json:"latest,omitempty"`
-	Failed   []string             `json:"failed,omitempty"`
+	Environment string               `json:"environment,omitempty"`
+	ID          string               `json:"collection_id,omitempty"`
+	Receipts    []backup.FileReceipt `json:"receipts,omitempty"`
+	Path        string               `json:"path"`
+	Latest      string               `json:"latest,omitempty"`
+	Failed      []string             `json:"failed,omitempty"`
 }
 
 // CollectionEvents reports batch creation and device lifecycle to the caller.
 type CollectionEvents struct {
+	publish  func(context.Context, string) (string, error)
 	Batch    func(path string, total int)
 	Started  func(device.Device)
 	Finished func(device.Device, bool)
@@ -46,6 +51,12 @@ type CollectionEvents struct {
 
 // Collect wires the SSH running-config reader and builds a new offline check application.
 func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Environment, envFile string, disabled bool, sel device.Selector, now time.Time, events CollectionEvents) (*App, Collection, error) {
+	if root := env.DataRoot(); root != "" {
+		wallStart := time.Now()
+		events.publish = func(end context.Context, dir string) (string, error) {
+			return environment.PublishBackup(end, root, env.EnvironmentName(profile), "baseline", dir, now, now.Add(time.Since(wallStart)))
+		}
+	}
 	if profile != nil {
 		c.Inventory = profile.Inventory
 		configs, err := ncboot.OpenConfigurations(ctx, env, *profile)
@@ -206,7 +217,12 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 		}
 		result.Receipts = append(result.Receipts, r)
 	}
-	err = backup.Finish(context.WithoutCancel(ctx), files.Store, result.Receipts)
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	err = backup.Finish(persist, files.Store, result.Receipts)
+	if err == nil && events.publish != nil {
+		result.ID, err = events.publish(persist, files.Root())
+	}
 	if err = errors.Join(ctx.Err(), runErr, err); err != nil {
 		return nil, result, err
 	}

@@ -113,7 +113,7 @@ func (d *Dir) readRuntimeMember(ctx context.Context, m snapshot.Member) (string,
 	if err != nil {
 		return "", src, err
 	}
-	src.File = filepath.Join(host, fmt.Sprintf("%02d-%s.output", position, strings.ReplaceAll(config.Command, " ", "-")))
+	src.File = filepath.Join(host, filepath.Base(snapshot.BodyPath(filepath.Join(d.pinned.RuntimeDir(), host, fmt.Sprintf("%02d-%s.json", position, strings.ReplaceAll(config.Command, " ", "-"))))))
 	src.Status, src.Reason = backup.StatusAvailable, ""
 	src.CapturedAt, src.Bytes, src.Digest = config.RecordedAt, int64(len(text)), evidence.DigestString(text)
 	return text, src, nil
@@ -188,7 +188,7 @@ func (d *Dir) snapshotTarget(ctx context.Context, dir string) workflow.Target {
 		selected = sc
 		t.Device.Name = cmp.Or(name, t.Device.Name)
 		t.Source = report.Source{
-			File:       filepath.Join(filepath.Base(dir), strings.TrimSuffix(entry.Name(), ".json")+".output"),
+			File:       filepath.Join(filepath.Base(dir), filepath.Base(snapshot.BodyPath(filepath.Join(dir, entry.Name())))),
 			CapturedAt: sc.RecordedAt, Status: backup.StatusAvailable,
 		}
 	}

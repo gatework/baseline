@@ -105,7 +105,7 @@ func TestSnapshotSelection(t *testing.T) {
 	writeCapture(t, root, "192.0.2.4", runtime)
 	// Neither the unselected host body nor the selected host's runtime
 	// body may be needed for the good configuration to be available.
-	for _, p := range []string{filepath.Join(leaf, "02-show-version.output"), filepath.Join(other, "01-show-running-config.output")} {
+	for _, p := range []string{filepath.Join(leaf, "02-show-version.txt"), filepath.Join(other, "01-show-running-config.txt")} {
 		if err := os.Remove(p); err != nil {
 			t.Fatal(err)
 		}

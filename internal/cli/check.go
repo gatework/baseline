@@ -114,6 +114,9 @@ func (a *app) check(cmd *cobra.Command, o checkOptions) error {
 	if err != nil {
 		return err
 	}
+	if err := a.recordAssessment(cmd.Context(), r); err != nil {
+		return err
+	}
 	r.Summary = r.Report.Summary()
 	if o.excel != "" {
 		if err := workbook.Write(cmd.Context(), o.excel, r.Report); err != nil {

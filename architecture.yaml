@@ -2,6 +2,7 @@
 # Direction: cmd -> internal/cli -> internal/bootstrap -> internal/workflow
 # -> domain (root model, check, policy, survey, report) <- vendors.
 declared:
+  - ./operator
   - .
   - ./check
   - ./remediate

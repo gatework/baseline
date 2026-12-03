@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	envindex "github.com/gatework/netops/store/environment"
+
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/assess"
@@ -53,7 +55,10 @@ func (a *app) changeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a.stateEnvironment = cmp.Or(a.read.Environment, a.env.Environ["GATEWORK_ENVIRONMENT"], c.Environment)
+			a.stateEnvironment, _, _, err = a.runtimeEnv().SuiteProfile(cmd.Context(), a.read.Environment, c.Environment)
+			if err != nil {
+				return err
+			}
 			switch {
 			case o.plan:
 				return a.buildRepairPlan(cmd, o.repair)
@@ -220,6 +225,9 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if err := repairfile.Write(cmd.Context(), o.output, a.remediationState(), p); err != nil {
 		return runError(err)
 	}
+	if err := envindex.IndexChange(cmd.Context(), a.runtimeEnv().DataRoot(), environment, "baseline", p.Digest, "", ""); err != nil {
+		return runError(err)
+	}
 	return a.repairSummary(cmd, p, o.output)
 }
 
@@ -307,6 +315,9 @@ func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm
 	opts := deploy.Options{Origin: execution, Confirm: confirm, VerifyOnly: verify, StateDir: a.remediationState(), LeaseDir: a.runtimeEnv().SharedDir(nboot.LeaseArea)}
 	opts.Configure = func(opts *deploy.Options) error { return a.configureDeploy(cmd, inventory, p, opts) }
 	result, err := deploy.Run(ctx, p, opts)
+	if result.Run != "" {
+		err = errors.Join(err, envindex.IndexChange(ctx, a.runtimeEnv().DataRoot(), p.Environment, "baseline", p.Digest, result.Run, result.Status))
+	}
 	if a.json {
 		action := "apply"
 		if verify {
