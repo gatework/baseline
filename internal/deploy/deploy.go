@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/gatework/netops/operator"
+
 	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/device"
@@ -224,7 +226,7 @@ func execute(ctx context.Context, p remediate.Plan, opt Options, r Report, files
 	dial := &batchDialer{open: opt.Open, devices: make(map[string]*stageSession)}
 	req := ops.DeployRequest[model]{
 		Dialer: dial, Authorize: opt.Open.Authorize,
-		Leases: lease.NewManager(ls, nil), Holder: lease.Holder{Tool: "baseline", Actor: r.Run},
+		Leases: lease.NewManager(ls, nil), Holder: lease.Holder{Tool: "baseline", Actor: operator.ManagedActor(ctx), Purpose: r.Run},
 		Read: func(ctx context.Context, s ops.Session, _ *change.Plan[model]) (model, error) {
 			stage, ok := s.(*stageSession)
 			if !ok {

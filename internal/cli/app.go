@@ -85,29 +85,30 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
-	_, err := ncli.Execute(ctx, root)
+	cmd, err := ncli.Execute(ctx, root)
+	ncli.ConfigureFailure(output, cmd, args, err)
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		return ncli.ExitCode(ctx.Err())
 	case errors.Is(err, ncli.ErrNoData):
-		fmt.Fprintln(env.Stderr, term.SingleLine(err.Error()))
+		fmt.Fprintln(env.Stderr, output.Diagnostic(ExitIncomplete, term.SingleLine(err.Error())))
 		return ExitIncomplete
 	case a.partialLive && (err == nil || errors.Is(err, errFindings)):
 		return ExitIncomplete
 	case err == nil:
 		return ncli.ExitCode(nil)
 	case errors.Is(err, policy.ErrInvalid), errors.Is(err, workflow.ErrUnknownTopic), errors.Is(err, workflow.ErrUnknownCheck), errors.Is(err, workflow.ErrNoChecks):
-		fmt.Fprintln(env.Stderr, errText(err))
+		fmt.Fprintln(env.Stderr, output.Diagnostic(ncli.ExitCode(ncli.ErrUsage), errText(err)))
 		return ncli.ExitCode(ncli.ErrUsage)
 	case errors.Is(err, errRuntime), errors.Is(err, inventory.ErrNoTargets), errors.Is(err, workflow.ErrNoTargets):
-		fmt.Fprintln(env.Stderr, errText(err))
+		fmt.Fprintln(env.Stderr, output.Diagnostic(ExitIncomplete, errText(err)))
 		return ExitIncomplete
 	case errors.Is(err, errFindings):
 		return ExitFindings
 	case errors.Is(err, errIncomplete):
 		return ExitIncomplete
 	default:
-		fmt.Fprintln(env.Stderr, errText(err))
+		fmt.Fprintln(env.Stderr, output.Diagnostic(ncli.ExitCode(err), errText(err)))
 		return ncli.ExitCode(err)
 	}
 }

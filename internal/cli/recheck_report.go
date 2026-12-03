@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"io"
 	"maps"
@@ -45,7 +45,7 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 		return report.Report{}, fmt.Errorf("%s: %w", errReport, err)
 	}
 	if (schema != "baseline.check.v1" && schema != "baseline.report.v1") || (out.SchemaVersion != 2 && out.SchemaVersion != report.SchemaVersion) || dec.Decode(new(skippedJSON)) != io.EOF {
-		return report.Report{}, errors.New(errReport)
+		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
 	}
 	if err := scope.validate(&out); err != nil {
 		return report.Report{}, err
@@ -54,10 +54,10 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 		delete(wanted, c.ID)
 	}
 	if len(wanted) > 0 {
-		return report.Report{}, errors.New(errRecheckScope)
+		return report.Report{}, rejectedReport("report_check_missing", errRecheckScope)
 	}
 	if len(out.Checks) == 0 {
-		return report.Report{}, errors.New(errReport)
+		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
 	}
 	return out, nil
 }
@@ -95,7 +95,7 @@ func readReviewDevices(ctx context.Context, dec *json.Decoder, out *report.Repor
 		return err
 	}
 	if t != json.Delim('[') {
-		return errors.New(errReport)
+		return rejectedReport("invalid_report_schema", errReport)
 	}
 	for dec.More() {
 		if err := ctx.Err(); err != nil {
@@ -172,7 +172,7 @@ func readMembers(ctx context.Context, dec *json.Decoder, read func(string) error
 		}
 		key, ok := t.(string)
 		if !ok {
-			return errors.New(errReport)
+			return rejectedReport("invalid_report_schema", errReport)
 		}
 		if err := read(key); err != nil {
 			return err
@@ -187,7 +187,7 @@ func requireDelimiter(dec *json.Decoder, want json.Delim) error {
 		return err
 	}
 	if t != want {
-		return errors.New(errReport)
+		return rejectedReport("invalid_report_schema", errReport)
 	}
 	return nil
 }

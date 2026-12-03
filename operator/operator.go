@@ -17,7 +17,10 @@ func Operations() []op.Operation { return operations(scope{}) }
 
 // OperationsForEnvironment pins the HTTP catalog to one environment and its artifact root.
 func OperationsForEnvironment(environment, artifactRoot string) []op.Operation {
-	return operations(scope{environment: environment, artifacts: artifactRoot, bound: true})
+	items := operations(scope{environment: environment, artifacts: artifactRoot, bound: true})
+	return op.BindManagedChange(items, "baseline", environment, func(ctx context.Context, argv []string, out, diagnostics io.Writer) int {
+		return domain.RunOperatorEnvironment(ctx, environment, argv, out, diagnostics)
+	})
 }
 
 type scope struct {
@@ -81,6 +84,9 @@ func operations(s scope) []op.Operation {
 	for i := range items {
 		configure(s, &items[i])
 	}
+	if s.bound {
+		return managedAccess(items)
+	}
 	return items
 }
 
@@ -115,7 +121,7 @@ func configure(s scope, item *op.Operation) {
 		}
 		args := maps.Clone(in)
 		c := invocation{scope: s, id: id}
-		defer c.files.close()
+		defer c.files.Close()
 		if err := c.prepare(ctx, args); err != nil {
 			return invalid(id), ctx.Err()
 		}

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,11 @@ func TestAuditOutputFailure(t *testing.T) {
 		var diag bytes.Buffer
 		args := append([]string{"--no-settings", fixtureBackup, fixtures, "--select", "192.0.2.11"}, cmd...)
 		code := runFixtureCLI(t, args, cli.Env{Stdout: out, Stderr: &diag})
-		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), io.ErrClosedPipe.Error()) {
+		want := io.ErrClosedPipe.Error()
+		if slices.Contains(cmd, "--json") || slices.Contains(cmd, "json") {
+			want = "operation_failed"
+		}
+		if code != cli.ExitIncomplete || !strings.Contains(diag.String(), want) {
 			t.Errorf("%v: exit %d, stderr %q", cmd, code, diag.String())
 		}
 	}

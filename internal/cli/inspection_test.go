@@ -42,7 +42,7 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 			t.Errorf("%s: code %d, source %+v", command, code, c)
 		}
 		code, out, errText := runStreams(t, command, fixtureBackup, fixtures, "--select", "region=absent", "--json")
-		if code != cli.ExitIncomplete || out != "" || !strings.Contains(errText, "没有匹配") {
+		if code != cli.ExitIncomplete || !json.Valid([]byte(out)) || !strings.Contains(out, `"code": "operation_failed"`) || strings.TrimSpace(errText) != "operation_failed" {
 			t.Errorf("%s: empty selection: %d %q %q", command, code, out, errText)
 		}
 	}
@@ -51,8 +51,12 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errs := runStreams(t, "check", fixtureBackup, fixtures, "--policy", path, "--select", "192.0.2.99", "--json")
-	if code != cli.ExitUsage || out != "" || !strings.Contains(errs, "ntp.servers") || !strings.Contains(errs, "order") {
+	if code != cli.ExitUsage || !json.Valid([]byte(out)) || !strings.Contains(out, `"code": "invalid_arguments"`) || strings.TrimSpace(errs) != "invalid_arguments" {
 		t.Fatalf("invalid policy: %d %q %q", code, out, errs)
+	}
+	_, _, errs = runStreams(t, "check", fixtureBackup, fixtures, "--policy", path, "--select", "192.0.2.99")
+	if !strings.Contains(errs, "ntp.servers") || !strings.Contains(errs, "order") {
+		t.Fatalf("human policy diagnostic: %s", errs)
 	}
 	code, out, errs = runStreams(t, "survey", fixtureBackup, fixtures, "--draft", "-", "--select", "region=lab")
 	var draft struct{ Layers []any }

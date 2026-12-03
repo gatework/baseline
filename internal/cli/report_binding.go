@@ -8,6 +8,7 @@ import (
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/term"
 )
 
 const (
@@ -34,16 +35,22 @@ func (a *app) reportBinding(ctx context.Context, historical bool) (reportBinding
 	return b, err
 }
 
+// rejectedReport keeps the original diagnostic for the operator and identifies
+// the failed evidence requirement for structured clients.
+func rejectedReport(code, message string) error {
+	return term.WithIssue(errors.New(message), term.Issue{Code: code, Field: "report"})
+}
+
 func (b *reportBinding) check(d device.Device, environment string) error {
 	if b.environment == "" {
 		return nil
 	}
 	if environment != "" && environment != b.environment {
-		return errors.New("报告包含其他环境的设备证据")
+		return rejectedReport("report_environment_mismatch", "报告包含其他环境的设备证据")
 	}
 	b.unknown = b.unknown || environment == ""
 	if !b.historical && !currentDevice(b.members, d) {
-		return errors.New("报告设备与当前清单身份不符")
+		return rejectedReport("report_device_mismatch", "报告设备与当前清单身份不符")
 	}
 	return nil
 }
@@ -53,24 +60,33 @@ func (b *reportBinding) validate(r *report.Report) error {
 		return nil
 	}
 	if r.Environment != "" && r.Environment != b.environment {
-		return errors.New("报告不属于当前环境")
+		return rejectedReport("report_environment_mismatch", "报告不属于当前环境")
 	}
 	switch r.PolicyBasis {
 	case policyFormal:
-		if r.Environment == "" || r.PolicyDigest != "" {
-			return errors.New("正式报告缺少环境或包含试算策略摘要")
+		if r.Environment == "" {
+			return rejectedReport("report_environment_unknown", "正式报告缺少环境")
+		}
+		if r.PolicyDigest != "" {
+			return rejectedReport("report_policy_invalid", "正式报告包含试算策略摘要")
 		}
 	case policyTrial:
-		if !b.historical || !r.PolicyDigest.Valid() || r.Environment == "" {
-			return errors.New("候选策略试算仅供历史审阅")
+		if r.Environment == "" {
+			return rejectedReport("report_environment_unknown", "候选策略报告缺少环境")
+		}
+		if !r.PolicyDigest.Valid() {
+			return rejectedReport("report_policy_invalid", "候选策略摘要无效")
+		}
+		if !b.historical {
+			return rejectedReport("trial_report_read_only", "候选策略试算仅供历史审阅")
 		}
 	case "":
 		if r.PolicyDigest != "" {
-			return errors.New("报告缺少策略用途")
+			return rejectedReport("report_policy_missing", "报告缺少策略用途")
 		}
 		if b.unknown && r.Environment == "" {
 			if !b.historical {
-				return errors.New("旧报告设备来源环境未知")
+				return rejectedReport("report_environment_unknown", "旧报告设备来源环境未知")
 			}
 			r.PolicyBasis = "legacy_unknown"
 		} else {
@@ -78,7 +94,7 @@ func (b *reportBinding) validate(r *report.Report) error {
 			r.Environment = b.environment
 		}
 	default:
-		return errors.New("报告策略用途无效")
+		return rejectedReport("report_policy_invalid", "报告策略用途无效")
 	}
 	return nil
 }

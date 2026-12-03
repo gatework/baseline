@@ -16,15 +16,14 @@ import (
 	"strconv"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/netops/bootstrap"
+	"github.com/gatework/netops/store/artifact"
 )
 
 type invocation struct {
 	scope
-	files                         artifacts
+	files                         *artifact.Workspace
 	id, format, out, policyDigest string
 	flags, operands               []string
 }
@@ -68,7 +67,7 @@ func (c *invocation) prepare(ctx context.Context, args fields) error {
 func (c *invocation) selectEnvironment(ctx context.Context, args fields) error {
 	if c.bound {
 		c.environment = cmp.Or(c.environment, "default")
-		c.files.root = c.artifacts
+		c.files = artifact.New(c.artifacts, "baseline", artifact.Options{PreserveTimes: true})
 		c.flags = append(c.flags, "--environment="+c.environment)
 		return nil
 	}
@@ -78,17 +77,7 @@ func (c *invocation) selectEnvironment(ctx context.Context, args fields) error {
 	}
 	layout := bootstrap.Env{Home: home, Environ: bootstrap.Environ(os.Environ()), App: "baseline"}
 	request, _ := args["environment"].(string)
-	var selected struct{ Environment string }
-	if request == "" {
-		doc, err := layout.ReadSettings(ctx, "", false)
-		if err != nil {
-			return err
-		}
-		if err := yaml.Unmarshal(doc.Body, &selected); err != nil {
-			return err
-		}
-	}
-	name, source, profile, err := layout.SuiteProfile(ctx, request, selected.Environment)
+	name, source, profile, err := layout.ApplicationEnvironment(ctx, request)
 	if err != nil {
 		return err
 	}
@@ -99,7 +88,7 @@ func (c *invocation) selectEnvironment(ctx context.Context, args fields) error {
 			return err
 		}
 	}
-	c.files.root = filepath.Join(layout.EnvironmentDir(name), "artifacts")
+	c.files = artifact.New(filepath.Join(layout.EnvironmentDir(name), "artifacts"), "baseline", artifact.Options{PreserveTimes: true})
 	c.environment = name
 	if request == "" {
 		c.flags = append(c.flags, "--environment="+name)
@@ -140,8 +129,11 @@ func (c *invocation) inputs(ctx context.Context, args fields) error {
 		if !ok {
 			return errors.New("invalid artifact name")
 		}
-		dir := key == "file" && (strings.HasPrefix(c.id, "cache.import") || c.id == "change.show_file" || c.id == "change.export")
-		local, err := c.files.input(ctx, name, dir)
+		kind := artifact.FileOnly
+		if key == "file" && (strings.HasPrefix(c.id, "cache.import") || c.id == "change.show_file" || c.id == "change.export") {
+			kind = artifact.DirectoryOnly
+		}
+		local, err := c.files.Stage(ctx, name, kind)
 		if err != nil {
 			return err
 		}
@@ -222,7 +214,7 @@ func (c *invocation) exports(args fields) error {
 	if !export {
 		return nil
 	}
-	out, err := c.files.output()
+	out, err := c.files.CreateOutputDir()
 	if err != nil {
 		return err
 	}
@@ -254,7 +246,7 @@ func (c *invocation) run(ctx context.Context, args []string, out, errOut io.Writ
 	return cli.RunOperatorEnvironment(ctx, c.environment, args, out, errOut)
 }
 
-func (c *invocation) trialBasis(result fields) {
+func (c *invocation) annotateTrialPolicy(result fields) {
 	if c.policyDigest != "" {
 		result["policy_basis"] = "trial"
 		result["policy_sha256"] = c.policyDigest
