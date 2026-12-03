@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gatework/netops/operator"
+
 	envindex "github.com/gatework/netops/store/environment"
 
 	"github.com/spf13/cobra"
@@ -274,6 +276,16 @@ func (a *app) showRepair(cmd *cobra.Command, ref, export string) error {
 	p, err := a.loadRepair(cmd, ref)
 	if err != nil {
 		return err
+	}
+	if operator.ReviewingChange(cmd.Context()) {
+		if p.Environment != a.env.OperatorEnvironment {
+			return errors.New("baseline: managed plan environment mismatch")
+		}
+		var ds []device.Device
+		for _, d := range p.Devices {
+			ds = append(ds, d.Device)
+		}
+		return operator.ReviewChange(cmd.Context(), p.Digest, ds, "deploy", p)
 	}
 	if export != "" {
 		if err := repairfile.Export(cmd.Context(), export, p, bootstrap.ScriptContext, describeAction); err != nil {

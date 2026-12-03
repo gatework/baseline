@@ -180,7 +180,7 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := os.WriteFile(profile, []byte("inventory: devices.yml\nssh: {port: 2222}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--json"); code == 0 || !strings.Contains(errOut.String(), "SSH 端口") {
+	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest); code == 0 || !strings.Contains(errOut.String(), "SSH 端口") {
 		t.Fatal(out.String(), errOut.String())
 	}
 	if code := invoke("change", "--plan", "--settings", settings, "--select", "192.0.2.11", "--check", "ntp.servers", "--json"); code != 0 {

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gatework/netops/term"
+
 	"github.com/gatework/baseline/internal/repairfile"
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/assess"
@@ -210,6 +212,12 @@ func TestOperatorHistoricalAndFormalReportBinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = readRecheckReport(t.Context(), path, device.Selector{}, nil, &b)
+		if !tc.formalOK {
+			issue, ok := term.IssueOf(err)
+			if !ok || issue.Field != "report" || issue.Code == "" {
+				t.Fatalf("unclassified report: %+v %v", tc, err)
+			}
+		}
 		if (err == nil) != tc.formalOK {
 			t.Fatalf("recheck %+v: %v", tc, err)
 		}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/gatework/baseline/internal/cli"
+	"github.com/gatework/netops/store/artifact"
 )
 
 func (c *invocation) render(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -20,7 +21,7 @@ func (c *invocation) render(ctx context.Context, args []string, out, errOut io.W
 		args = append(args, "--format="+c.format)
 	}
 	result := fields{"format": c.format}
-	c.trialBasis(result)
+	c.annotateTrialPolicy(result)
 	if c.out == "" {
 		var body limitedText
 		code := cli.RunOperatorEnvironment(ctx, c.environment, args, &body, errOut)
@@ -95,12 +96,12 @@ func (c *invocation) finish(ctx context.Context, doc fields) (fields, error) {
 			return nil, err
 		}
 	}
-	if c.files.work == "" {
+	if c.files.WorkDir() == "" {
 		return doc, nil
 	}
 	ref := ""
-	if c.files.export && (doc["status"] == "ok" || doc["status"] == "findings" || doc["status"] == "incomplete") {
-		name, files, err := c.files.publish(ctx)
+	if c.files.HasOutput() && (doc["status"] == "ok" || doc["status"] == "findings" || doc["status"] == "incomplete") {
+		name, files, err := c.files.PublishDirectory(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +126,7 @@ func (c *invocation) finish(ctx context.Context, doc fields) (fields, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range [][2]string{{filepath.Join(c.files.work, "out"), ref}, {filepath.Join(c.files.work, "in") + string(filepath.Separator), ""}} {
+	for _, p := range [][2]string{{filepath.Join(c.files.WorkDir(), "out"), ref}, {filepath.Join(c.files.WorkDir(), "in") + string(filepath.Separator), ""}} {
 		from, to := strconv.Quote(p[0]), strconv.Quote(p[1])
 		body = bytes.ReplaceAll(body, []byte(from[1:len(from)-1]), []byte(to[1:len(to)-1]))
 	}
@@ -160,10 +161,10 @@ func (c *invocation) collection(ctx context.Context, doc fields) error {
 	path, _ := batch["path"].(string)
 	delete(batch, "path")
 	delete(batch, "latest")
-	if c.id == "collect" && c.files.export && path != "" && (doc["status"] == "ok" || doc["status"] == "incomplete") {
-		source := artifacts{root: filepath.Dir(path)}
-		defer source.close()
-		dir, err := source.input(ctx, filepath.Base(path), true)
+	if c.id == "collect" && c.files.HasOutput() && path != "" && (doc["status"] == "ok" || doc["status"] == "incomplete") {
+		source := artifact.New(filepath.Dir(path), "baseline", artifact.Options{PreserveTimes: true})
+		defer source.Close()
+		dir, err := source.Stage(ctx, filepath.Base(path), artifact.DirectoryOnly)
 		if err != nil {
 			return err
 		}
