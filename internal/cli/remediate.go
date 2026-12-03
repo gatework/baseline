@@ -178,7 +178,7 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if err != nil {
 		return err
 	}
-	saved, ids, err := reviewedScope(o.report, ids)
+	saved, ids, err := a.reviewedScope(cmd.Context(), o.report, ids)
 	if err != nil {
 		return err
 	}
@@ -231,11 +231,11 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	return a.repairSummary(cmd, p, o.output)
 }
 
-func reviewedScope(file string, ids []assess.RuleID) (*report.Report, []assess.RuleID, error) {
+func (a *app) reviewedScope(ctx context.Context, file string, ids []assess.RuleID) (*report.Report, []assess.RuleID, error) {
 	if file == "" {
 		return nil, ids, nil
 	}
-	rep, err := readReport(file)
+	rep, err := a.scopedReport(ctx, file, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -256,6 +256,14 @@ func (a *app) showRepair(cmd *cobra.Command, ref, export string) error {
 		r, err := deploy.Show(cmd.Context(), a.remediationState(), ref)
 		if err != nil {
 			return runError(err)
+		}
+		if a.env.OperatorEnvironment != "" {
+			if !evidence.Digest(r.Plan).Valid() {
+				return errors.New("执行记录缺少有效计划摘要")
+			}
+			if _, err := a.loadRepair(cmd, r.Plan); err != nil {
+				return err
+			}
 		}
 		if a.json {
 			return writeChangeResult(cmd, "show", r)
@@ -280,11 +288,16 @@ func (a *app) showRepair(cmd *cobra.Command, ref, export string) error {
 }
 
 func (a *app) loadRepair(cmd *cobra.Command, dir string) (remediate.Plan, error) {
+	var p remediate.Plan
+	var err error
 	if evidence.Digest(dir).Valid() {
-		p, err := repairfile.ByDigest(cmd.Context(), a.remediationState(), dir)
-		return p, runError(err)
+		p, err = repairfile.ByDigest(cmd.Context(), a.remediationState(), dir)
+	} else {
+		p, err = repairfile.Load(cmd.Context(), dir)
 	}
-	p, err := repairfile.Load(cmd.Context(), dir)
+	if err == nil {
+		err = a.validatePlanScope(cmd.Context(), p)
+	}
 	return p, runError(err)
 }
 
@@ -295,12 +308,12 @@ func (a *app) executeRepair(cmd *cobra.Command, ref, inventory, confirm string, 
 		if err != nil {
 			return runError(err)
 		}
-		if r.Operation != "apply" {
+		if r.Operation != "apply" || !evidence.Digest(r.Plan).Valid() {
 			return usageError("复验需要原下发的执行 ID")
 		}
 		ref, origin = r.Plan, r.Run
 	}
-	p, err := repairfile.ByDigest(cmd.Context(), a.remediationState(), ref)
+	p, err := a.loadRepair(cmd, ref)
 	if err != nil {
 		return runError(err)
 	}

@@ -18,7 +18,7 @@ import (
 
 // Archived checks can precede or follow the device array. Filter both against
 // the operator's requested IDs, then validate those IDs against the archive.
-func readRecheckReport(ctx context.Context, path string, sel device.Selector, ids []assess.RuleID) (report.Report, error) {
+func readRecheckReport(ctx context.Context, path string, sel device.Selector, ids []assess.RuleID, scope *reportBinding) (report.Report, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return report.Report{}, runError(err)
@@ -36,7 +36,7 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 		case "schema":
 			return dec.Decode(&schema)
 		case "result":
-			return readReviewResult(ctx, dec, &out, sel, wanted)
+			return readReviewResult(ctx, dec, &out, sel, wanted, scope)
 		default:
 			return dec.Decode(new(skippedJSON))
 		}
@@ -46,6 +46,9 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 	}
 	if (schema != "baseline.check.v1" && schema != "baseline.report.v1") || (out.SchemaVersion != 2 && out.SchemaVersion != report.SchemaVersion) || dec.Decode(new(skippedJSON)) != io.EOF {
 		return report.Report{}, errors.New(errReport)
+	}
+	if err := scope.validate(&out); err != nil {
+		return report.Report{}, err
 	}
 	for _, c := range out.Checks {
 		delete(wanted, c.ID)
@@ -59,9 +62,15 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 	return out, nil
 }
 
-func readReviewResult(ctx context.Context, dec *json.Decoder, out *report.Report, sel device.Selector, wanted map[assess.RuleID]bool) error {
+func readReviewResult(ctx context.Context, dec *json.Decoder, out *report.Report, sel device.Selector, wanted map[assess.RuleID]bool, scope *reportBinding) error {
 	return readMembers(ctx, dec, func(name string) error {
 		switch name {
+		case "environment":
+			return dec.Decode(&out.Environment)
+		case "policy_basis":
+			return dec.Decode(&out.PolicyBasis)
+		case "policy_sha256":
+			return dec.Decode(&out.PolicyDigest)
 		case "schema_version":
 			return dec.Decode(&out.SchemaVersion)
 		case "checks":
@@ -73,30 +82,37 @@ func readReviewResult(ctx context.Context, dec *json.Decoder, out *report.Report
 			}
 			return nil
 		case "devices":
-			t, err := dec.Token()
-			if err != nil || t == nil {
-				return err
-			}
-			if t != json.Delim('[') {
-				return errors.New(errReport)
-			}
-			for dec.More() {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				var row archivedReviewDevice
-				if err := dec.Decode(&row); err != nil {
-					return err
-				}
-				if sel.Match(row.Device) {
-					out.Devices = append(out.Devices, row.review(wanted))
-				}
-			}
-			return requireDelimiter(dec, ']')
+			return readReviewDevices(ctx, dec, out, sel, wanted, scope)
 		default:
 			return dec.Decode(new(skippedJSON))
 		}
 	})
+}
+
+func readReviewDevices(ctx context.Context, dec *json.Decoder, out *report.Report, sel device.Selector, wanted map[assess.RuleID]bool, scope *reportBinding) error {
+	t, err := dec.Token()
+	if err != nil || t == nil {
+		return err
+	}
+	if t != json.Delim('[') {
+		return errors.New(errReport)
+	}
+	for dec.More() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var row archivedReviewDevice
+		if err := dec.Decode(&row); err != nil {
+			return err
+		}
+		if err := scope.check(row.Device, row.Source.Environment); err != nil {
+			return err
+		}
+		if sel.Match(row.Device) {
+			out.Devices = append(out.Devices, row.review(wanted))
+		}
+	}
+	return requireDelimiter(dec, ']')
 }
 
 // Decode only inputs to old-policy comparison and deviation matching. In

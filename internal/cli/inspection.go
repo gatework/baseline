@@ -29,6 +29,9 @@ import (
 )
 
 type explanation struct {
+	PolicyBasis     string                                 `json:"policy_basis,omitempty"`
+	PolicyDigest    evidence.Digest                        `json:"policy_sha256,omitempty"`
+	Environment     string                                 `json:"environment,omitempty"`
 	SNMPVersions    []baseline.SNMPVersion                 `json:"snmp_versions,omitempty"`
 	EnabledBy       string                                 `json:"enabled_by,omitempty"`
 	Complete        bool                                   `json:"complete"`
@@ -175,7 +178,7 @@ func (a *app) inspectDevice(cmd *cobra.Command, id assess.RuleID, name, file, po
 	}
 	var rep report.Report
 	if file != "" {
-		rep, err = readReport(file)
+		rep, err = a.scopedReport(cmd.Context(), file, true)
 	} else {
 		rep, err = a.inspectFromSource(cmd, id, name, sel)
 	}
@@ -191,6 +194,7 @@ func (a *app) inspectDevice(cmd *cobra.Command, id assess.RuleID, name, file, po
 		return err
 	}
 	x := explainDevice(rep.Checks[i], *dev, rep.GeneratedAt)
+	x.PolicyBasis, x.PolicyDigest, x.Environment = rep.PolicyBasis, rep.PolicyDigest, rep.Environment
 	if port != "" {
 		if err := x.selectPort(port); err != nil {
 			return err

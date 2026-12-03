@@ -65,6 +65,15 @@ baseline explain nac.ports --report report.json --select hostname=LAB1-10-SW01 -
 
 `explain snmp.v3_only` 同时显示策略状态和已启用 SNMP 代理的版本。即使该规则关闭，检查报告仍按版本保留配置行号或厂商默认值依据，供离线复查。
 
+按原报告核对修复进展时，可固定下一次采集的快照。每条偏离返回原设备、规则、对象及状态，结果包含 `still_open`、`config_resolved` 和单独的证据缺口。下面的 `BEFORE`、`AFTER` 取自同一环境两次导入返回的快照 ID。
+
+```sh
+baseline check --environment lab --snapshot "$BEFORE" --check ntp.servers --json > report.json
+baseline explain ntp.servers --environment lab --report report.json --device 192.0.2.10 --json
+baseline change --plan --environment lab --snapshot "$BEFORE" --report report.json --offline --json
+baseline recheck --environment lab --report report.json --snapshot "$AFTER" --json
+```
+
 在共享清单中选定设备后，普通检查优先使用环境缓存。使用 `--live` 强制采集，使用 `--offline` 断网检查。固定备份和按设备导出的运行快照均通过 `cache import` 导入。回放会校验选中配置的回执和正文。
 
 ```sh

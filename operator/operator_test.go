@@ -1,0 +1,192 @@
+package operator_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gatework/baseline/operator"
+	op "github.com/gatework/netops/operator"
+)
+
+type harness struct {
+	root  string
+	tools map[string]op.Operation
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	home, root := t.TempDir(), t.TempDir()
+	config := filepath.Join(home, "etc")
+	t.Setenv("HOME", home)
+	t.Setenv("GATEWORK_CONFIG_HOME", config)
+	t.Setenv("GATEWORK_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("GATEWORK_ENVIRONMENT", "foreign")
+	t.Setenv("BASELINE_CONFIG", "")
+	files := map[string]string{
+		filepath.Join(config, "environments", "lab.yml"):     "inventory: devices.yml\n",
+		filepath.Join(config, "environments", "devices.yml"): "devices:\n  - {id: leaf, name: LAB2-LEF01, mgmt: 192.0.2.21, platform: cisco_nxos}\n",
+	}
+	body, err := os.ReadFile("../testdata/backup/LAB2-LEF01-192.0.2.21.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[filepath.Join(root, "backup", "LAB2-LEF01-192.0.2.21.txt")] = string(body)
+	policy, err := os.ReadFile("../examples/policy.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[filepath.Join(root, "policy.yml")] = string(policy)
+	for path, data := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &harness{root: root, tools: map[string]op.Operation{}}
+	for _, item := range operator.OperationsForEnvironment("lab", root) {
+		h.tools[strings.TrimPrefix(item.ID, "baseline.")] = item
+	}
+	return h
+}
+
+func (h *harness) call(t *testing.T, name string, args map[string]any, want ...string) map[string]any {
+	t.Helper()
+	tool, ok := h.tools[name]
+	if !ok {
+		t.Fatal(name)
+	}
+	d, err := tool.Invoke(t.Context(), args)
+	status, _ := d["status"].(string)
+	if err != nil || !slices.Contains(want, status) {
+		t.Fatalf("%s = %v, %v", name, d, err)
+	}
+	b, err := json.Marshal(d["result"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(b, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestArtifactsAndCatalog(t *testing.T) {
+	h := newHarness(t)
+	for id, tool := range h.tools {
+		fields, _ := tool.InputSchema["properties"].(map[string]any)
+		for _, k := range []string{"inventory", "env-file", "settings", "environment", "output", "collection-dir", "confirm", "live", "offline"} {
+			if fields[k] != nil {
+				t.Errorf("%s exposes %s", id, k)
+			}
+		}
+		if fields["policy"] != nil && !strings.HasPrefix(id, "check.trial") {
+			t.Errorf("%s exposes trial policy", id)
+		}
+		if strings.HasSuffix(id, ".live") && tool.Effect != "collect" {
+			t.Errorf("%s online grant %s", id, tool.Effect)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"change.verify", map[string]any{"reference": strings.Repeat("f", 64)}},
+		{"check.trial", map[string]any{"policy": "../policy.yml"}},
+		{"change.export", map[string]any{}},
+		{"change.show_file", map[string]any{"file": "/tmp/plan"}},
+		{"survey", map[string]any{"quorum": 0}},
+		{"settings.show", map[string]any{"environment": "foreign"}},
+	} {
+		h.call(t, tc.name, tc.args, "invalid")
+	}
+	if err := os.Symlink("backup", filepath.Join(h.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	h.call(t, "cache.import.preview", map[string]any{"file": "link"}, "invalid")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := h.tools["check"].Invoke(ctx, nil); err == nil {
+		t.Fatal("cancelled check succeeded")
+	}
+}
+
+func TestReportExportAndReplay(t *testing.T) {
+	h := newHarness(t)
+	r := h.call(t, "cache.import", map[string]any{"file": "backup"}, "ok", "incomplete")
+	id, _ := r["snapshot"].(string)
+	if len(id) != 64 {
+		t.Fatalf("no configuration snapshot: %+v", r)
+	}
+	for _, format := range []string{"json", "xlsx", "matrix"} {
+		res := h.call(t, "report.export", map[string]any{"format": format, "snapshot": id, "check": []any{"ntp.servers"}}, "ok", "findings", "incomplete")
+		file, _ := res["path"].(string)
+		if !filepath.IsLocal(file) {
+			t.Fatal(res)
+		}
+		body, err := os.ReadFile(filepath.Join(h.root, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch format {
+		case "json":
+			var native struct {
+				Schema string
+				Result struct{ Devices []any }
+			}
+			if err := json.Unmarshal(body, &native); err != nil || native.Schema != "baseline.report.v1" || len(native.Result.Devices) != 1 {
+				t.Fatalf("%s: %v", file, err)
+			}
+			h.call(t, "explain", map[string]any{"report": file, "target": "ntp.servers", "device": "LAB2-LEF01"}, "ok", "incomplete")
+		case "xlsx":
+			if _, err := zip.NewReader(bytes.NewReader(body), int64(len(body))); err != nil {
+				t.Fatal(err)
+			}
+		case "matrix":
+			if len(bytes.TrimSpace(body)) == 0 || json.Valid(body) {
+				t.Fatal("missing matrix")
+			}
+		}
+	}
+	trial := h.call(t, "check.trial.export", map[string]any{"snapshot": id, "check": []any{"ntp.servers"}, "policy": "policy.yml"}, "ok", "incomplete", "findings")
+	path, _ := trial["path"].(string)
+	provenance, err := os.ReadFile(filepath.Join(h.root, filepath.Dir(path), "provenance.json"))
+	if err != nil || !bytes.Contains(provenance, []byte("policy_sha256")) {
+		t.Fatalf("trial provenance: %s, %v", provenance, err)
+	}
+}
+
+func TestCollectionExclusionPrecedesNetworkAccess(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(os.Getenv("GATEWORK_CONFIG_HOME"), "environments", "devices.yml")
+	if err := os.WriteFile(path, []byte("devices:\n  - {id: local, mgmt: 127.0.0.1, platform: h3c, site: lab}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"collect", "check.collect", "report.collect"} {
+		item := h.tools[id]
+		props, _ := item.InputSchema["properties"].(map[string]any)
+		if props["exclude"] == nil {
+			t.Fatal(id, "missing exclusion")
+		}
+		doc, err := item.Invoke(t.Context(), map[string]any{"select": []string{"site=lab"}, "exclude": []string{"id=local"}})
+		if err != nil || doc["status"] != "incomplete" {
+			t.Fatalf("%s: %v %v", id, doc, err)
+		}
+		raw, err := json.Marshal(doc["result"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte("127.0.0.1")) {
+			t.Fatalf("%s returned excluded device: %s", id, raw)
+		}
+	}
+}

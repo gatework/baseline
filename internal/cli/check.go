@@ -189,6 +189,12 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 	if err != nil {
 		return result, err
 	}
+	if a.env.OperatorEnvironment != "" {
+		result.Environment, result.PolicyBasis = a.env.OperatorEnvironment, policyFormal
+		if a.policy != "" {
+			result.PolicyBasis, result.PolicyDigest = policyTrial, a.trialDigest
+		}
+	}
 	result.Evidence, err = app.Observations(cmd.Context(), included, result.Devices)
 	result.Source = result.Evidence.Counts
 	return result, err
@@ -196,6 +202,9 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 
 func (r checkResult) render(cmd *cobra.Command, o checkOptions) error {
 	out := cmd.OutOrStdout()
+	if r.PolicyBasis == policyTrial && o.format != "json" {
+		fmt.Fprintf(out, "候选策略试算  环境 %s  策略 SHA256 %s\n", r.Environment, r.PolicyDigest)
+	}
 	if o.format != "json" && r.Source.Selected > len(r.Devices) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "备份清单 %d 条，可识别设备 %d 台（无效 %d，冲突 %d）\n",
 			r.Source.Selected, len(r.Devices), r.Source.Invalid, r.Source.Conflicts)

@@ -1,31 +1,210 @@
-// Package operator exposes the baseline operator tasks to linked clients.
+// Package operator exposes the Baseline operator tasks to linked clients.
 package operator
 
 import (
+	"context"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+
 	domain "github.com/gatework/baseline/internal/cli"
 	op "github.com/gatework/netops/operator"
 )
 
-// Operations returns the executable tasks and human-operated routes.
-func Operations() []op.Operation {
-	return op.Catalog(domain.OperatorCommands(), domain.RunOperation, []op.Route{
-		{Path: "survey", Effect: "read"},
-		{Path: "cache.status", Effect: "read"},
-		{Path: "check", Action: "collect", Effect: "collect", Flags: "topic check fail-on details max-age", Fixed: []string{"--collect"}},
-		{Path: "check", Effect: "read", Flags: "topic check fail-on details snapshot"},
-		{Path: "report", Effect: "read", Flags: "topic check fail-on details snapshot"},
-		{Path: "explain", Effect: "read", Operands: "target"},
-		{Path: "checks", Effect: "read", Flags: "topics topic"},
-		{Path: "capabilities", Effect: "read"},
-		{Path: "coverage", Effect: "read", Flags: "snapshot"},
-		{Path: "collect", Effect: "collect", Flags: "max-age"},
-		{Path: "change", Effect: "plan", Action: "plan", Flags: "check topic snapshot"},
-		{Path: "settings.show", Effect: "read"},
-		{Path: "settings.validate", Effect: "read"},
-		{Path: "snapshot.list", Effect: "read"},
-		{Path: "snapshot.show", Effect: "read", Operands: "target"},
-		{Path: "change", Effect: "read", Action: "show"},
-		{Path: "change", Effect: "operator_cli", Action: "apply"},
-		{Path: "change", Effect: "verify", Action: "verify"},
-	})
+// Operations exposes the CLI's environment selection for stdio clients.
+func Operations() []op.Operation { return operations(scope{}) }
+
+// OperationsForEnvironment pins the HTTP catalog to one environment and its artifact root.
+func OperationsForEnvironment(environment, artifactRoot string) []op.Operation {
+	return operations(scope{environment: environment, artifacts: artifactRoot, bound: true})
+}
+
+type scope struct {
+	environment, artifacts string
+	bound                  bool
+}
+type fields = map[string]any
+type invocationKey struct{}
+
+// A handoff is rendered by the protocol without opening the referenced file.
+const filePattern = "^[^./\\\\\\x00\\r\\n][^/\\\\\\x00\\r\\n]*(/[^./\\\\\\x00\\r\\n][^/\\\\\\x00\\r\\n]*)*$"
+
+func routes() []op.Route {
+	const common = "check topic fail-on details limit parallel quiet"
+	routes := []op.Route{
+		{Path: "cache.status", Effect: "read", Flags: "snapshot collection"},
+		{Path: "cache.import", Effect: "collect"},
+		{Path: "cache.import", Action: "preview", Effect: "read", Fixed: []string{"--dry-run"}},
+		{Path: "snapshot.list", Effect: "read", Flags: "kind"}, {Path: "snapshot.show", Effect: "read", Operands: "target"},
+		{Path: "collect", Effect: "collect", Flags: "max-age parallel quiet"},
+		{Path: "checks", Effect: "read", Flags: "topic topics"}, {Path: "capabilities", Effect: "read"},
+		{Path: "recheck", Effect: "read", Flags: "check snapshot parallel quiet"},
+		{Path: "recheck", Action: "collect", Effect: "collect", Flags: "check parallel quiet", Fixed: []string{"--collect"}},
+		{Path: "change", Action: "plan", Effect: "plan", Flags: "topic check snapshot parallel", Fixed: []string{"--offline"}},
+		{Path: "change", Action: "show", Effect: "read"},
+		{Path: "change", Action: "show_file", Effect: "read"},
+		{Path: "change", Action: "export", Effect: "plan", Fixed: []string{"--offline"}},
+		{Path: "change", Action: "apply", Effect: "operator_cli"}, {Path: "change", Action: "verify", Effect: "verify"},
+		{Path: "survey", Action: "draft", Effect: "plan", Flags: "snapshot parallel", Fixed: []string{"--offline"}},
+		{Path: "check", Action: "trial", Effect: "read", Flags: common + " snapshot"},
+		{Path: "check", Action: "trial.export", Effect: "plan", Flags: common + " snapshot", Fixed: []string{"--offline"}},
+		{Path: "settings.show", Effect: "read"}, {Path: "settings.validate", Effect: "read"},
+		{Path: "settings.import", Effect: "operator_cli"},
+		{Path: "settings.import", Action: "preview", Effect: "read", Flags: "replace", Fixed: []string{"--dry-run"}},
+	}
+	for _, path := range []string{"check", "report"} {
+		routes = append(routes, op.Route{Path: path, Effect: "read", Flags: common + " snapshot"},
+			op.Route{Path: path, Action: "collect", Effect: "collect", Flags: common + " max-age", Fixed: []string{"--collect"}},
+			op.Route{Path: path, Action: "live", Effect: "collect", Flags: common, Fixed: []string{"--live"}},
+			op.Route{Path: path, Action: "export", Effect: "plan", Flags: common + " snapshot", Fixed: []string{"--offline"}})
+	}
+	for _, q := range []op.Route{
+		{Path: "survey", Flags: "parallel"}, {Path: "coverage", Flags: "parallel"}, {Path: "explain", Flags: "device interface", Operands: "target"},
+	} {
+		live := q
+		live.Action, live.Effect, live.Fixed = "live", "collect", []string{"--live"}
+		q.Flags, q.Effect = q.Flags+" snapshot", "read"
+		routes = append(routes, q, live)
+	}
+	return append(routes, op.Route{Path: "recheck", Action: "live", Effect: "collect", Flags: "check parallel quiet", Fixed: []string{"--live"}})
+}
+
+func operations(s scope) []op.Operation {
+	items := op.Catalog(domain.OperatorCommands(), func(ctx context.Context, args []string, out, errOut io.Writer) int {
+		c, ok := ctx.Value(invocationKey{}).(*invocation)
+		if !ok {
+			return domain.ExitError
+		}
+		return c.run(ctx, args, out, errOut)
+	}, routes())
+	for i := range items {
+		configure(s, &items[i])
+	}
+	return items
+}
+
+func configure(s scope, item *op.Operation) {
+	id := strings.TrimPrefix(item.ID, "baseline.")
+	item.OutputSchema = domain.OperationSchema(id, item.Effect)
+	props, _ := item.InputSchema["properties"].(fields)
+	if s.bound {
+		delete(props, "environment")
+	}
+	if item.Effect == "operator_cli" {
+		handoff(s, id, item, props)
+		return
+	}
+	if s.bound && (strings.HasPrefix(id, "settings.") || strings.HasPrefix(id, "change.") && id != "change.plan" || id == "capabilities" || id == "checks") {
+		delete(props, "select")
+		delete(props, "exclude")
+	}
+	declare(item, id, props)
+	invoke := item.Invoke
+	item.Invoke = func(ctx context.Context, in fields) (fields, error) {
+		for key := range in {
+			if props[key] == nil {
+				return invalid(id), nil
+			}
+		}
+		required, _ := item.InputSchema["required"].([]string)
+		for _, k := range required {
+			if in[k] == nil {
+				return invalid(id), nil
+			}
+		}
+		args := maps.Clone(in)
+		c := invocation{scope: s, id: id}
+		defer c.files.close()
+		if err := c.prepare(ctx, args); err != nil {
+			return invalid(id), ctx.Err()
+		}
+		doc, err := invoke(context.WithValue(ctx, invocationKey{}, &c), args)
+		if err != nil {
+			return nil, err
+		}
+		return c.finish(ctx, doc)
+	}
+}
+
+func declare(item *op.Operation, id string, props fields) {
+	addFile := func(key string, required bool) {
+		props[key] = fields{"type": "string", "minLength": 1, "pattern": filePattern, "description": "当前环境工件目录中的相对路径"}
+		if required {
+			names, _ := item.InputSchema["required"].([]string)
+			item.InputSchema["required"] = append(slices.Clone(names), key)
+		}
+	}
+	switch id {
+	case "cache.import", "cache.import.preview", "settings.import.preview", "change.show_file":
+		addFile("file", true)
+	case "settings.validate":
+		addFile("file", false)
+	case "change.plan":
+		addFile("report", false)
+		addFile("targets", false)
+	case "explain":
+		addFile("report", false)
+	case "recheck", "recheck.live", "recheck.collect":
+		addFile("report", true)
+	case "change.export":
+		addFile("file", false)
+		props["reference"] = fields{"type": "string", "pattern": "^[a-f0-9]{64}$"}
+		item.InputSchema["oneOf"] = []any{fields{"required": []string{"file"}}, fields{"required": []string{"reference"}}}
+	case "change.verify":
+		props["reference"] = fields{"type": "string", "pattern": "^[a-f0-9]{32}$"}
+	}
+	if strings.HasPrefix(id, "survey") {
+		props["quorum"] = fields{"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.6}
+		if id != "survey.draft" {
+			props["draft"] = fields{"type": "boolean", "description": "内联返回 YAML 草案"}
+		}
+	}
+	switch id {
+	case "change.plan", "collect":
+		props["export"] = fields{"type": "boolean", "description": "导出原生工件并返回相对路径"}
+	case "check.trial", "check.trial.export":
+		addFile("policy", true)
+	}
+	if id == "check.collect" || id == "report.collect" || id == "check.live" || id == "report.live" {
+		props["export"] = fields{"type": "string", "enum": []string{"json", "xlsx", "matrix", "text", "table"}, "description": "以指定格式导出同次观测的结果"}
+		item.InputSchema["not"] = fields{"required": []string{"export", "report-format"}}
+	}
+	if strings.HasPrefix(id, "check.") || strings.HasPrefix(id, "report.") || id == "check" || id == "report" {
+		formats := []string{"json", "matrix", "text", "table"}
+		key := "report-format"
+		if strings.HasSuffix(id, ".export") {
+			key = "format"
+			formats = append(formats, "xlsx")
+		}
+		props[key] = fields{"type": "string", "enum": formats, "default": "json"}
+	}
+	if f, ok := props["kind"].(fields); ok {
+		f["enum"] = []string{"configuration", "runtime"}
+	}
+	describe(item, id)
+}
+
+func describe(item *op.Operation, id string) {
+	descriptions := map[string]string{
+		"check.trial":        "离线试算临时策略，报告记录策略摘要与试算来源。",
+		"check.trial.export": "导出含试算用途和策略摘要的离线报告。",
+		"change.export":      "导出已审阅计划的逐设备、逐阶段原生脚本。",
+		"change.show_file":   "离线审阅工件目录中的原生计划。",
+		"survey.draft":       "从所选配置生成可审阅的策略 YAML 工件。",
+	}
+	switch {
+	case descriptions[id] != "":
+		item.Description = descriptions[id]
+	case strings.HasSuffix(id, ".export"):
+		item.Description = "按环境策略离线检查并导出原生报告。"
+	case strings.HasSuffix(id, ".live"):
+		item.Description = "在线读取当前设备配置：" + item.Description
+	case strings.HasSuffix(id, ".preview"):
+		item.Description = "仅预览：" + item.Description
+	}
+}
+
+func invalid(id string) fields {
+	return fields{"schema": "baseline." + id + ".error.v1", "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{fields{"code": "invalid_arguments"}}, "next_actions": []any{}}
 }

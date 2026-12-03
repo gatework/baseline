@@ -36,7 +36,11 @@ func (a *app) repairRecheck() *cobra.Command {
 		for _, id := range opt.checks {
 			ids = append(ids, assess.RuleID(strings.TrimSpace(id)))
 		}
-		saved, err := readRecheckReport(cmd.Context(), path, sel, ids)
+		binding, err := a.reportBinding(cmd.Context(), false)
+		if err != nil {
+			return err
+		}
+		saved, err := readRecheckReport(cmd.Context(), path, sel, ids, &binding)
 		if err != nil {
 			return err
 		}

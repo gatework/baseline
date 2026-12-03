@@ -148,9 +148,13 @@ func (d Device) Open() []Result {
 
 // Report is the result of one baseline run.
 type Report struct {
-	Source        backup.Counts `json:"source"`
-	SchemaVersion int           `json:"schema_version"`
-	GeneratedAt   time.Time     `json:"generated_at"`
+	// Environment and policy basis identify linked-service assessments, including offline policy trials.
+	Environment   string          `json:"environment,omitempty"`
+	PolicyBasis   string          `json:"policy_basis,omitempty"`
+	PolicyDigest  evidence.Digest `json:"policy_sha256,omitempty"`
+	Source        backup.Counts   `json:"source"`
+	SchemaVersion int             `json:"schema_version"`
+	GeneratedAt   time.Time       `json:"generated_at"`
 	// Checks are the declarations of every check in catalog order.
 	Checks  []Check  `json:"checks"`
 	Devices []Device `json:"devices"`

@@ -14,9 +14,10 @@ import (
 
 	nboot "github.com/gatework/netops/bootstrap"
 
+	"github.com/gatework/netops/cache"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/cli/cachecmd"
-	"github.com/gatework/netops/cli/settings"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/disk"
 	"github.com/gatework/netops/term"
@@ -44,7 +45,9 @@ var (
 
 // Env is the process environment of a run.
 type Env struct {
-	Stdout, Stderr io.Writer
+	// OperatorEnvironment binds a linked request to the service environment.
+	OperatorEnvironment string
+	Stdout, Stderr      io.Writer
 	// Environ and Home locate ~/.gatework/baseline.yml; both may be empty.
 	Environ map[string]string
 	Home    string
@@ -59,6 +62,7 @@ type app struct {
 	env                        Env
 	config, snapshotID, policy string
 	stateEnvironment           string
+	trialDigest                evidence.Digest
 	noSettings, json           bool
 	partialLive, quiet         bool
 	workers                    int
@@ -117,6 +121,14 @@ func (a *app) root() *cobra.Command {
 	root.Example = "  baseline cache import ./backups --environment lab\n  baseline check --environment lab --offline --topic snmp"
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		collect, _ := cmd.Flags().GetBool("collect")
+		if bound := a.env.OperatorEnvironment; bound != "" {
+			if a.read.Environment != "" && a.read.Environment != bound {
+				return usageError("请求与服务绑定的环境不同")
+			}
+			if a.policy != "" && (collect || a.read.Live || cmd.Name() != "check" && cmd.Name() != "report") {
+				return usageError("候选策略仅供离线试算")
+			}
+		}
 		if a.read.Offline && (cmd.Name() == "collect" || collect) {
 			return fmt.Errorf("%w：--offline 不能与采集同时使用", ncli.ErrUsage)
 		}
@@ -136,7 +148,7 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.json, "json", false, flagJSON)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("snapshot", "live")
-	root.AddCommand(settings.Command(a.runtimeEnv(), settings.WithSnapshotIDs(settings.Schema[bootstrap.Config], "snapshot")))
+	root.AddCommand(a.settingsCommand())
 	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	ncli.ApplySections(root,
 		ncli.Section{ID: "evidence", Title: "证据与采集", Commands: []string{"cache", "snapshot", "collect"}},
@@ -171,6 +183,9 @@ func (f regionSelectionFlag) GetSlice() []string {
 // settings reads tool defaults without opening a configured snapshot.
 func (a *app) settings(ctx context.Context) (bootstrap.Config, error) {
 	c, err := bootstrap.LoadSettings(ctx, a.config, a.env.Environ, a.env.Home, a.noSettings)
+	if err == nil && a.env.OperatorEnvironment != "" {
+		return a.bindSettings(ctx, c)
+	}
 	if a.policy != "" {
 		c.Policy = bootstrap.Policy{Path: a.policy}
 	}
@@ -189,6 +204,9 @@ func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
 		set, err := cachecmd.Pinned(ctx, a.runtimeEnv(), a.read.Environment, c.Environment, id)
 		if err != nil {
 			return c, err
+		}
+		if a.env.OperatorEnvironment != "" && a.snapshotID == "" && set.Manifest.Kind != "configuration" {
+			return c, usageError("默认基线快照需要 configuration 证据；运行态快照请显式指定")
 		}
 		c.Pinned = set
 		c.Source, c.Environment, c.Snapshot = set.ConfigDir(), set.Manifest.Environment, set.ID
@@ -223,6 +241,9 @@ func (a *app) buildConfig(ctx context.Context, c bootstrap.Config, profile *nboo
 	logger := slog.New(slog.DiscardHandler)
 	if profile != nil {
 		mode := a.read.Mode()
+		if a.env.OperatorEnvironment != "" && !a.read.Live {
+			mode = cache.ModeOffline
+		}
 		return bootstrap.BuildEnvironment(ctx, c, a.runtimeEnv(), *profile, mode, logger, a.env.Now)
 	}
 	if a.read.Live {
@@ -236,6 +257,9 @@ func (a *app) runtimeEnv() nboot.Env {
 }
 
 func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault bool) (*nboot.Environment, error) {
+	if a.env.OperatorEnvironment != "" && a.snapshotID == "" && c.Snapshot == "" {
+		return a.operatorProfile(ctx)
+	}
 	if a.snapshotID != "" || c.Snapshot != "" || (a.read.Environment == "" && c.Environment == "" && a.env.Environ["GATEWORK_ENVIRONMENT"] == "" && !a.read.Live && (!discoverDefault || a.noSettings)) {
 		return nil, nil //nolint:nilnil // Standalone sources run without a network profile.
 	}
@@ -268,12 +292,24 @@ func (a *app) cacheCmd(group cachecmd.Factory) *cobra.Command {
 		}
 		return cachecmd.Open(cmd.Context(), *profile, sel, nil)
 	})
+	if parent.Name() == "snapshot" {
+		a.scopeSnapshots(parent)
+	}
 	if parent.Name() == "cache" {
 		status, _, _ := parent.Find([]string{"status"})
 		var collection bool
 		status.Flags().BoolVar(&collection, "collection", false, "查看最近一次配置采集的逐设备回执和覆盖")
 		shared := status.RunE
 		status.RunE = func(cmd *cobra.Command, args []string) error {
+			if !collection && a.snapshotID == "" && a.env.OperatorEnvironment != "" {
+				c, err := a.settings(cmd.Context())
+				if err != nil {
+					return err
+				}
+				if c.Snapshot != "" {
+					return a.status(cmd, args)
+				}
+			}
 			if collection || a.snapshotID != "" {
 				return a.status(cmd, args)
 			}
