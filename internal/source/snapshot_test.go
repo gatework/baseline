@@ -241,3 +241,17 @@ func TestSnapshotPreservesBackupSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeDirectoryWithCompanionUsesCapturedDevice(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeCapture(t, root, "192.0.2.1", capture.Output{Command: "show running-config", Raw: nxConfig, Prompt: "LAB-LEAF#"})
+	companion := []byte(`[{"id":"substitute","name":"other","mgmt":"192.0.2.99","platform":"cisco_nxos"}]`)
+	if err := os.WriteFile(filepath.Join(root, source.InventoryFile), companion, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].Device.Mgmt.String() != "192.0.2.1" || rows[0].Read == nil {
+		t.Fatalf("original runtime membership: %+v, %v", rows, err)
+	}
+}

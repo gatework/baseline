@@ -61,6 +61,11 @@ func OpenArchive(ctx context.Context, root string) (*backup.Directory, error) {
 	if err != nil {
 		return nil, err
 	}
+	// When there are no backup rows, runtime membership comes from capture
+	// directories. An explicitly empty backup selection stays empty.
+	if index.Counts().Selected == 0 {
+		return index, nil
+	}
 	return index.WithInventory(inv)
 }
 
