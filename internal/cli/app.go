@@ -86,6 +86,9 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	cmd, err := ncli.Execute(ctx, root)
+	if field, ok := errors.AsType[nboot.FieldError](err); ok {
+		err = term.WithIssue(errors.Join(nboot.ErrConfig, err), term.Issue{Code: "invalid_config", Field: string(field), Reason: "invalid_value"})
+	}
 	ncli.ConfigureFailure(output, cmd, args, err)
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):

@@ -3,12 +3,14 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"slices"
 	"strings"
 
 	domain "github.com/gatework/baseline/internal/cli"
+	"github.com/gatework/netops/bootstrap"
 	op "github.com/gatework/netops/operator"
 )
 
@@ -121,9 +123,13 @@ func configure(s scope, item *op.Operation) {
 		}
 		args := maps.Clone(in)
 		c := invocation{scope: s, id: id}
-		defer c.files.Close()
+		defer func() { c.files.Close() }()
 		if err := c.prepare(ctx, args); err != nil {
-			return invalid(id), ctx.Err()
+			doc := invalid(id)
+			if field, ok := errors.AsType[bootstrap.FieldError](err); ok {
+				doc["issues"] = []any{fields{"code": "invalid_config", "field": string(field), "reason": "invalid_value"}}
+			}
+			return doc, ctx.Err()
 		}
 		doc, err := invoke(context.WithValue(ctx, invocationKey{}, &c), args)
 		if err != nil {
