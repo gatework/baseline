@@ -190,3 +190,37 @@ func TestCollectionExclusionPrecedesNetworkAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsArtifactPoliciesShareTheRequestScope(t *testing.T) {
+	h := newHarness(t)
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	outside := filepath.Join(t.TempDir(), "policy.yml")
+	if err := os.WriteFile(outside, []byte("layers: []"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(h.root, "linked.yml")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, reference, status string }{
+		{"relative", "policy.yml", "ok"},
+		{"relative-dot", "./policy.yml", "ok"},
+		{"absent", "absent.yml", "invalid"},
+		{"link", "linked.yml", "invalid"},
+		{"absolute", outside, "invalid"},
+		{"traversal", "../policy.yml", "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(h.root, "settings.yml"), []byte("environment: lab\npolicy: "+tc.reference+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, action := range []string{"settings.validate", "settings.import.preview"} {
+				h.call(t, action, map[string]any{"file": "settings.yml"}, tc.status)
+				files, err := os.ReadDir(temp)
+				if err != nil || len(files) != 0 {
+					t.Fatalf("private staging directory: %v %v", files, err)
+				}
+			}
+		})
+	}
+}

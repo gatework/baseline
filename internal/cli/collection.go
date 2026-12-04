@@ -97,7 +97,7 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 		}
 	}
 	if sel.Empty() && c.Pinned == nil {
-		idx, err := backup.Open(ctx, c.Source)
+		idx, err := bootstrap.OpenArchive(ctx, c.Source)
 		if err != nil {
 			return backup.Observations{}, fmt.Errorf("%w：无法读取配置备份，请先运行 baseline collect：%w", errRuntime, err)
 		}

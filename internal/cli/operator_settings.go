@@ -52,9 +52,15 @@ func (a *app) bindSettings(ctx context.Context, c bootstrap.Config) (bootstrap.C
 
 func (a *app) settingsCommand() *cobra.Command {
 	layout := a.runtimeEnv()
-	validate := settings.WithSnapshotIDs(settings.Schema[bootstrap.Config], "snapshot")
+	schema := settings.WithSnapshotIDs(settings.Schema[bootstrap.Config], "snapshot")
+	validate := func(_ context.Context, doc nboot.SettingsFile) error {
+		if err := schema(doc.Body); err != nil {
+			return err
+		}
+		return bootstrap.ValidateSettings(doc, layout)
+	}
 	bound := func(ctx context.Context, doc nboot.SettingsFile) error {
-		if err := validate(doc.Body); err != nil {
+		if err := schema(doc.Body); err != nil {
 			return err
 		}
 		var c bootstrap.Config
@@ -77,11 +83,11 @@ func (a *app) settingsCommand() *cobra.Command {
 				return usageError("默认基线快照需要 configuration 证据")
 			}
 		}
-		return nil
+		return bootstrap.ValidateSettings(doc, layout)
 	}
 	group := settings.DocumentCommand(layout, bound)
 	if a.env.OperatorEnvironment == "" {
-		native := settings.Command(layout, validate)
+		native := settings.DocumentCommand(layout, validate)
 		imp, _, _ := native.Find([]string{"import"})
 		scoped, _, _ := group.Find([]string{"import"})
 		run := imp.RunE

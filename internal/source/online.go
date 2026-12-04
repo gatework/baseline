@@ -1,9 +1,7 @@
 package source
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -49,18 +47,4 @@ func batchInventory(root string) (*device.Inventory, error) {
 		return nil, fs.ErrInvalid
 	}
 	return inv, nil
-}
-
-func collectedDevices(ctx context.Context, inv *device.Inventory, hosts []device.Device) ([]device.Device, error) {
-	if inv.Len() != len(hosts) {
-		return nil, fmt.Errorf("source: inconsistent batch inventory")
-	}
-	for i, host := range hosts {
-		dev, ok := inv.ByAddr(host.Mgmt)
-		if !ok || dev.Name != host.Name || dev.Vendor != host.Vendor {
-			return nil, fmt.Errorf("source: inconsistent batch identity for %s", host.Mgmt)
-		}
-		hosts[i] = dev
-	}
-	return hosts, ctx.Err()
 }

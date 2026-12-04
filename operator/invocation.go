@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	domain "github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/store/artifact"
@@ -149,8 +150,36 @@ func (c *invocation) inputs(ctx context.Context, args fields) error {
 		case c.id == "change.show_file" || c.id == "change.export":
 			c.flags = append(c.flags, "--show="+local)
 		default:
+			if strings.HasPrefix(c.id, "settings.") {
+				if err := c.stageSettingsPolicy(ctx, name, local); err != nil {
+					return err
+				}
+			}
 			c.operands = append(c.operands, local)
 		}
+	}
+	return nil
+}
+
+// The settings file and its referenced policy share one private staging tree.
+func (c *invocation) stageSettingsPolicy(ctx context.Context, name, local string) error {
+	body, _, err := bootstrap.ReadFile(ctx, local, false)
+	if err != nil {
+		return err
+	}
+	var config domain.Config
+	if err := bootstrap.DecodeYAML(body, &config); err != nil {
+		return err
+	}
+	ref := config.Policy.Path
+	if ref == "" {
+		return nil
+	}
+	if filepath.IsAbs(ref) || ref == "~" || strings.HasPrefix(ref, "~/") {
+		return bootstrap.FieldError("policy")
+	}
+	if _, err = c.files.Stage(ctx, filepath.ToSlash(filepath.Join(filepath.Dir(name), ref)), artifact.FileOnly); err != nil {
+		return bootstrap.FieldError("policy")
 	}
 	return nil
 }

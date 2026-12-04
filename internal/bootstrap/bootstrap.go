@@ -122,6 +122,11 @@ func LoadSettings(ctx context.Context, explicit string, environ map[string]strin
 	if err != nil {
 		return Config{}, err
 	}
+	return parseSettings(document, env)
+}
+
+func parseSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) (Config, error) {
+	home := env.Home
 	var c Config
 	if document.Path != "" {
 		if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
@@ -136,6 +141,32 @@ func LoadSettings(ctx context.Context, explicit string, environ map[string]strin
 	c.Source = cmp.Or(nbootstrap.ResolvePath(c.Source, dir, home), store.LatestDir(c.BackupDir))
 	c.Policy.Path = nbootstrap.ResolvePath(c.Policy.Path, dir, home)
 	return c, nil
+}
+
+// ValidateSettings checks the document's naming rules and resolves its policy with
+// the same catalog used for inspections. It does not open a device or an archive.
+func ValidateSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) error {
+	c, err := parseSettings(document, env)
+	if err != nil {
+		return err
+	}
+	if _, err := c.namingRules(); err != nil {
+		return nbootstrap.FieldError("naming")
+	}
+	pol, err := LoadPolicy(c.Policy)
+	if err != nil {
+		return nbootstrap.FieldError("policy")
+	}
+	catalog, err := Catalog(pol)
+	if err != nil || pol.Validate(catalog.IDs()) != nil {
+		return nbootstrap.FieldError("policy")
+	}
+	return nil
+}
+
+// OpenArchive returns the planned members with their verified companion identities.
+func OpenArchive(ctx context.Context, root string) (*backup.Directory, error) {
+	return source.OpenArchive(ctx, root)
 }
 
 // App is the wired application.
