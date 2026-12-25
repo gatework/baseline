@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"go4.org/netipx"
+	"github.com/gatework/netops/set/ipset"
 )
 
 // LineKind is the kind of a login line.
@@ -198,9 +198,9 @@ func (a ACL) SourceRestricted() bool {
 
 // ACL holds a named or numbered access list and any evaluated IPv4 source set.
 type ACL struct {
-	SourceUnknownLine int           `json:"source_unknown_line,omitempty"` // first line preventing proof of effective sources
-	Sources           *netipx.IPSet `json:"-"`
-	Name              string        `json:"name"`
-	Rules             int           `json:"rules"`
-	Line              int           `json:"line,omitempty"`
+	SourceUnknownLine int        `json:"source_unknown_line,omitempty"` // first line preventing proof of effective sources
+	Sources           *ipset.Set `json:"-"`
+	Name              string     `json:"name"`
+	Rules             int        `json:"rules"`
+	Line              int        `json:"line,omitempty"`
 }

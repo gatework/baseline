@@ -4,23 +4,17 @@ import (
 	"encoding/binary"
 	"math/bits"
 	"net/netip"
-	"slices"
 	"strconv"
-
-	"go4.org/netipx"
 
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/set/ipset"
 )
 
 // SourceSet evaluates a basic IPv4 ACL in first-match order. Unsupported
 // clauses and ambiguous sequence order return the offending node.
-func SourceSet(n *parse.Node, comware bool) (*netipx.IPSet, *parse.Node) {
-	type rule struct {
-		permit bool
-		prefix netip.Prefix
-	}
-	var rules []rule
+func SourceSet(n *parse.Node, comware bool) (*ipset.Set, *parse.Node) {
+	var rules []sourceRule
 	last := -1
 	for _, c := range n.Children {
 		w := token.Split(c.Text)
@@ -43,19 +37,41 @@ func SourceSet(n *parse.Node, comware bool) (*netipx.IPSet, *parse.Node) {
 		if !ok {
 			return nil, c
 		}
-		rules = append(rules, rule{action == "permit", prefix})
+		rules = append(rules, sourceRule{action == "permit", prefix})
 	}
-	var set netipx.IPSetBuilder
-	for _, r := range slices.Backward(rules) {
-		if r.permit {
-			set.AddPrefix(r.prefix)
-		} else {
-			set.RemovePrefix(r.prefix)
-		}
-	}
-	effective, err := set.IPSet()
+	effective, err := effectiveSources(rules)
 	if err != nil {
 		return nil, n
+	}
+	return &effective, nil
+}
+
+type sourceRule struct {
+	permit bool
+	prefix netip.Prefix
+}
+
+// Evaluate from the implicit deny backwards. An earlier action overrides
+// later ones. Consecutive rules with the same action commute, so build
+// their union once before applying it to the accumulated result.
+func effectiveSources(rules []sourceRule) (ipset.Set, error) {
+	var effective ipset.Set
+	for len(rules) > 0 {
+		permit := rules[len(rules)-1].permit
+		var b ipset.Builder
+		for len(rules) > 0 && rules[len(rules)-1].permit == permit {
+			b.AddPrefix(rules[len(rules)-1].prefix)
+			rules = rules[:len(rules)-1]
+		}
+		group, err := b.Build()
+		if err != nil {
+			return ipset.Set{}, err
+		}
+		if permit {
+			effective = effective.Union(group)
+		} else {
+			effective = effective.Difference(group)
+		}
 	}
 	return effective, nil
 }
