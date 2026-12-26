@@ -15,8 +15,8 @@ func (x *extraction) wirelessDomains(ctx context.Context) error {
 	if len(doc.Sections("wlan ap")) == 0 && len(doc.Sections("wlan ap-group")) == 0 {
 		return nil
 	}
-	cfg := comware.DecodeWLAN(doc.Content())
-	if err := ctx.Err(); err != nil {
+	cfg, err := comware.DecodeWLAN(ctx, doc.Content())
+	if err != nil {
 		return err
 	}
 	if !cfg.Complete {

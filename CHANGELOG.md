@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## v0.18.0（2026-12-26）
+
+- Comware 无线准入检查向共享 WLAN 解析器传递请求上下文，取消时停止推断认证域。`portal domain` 或 `portal apply web-server` 缺少参数时，相关配置不能作为 NAC 合规证据。
+- 发布包提供 macOS arm64、Linux amd64 和 Linux arm64 版本。
+
 ## v0.17.0（2026-12-26）
 
 

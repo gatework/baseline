@@ -312,6 +312,8 @@ func TestInvalidWirelessBindingsAreNotNACProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{
+		strings.Replace(string(body), "service-template enable", "portal domain\n service-template enable", 1),
+		strings.Replace(string(body), "service-template enable", "portal apply web-server\n service-template enable", 1),
 		strings.Replace(string(body), "vlan 10", "vlan xyz", 1),
 		strings.Replace(string(body), "vlan 10", "vlan 4095", 1),
 		strings.Replace(string(body), "return", "wlan ap lab-ap model new\n#\nreturn", 1),
