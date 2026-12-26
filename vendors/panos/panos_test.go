@@ -88,3 +88,20 @@ func TestNamedSyslogAttributes(t *testing.T) {
 		})
 	}
 }
+
+func FuzzExtract(f *testing.F) {
+	f.Add("set deviceconfig system permitted-ip [ 192.0.2.1 198.51.100.0/24 ]")
+	f.Add("")
+	x := panos.New()
+	dialect := x.Dialect()
+	f.Fuzz(func(t *testing.T, text string) {
+		doc, err := config.Parse(t.Context(), text, dialect, parse.Limits{})
+		if err != nil {
+			t.Skip()
+		}
+		ex, err := x.Extract(t.Context(), device.Device{ID: "lab"}, doc)
+		if err != nil || ex.Posture == nil || !ex.Coverage.Complete(baseline.DialectFacet(x.Vendor())) {
+			t.Fatalf("invalid extraction: %v", err)
+		}
+	})
+}

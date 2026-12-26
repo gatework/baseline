@@ -17,7 +17,7 @@ import (
 var (
 	varName     = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	varRef      = regexp.MustCompile(`\$\{([a-z][a-z0-9_.-]*)\}`)
-	regionTerm  = regexp.MustCompile(`(^|[ ,\t])region=`)
+	regionTerm  = regexp.MustCompile(`(^|[ ,\t\r\n])region=`)
 	wholeVarRef = regexp.MustCompile(`^\$\{([a-z][a-z0-9_.-]*)\}$`)
 )
 
@@ -80,7 +80,8 @@ func (p *Policy) ResolveFor(d device.Device, now time.Time, known, selected []as
 		}
 	}
 	r.SiteParameters = p.siteParameters(r.ParamLayers)
-	for id, rp := range r.Policy.Rules {
+	for _, id := range slices.Sorted(maps.Keys(r.Policy.Rules)) {
+		rp := r.Policy.Rules[id]
 		params, err := p.expand(d, rp.Params)
 		if err != nil {
 			return Resolved{}, fmt.Errorf("policy: check %s: %w", id, err)
@@ -125,7 +126,7 @@ func (p *Policy) siteParameters(origins map[assess.RuleID]map[string]string) map
 	return out
 }
 
-var siteTerm = regexp.MustCompile(`(^|[ ,\t])site=`)
+var siteTerm = regexp.MustCompile(`(^|[ ,\t\r\n])site=`)
 
 func (p *Policy) siteValue(value any) bool {
 	switch v := value.(type) {
@@ -222,7 +223,7 @@ func (l Layer) applies(d device.Device) bool {
 // parameters replace one by one.
 func merge(a, b assess.RulePolicy) assess.RulePolicy {
 	if b.Enabled != nil {
-		a.Enabled = b.Enabled
+		a.Enabled = new(*b.Enabled)
 	}
 	if b.Severity != assess.SeverityUnset {
 		a.Severity = b.Severity
@@ -246,8 +247,8 @@ func (p *Policy) expand(d device.Device, params map[string]any) (map[string]any,
 		return params, nil
 	}
 	out := make(map[string]any, len(params))
-	for k, v := range params {
-		e, err := p.expandValue(d, v)
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		e, err := p.expandValue(d, params[k])
 		if err != nil {
 			return nil, fmt.Errorf("param %s: %w", k, err)
 		}
@@ -289,32 +290,35 @@ func (p *Policy) expandValue(d device.Device, v any) (any, error) {
 	return v, nil
 }
 
-// value returns a variable's value for d: a device variable, a label or a
-// lookup. Missing labels and lookup misses without default are "".
+// value resolves a device variable or lookup. An absent lookup key must
+// have an explicit fallback so an empty expectation cannot disable a check.
 func (p *Policy) value(d device.Device, name string) (any, error) {
 	if f, ok := builtins[name]; ok {
 		return f(d), nil
 	}
 	if k, ok := strings.CutPrefix(name, "label."); ok {
-		return d.Labels[k], nil
+		v, ok := d.Labels[k]
+		if !ok {
+			return nil, fmt.Errorf("%w: missing label %q", ErrInvalid, k)
+		}
+		return v, nil
 	}
 	l, ok := p.vars[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: unknown variable %q", ErrInvalid, name)
 	}
 	key, err := p.value(d, l.By)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range l.Values {
-		if strings.EqualFold(k, fmt.Sprint(key)) {
-			return v, nil
+	value, present := l.Values[foldKey(fmt.Sprint(key))]
+	if err != nil || !present {
+		if l.Default == nil {
+			return nil, fmt.Errorf("%w: variable %s: no matching value or default", ErrInvalid, name)
 		}
+		value = l.Default
 	}
-	if l.Default == nil {
-		return "", nil
+	if list, ok := value.([]any); ok {
+		return slices.Clone(list), nil
 	}
-	return l.Default, nil
+	return value, nil
 }
 
 // ParseSelector parses device selector expressions, accepting "region=X" for
@@ -324,7 +328,7 @@ func ParseSelector(exprs ...string) (device.Selector, error) {
 	for i, e := range exprs {
 		out[i] = NormalizeSelector(e)
 	}
-	return device.ParseSelector(out...)
+	return device.ParseSelection(out, nil)
 }
 
 // NormalizeSelector expands the region naming-rule label for the shared device selector.

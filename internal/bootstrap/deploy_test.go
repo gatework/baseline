@@ -18,6 +18,7 @@ import (
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/deploy"
+	"github.com/gatework/baseline/internal/repairvendor"
 	"github.com/gatework/baseline/remediate"
 )
 
@@ -41,12 +42,28 @@ func TestRemediationNativeComware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := app.Remediation(ctx, sel, []assess.RuleID{"ntp.servers"}, nil, nil)
+	fresh, models, err := app.Runner.ReviewInputs(ctx, selection, []assess.RuleID{"ntp.servers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the full wire dialogue with a synthetic session. No real
+	// hardware qualification is added to the release registry.
+	p, err := remediate.BuildContext(ctx, nil, fresh, models, func(in remediate.RenderInput) remediate.RenderResult {
+		r := repairvendor.Render(in)
+		if r.Status != remediate.Manual || r.Reason != "write_not_qualified" {
+			t.Fatalf("unqualified script: %+v", r)
+		}
+		r.Status, r.Reason = remediate.Ready, ""
+		return r
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Waves) != 1 || len(p.Devices) != 1 || len(p.Devices[0].Actions) != 1 {
 		t.Fatalf("fixture plan not actionable: %+v", p)
+	}
+	if ValidateWriteScope(p) == nil {
+		t.Fatal("production gate accepted simulation")
 	}
 	body, err := os.ReadFile(filepath.Join(src, name+"-192.0.2.11.txt"))
 	if err != nil {

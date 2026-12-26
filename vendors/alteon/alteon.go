@@ -2,6 +2,8 @@ package alteon
 
 import (
 	"context"
+	"encoding/binary"
+	"math/bits"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/set/ipset"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -71,6 +74,9 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		x.section(n)
 	}
 	x.finish()
+	if err := ctx.Err(); err != nil {
+		return baseline.Extraction{}, err
+	}
 	return x.tally.Result(p), nil
 }
 
@@ -86,15 +92,18 @@ type extraction struct {
 func (x *extraction) section(n *parse.Node) {
 	p, svc := x.p, &x.p.Services
 	path := strings.Fields(n.Text)
+	if len(path) == 0 {
+		return
+	}
 	arg := ""
 	if len(path) > 1 {
 		arg = path[1]
 	}
 	switch path[0] {
 	case "/c/sys/ntp":
-		ntp(p, n)
+		x.ntp(n)
 	case "/c/sys/syslog":
-		syslog(p, n)
+		x.syslog(n)
 	case "/c/sys/tacacs":
 		x.tacacs, x.local = aaa(p, n, "tacacs")
 	case "/c/sys/radius":
@@ -104,18 +113,9 @@ func (x *extraction) section(n *parse.Node) {
 	case "/c/sys/access":
 		x.access(n)
 	case "/c/sys/access/mgmt/add":
-		mode := baseline.AccessUnknown
-		if len(path) == 4 {
-			mask, err := netip.ParseAddr(path[2])
-			if err == nil && mask.Is4() {
-				mode = mgmt.AddressAccess(path[1])
-				if mode == baseline.AccessRestricted && mask.IsUnspecified() {
-					mode = baseline.AccessUnrestricted
-				}
-			}
-		}
+		grant := managementGrant(path)
 		for proto := range strings.SplitSeq(path[len(path)-1], "|") {
-			x.grants[proto] = x.grants[proto].With(mode, n.Line.Number)
+			x.grants[proto] = x.grants[proto].With(grant, n.Line.Number)
 		}
 	case "/c/sys/access/sshd/on":
 		svc.SSH.State, svc.SSH.Line = baseline.StateEnabled, n.Line.Number
@@ -136,23 +136,40 @@ func (x *extraction) section(n *parse.Node) {
 	}
 }
 
+// managementGrant accepts only a contiguous IPv4 subnet mask.
+func managementGrant(path []string) ipset.Range {
+	if len(path) != 4 {
+		return ipset.Range{}
+	}
+	addr, _ := netip.ParseAddr(path[1])
+	mask, _ := netip.ParseAddr(path[2])
+	if !addr.Is4() || !mask.Is4() {
+		return ipset.Range{}
+	}
+	octets := mask.As4()
+	wild := ^binary.BigEndian.Uint32(octets[:])
+	if wild&(wild+1) != 0 {
+		return ipset.Range{}
+	}
+	r, _ := ipset.RangeOfPrefix(netip.PrefixFrom(addr, bits.LeadingZeros32(wild)))
+	return r
+}
+
 // finish applies the management ACL and builds the login method set.
 func (x *extraction) finish() {
 	p, svc := x.p, &x.p.Services
 	for proto, s := range mgmt.Listeners(svc) {
-		if acl, restricted := x.grants[proto].Apply(s, aclMgmt); restricted {
-			p.ACLs[aclMgmt] = acl
-		}
+		x.grants[proto].Bind(s, p.ACLs, aclMgmt, proto)
 	}
 	var snmp baseline.Service
-	acl, snmpRestricted := x.grants["snmp"].Apply(&snmp, aclMgmt)
-	if snmpRestricted {
-		p.ACLs[aclMgmt] = acl
+	x.grants["snmp"].Bind(&snmp, p.ACLs, aclMgmt, "snmp")
+	if snmp.Access == baseline.AccessUnknown && snmp.AccessLine != 0 && len(p.SNMP.Communities) > 0 {
+		x.tally.Unrecognized(baseline.FacetSNMP, snmp.AccessLine, "mgmt")
 	}
 	for j := range p.SNMP.Communities {
-		if snmpRestricted {
-			p.SNMP.Communities[j].ACL = aclMgmt
-			p.SNMP.Communities[j].ACLLine = p.ACLs[aclMgmt].Line
+		if snmp.Access == baseline.AccessRestricted {
+			p.SNMP.Communities[j].ACL = snmp.ACL
+			p.SNMP.Communities[j].ACLLine = snmp.AccessLine
 		}
 		p.SNMP.Communities[j].Write = p.SNMP.Communities[j].Write || x.snmpWrite
 	}
@@ -170,6 +187,8 @@ func (x *extraction) finish() {
 func toggle(s *baseline.Service, arg string, n *parse.Node) {
 	if strings.HasPrefix(arg, "e") {
 		s.State, s.Line = baseline.StateEnabled, n.Line.Number
+	} else if strings.HasPrefix(arg, "d") {
+		s.State, s.Line = baseline.StateDisabled, n.Line.Number
 	}
 }
 
@@ -198,13 +217,20 @@ func (x *extraction) access(n *parse.Node) {
 	}
 }
 
-func ntp(p *baseline.Posture, n *parse.Node) {
+func (x *extraction) ntp(n *parse.Node) {
+	p := x.p
 	for _, c := range n.Children {
 		w := token.Split(c.Text)
 		switch w.At(0) {
 		case "on":
 			p.Time.NTPState = baseline.StateEnabled
+		case "off":
+			p.Time.NTPState = baseline.StateDisabled
 		case "prisrv", "secsrv":
+			if w.At(1) == "" {
+				x.tally.Unrecognized(baseline.FacetNTP, c.Line.Number, w.At(0))
+				continue
+			}
 			rank := baseline.RankPrimary
 			if w.At(0) == "secsrv" {
 				rank = baseline.RankSecondary
@@ -215,18 +241,25 @@ func ntp(p *baseline.Posture, n *parse.Node) {
 		case "tzone":
 			if d, ok := tz.ParseFormat(w.At(1)); ok {
 				p.Time.Timezone = baseline.Timezone{Name: w.At(1), Offset: d, Set: true, Line: c.Line.Number}
+			} else {
+				x.tally.Unrecognized(baseline.FacetClock, c.Line.Number, "tzone")
 			}
 		}
 	}
 }
 
-func syslog(p *baseline.Posture, n *parse.Node) {
+func (x *extraction) syslog(n *parse.Node) {
+	p := x.p
 	for _, c := range n.Children {
 		w := token.Split(c.Text)
 		if hostSlot.MatchString(w.At(0)) && w.At(1) != "0.0.0.0" {
 			s := baseline.Server{Host: w.At(1), Rank: baseline.RankOrdered, Line: c.Line.Number}
 			if len(w) > 5 {
-				s.Port = w.Int(w.At(4))
+				s.Port = w.From(4).Int(w.At(4))
+			}
+			if s.Host == "" || len(w) > 5 && (s.Port < 1 || s.Port > 65535) {
+				x.tally.Unrecognized(baseline.FacetLogging, c.Line.Number, "hst")
+				continue
 			}
 			p.Logging.Hosts = append(p.Logging.Hosts, s)
 		}

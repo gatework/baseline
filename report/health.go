@@ -42,6 +42,10 @@ type Health struct {
 	// MissingEvidence is the subset of unassessed checks with missing or
 	// partial evidence, as distinct from unsupported platform features.
 	MissingEvidence int `json:"missing_evidence"`
+	// PartialFailures counts failed checks with additional unresolved evidence.
+	// They remain in Failed and count only once in the rate.
+	PartialFailures int `json:"partial_failures"`
+	unavailable     bool
 }
 
 // Rate returns the fraction of passes among evaluated, unwaived checks.
@@ -67,6 +71,8 @@ func (h Health) Status() string {
 	switch {
 	case h.Failed > 0:
 		return HealthNoncompliant
+	case h.unavailable:
+		return HealthUnavailable
 	case h.Errors > 0 && h.Passed+h.Waived+h.Unsupported+h.Disabled == 0:
 		return HealthUnavailable
 	case h.Errors > 0 || h.MissingEvidence > 0:
@@ -82,17 +88,16 @@ func (h Health) Status() string {
 
 // Health returns the outcome counts of the selected checks on a device.
 func (d Device) Health(checks []Check) Health {
-	var h Health
-	if d.Error != "" {
-		h.Errors = len(checks)
-		return h
-	}
-	for _, status := range d.CheckStatuses(checks) {
+	h := Health{unavailable: d.Error != ""}
+	for id, status := range d.CheckStatuses(checks) {
 		switch status {
 		case StatusPass:
 			h.Passed++
 		case StatusFail:
 			h.Failed++
+			if d.RuleIncomplete(id) {
+				h.PartialFailures++
+			}
 		case StatusWaived:
 			h.Waived++
 		case StatusDisabled:
@@ -112,6 +117,9 @@ func (d Device) Health(checks []Check) Health {
 // RuleReason distinguishes a platform-specific rule that cannot apply from
 // an applicable rule whose configuration evidence is missing or partial.
 func (d Device) RuleReason(rule assess.RuleOutcome) string {
+	if rule.State == assess.RuleRan && d.RuleIncomplete(rule.Rule) {
+		return string(assess.ReasonInsufficientEvidence)
+	}
 	if rule.Reason == assess.ReasonInsufficientEvidence && slices.ContainsFunc(rule.Missing, func(dim evidence.Dimension) bool {
 		dialect, isDialect := strings.CutPrefix(string(dim), "dialect.")
 		return d.Coverage.Status(dim) == evidence.StatusUnsupported || isDialect && d.Vendor != "" && dialect != d.Vendor

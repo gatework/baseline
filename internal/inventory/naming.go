@@ -61,7 +61,9 @@ func (n *Naming) Classify(d device.Device) device.Device {
 		}
 	}
 	if region := strings.ToLower(groups["region"]); region != "" {
-		d.Labels["region"] = region
+		if _, explicit := d.Labels["region"]; !explicit {
+			d.Labels["region"] = region
+		}
 		if d.Site == "" {
 			d.Site = strings.ToUpper(groups["region"]) + groups["campus"]
 		}
@@ -76,7 +78,9 @@ func (n *Naming) Classify(d device.Device) device.Device {
 		if g == "region" || g == "role" || g == "seq" {
 			continue
 		}
-		d.Labels[g] = strings.ToLower(groups[g])
+		if _, explicit := d.Labels[g]; !explicit {
+			d.Labels[g] = strings.ToLower(groups[g])
+		}
 	}
 	return d
 }

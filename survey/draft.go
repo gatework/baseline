@@ -102,7 +102,7 @@ func (s Survey) regionNamed(k Key, global Distribution) bool {
 	var regions, eligible int
 	for _, d := range s.Distributions {
 		region, ok := strings.CutPrefix(d.Scope, "region=")
-		if !ok || d.Check != k.Check {
+		if !ok || d.Check != k.Check || d.Eligible == 0 {
 			continue
 		}
 		if !d.Reached || !strings.EqualFold(d.Consensus, region) {

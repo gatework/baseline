@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/iface"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline"
@@ -33,7 +33,7 @@ func (x *explanation) selectPort(name string) error {
 	}
 	for i := range assessment.Ports {
 		p := &assessment.Ports[i]
-		if iface.Equal(p.Name, name) {
+		if profiles.Interfaces().Equal(p.Name, name) {
 			if x.Port != nil {
 				return fmt.Errorf(errDuplicateInterface, x.Device.Label(), name)
 			}
@@ -81,7 +81,7 @@ func portFindings(results []report.Result, p baseline.PortDecision) []report.Res
 	projected := []report.Result{}
 	for _, res := range results {
 		if !slices.ContainsFunc(res.Finding.Fields, func(f evidence.Field) bool {
-			return f.Key == "interface" && iface.Equal(f.Value, p.Name)
+			return f.Key == "interface" && profiles.Interfaces().Equal(f.Value, p.Name)
 		}) {
 			continue
 		}

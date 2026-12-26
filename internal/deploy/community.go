@@ -43,6 +43,15 @@ func (s *stageSession) checkCommunity(ctx context.Context, k stageKey, config st
 	return err
 }
 
+func migrationTarget(a remediate.Action) remediate.Target {
+	for _, id := range a.Rules {
+		if t, ok := a.Targets[id]; ok {
+			return t
+		}
+	}
+	return remediate.Target{}
+}
+
 func (s *stageSession) communityLine(ctx context.Context, k stageKey, config string, state migrationState) (int, error) {
 	a := s.d.Actions[k.action]
 	_, lineText, ok := strings.Cut(a.Subject, "/snmp-community-ref:line-")
@@ -50,13 +59,7 @@ func (s *stageSession) communityLine(ctx context.Context, k stageKey, config str
 	if !ok || err != nil || !slices.Contains(a.Lines, line) || s.opt.Open.Communities == nil {
 		return 0, s.stop("community identity unavailable")
 	}
-	t := remediate.Target{}
-	for _, id := range a.Rules {
-		if target, ok := a.Targets[id]; ok {
-			t = target
-			break
-		}
-	}
+	t := migrationTarget(a)
 	old, err := s.resolve(ctx, t.PreviousCredentialRef)
 	if err != nil {
 		return 0, s.stop("original credential unavailable")

@@ -1,12 +1,14 @@
 package workflow
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/device"
 
 	"github.com/gatework/baseline/report"
 )
@@ -89,4 +91,76 @@ func (r *Runner) ruleScope(ids []assess.RuleID) (ruleScope, error) {
 		scope.selected = slices.Clone(ids)
 	}
 	return scope, nil
+}
+
+// Selection binds the classified targets and the peer inventory to one source scan.
+type Selection struct{ all, targets []Target }
+
+// Devices lists the selected identities, including rows with unavailable configurations.
+func (s Selection) Devices() []device.Device {
+	out := make([]device.Device, len(s.targets))
+	for i, t := range s.targets {
+		out[i] = t.Device.Clone()
+	}
+	return out
+}
+
+// ForDevice narrows the captured selection while retaining its peer inventory.
+func (s Selection) ForDevice(d device.Device) (Selection, error) {
+	var match *Target
+	for i := range s.targets {
+		t := &s.targets[i]
+		if device.Compare(t.Device, d) != 0 || t.Device.Name != d.Name {
+			continue
+		}
+		if match != nil {
+			return Selection{}, fmt.Errorf("workflow: ambiguous target %q", d.ID)
+		}
+		match = t
+	}
+	if match == nil {
+		return Selection{}, ErrNoTargets
+	}
+	return Selection{all: s.all, targets: []Target{*match}}, nil
+}
+
+// Select captures the source once. Later checks use the read functions from that scan.
+func (r *Runner) Select(ctx context.Context, sel device.Selector) (Selection, error) {
+	all, err := r.allTargets(ctx)
+	if err != nil {
+		return Selection{}, err
+	}
+	ts, err := selectedTargets(all, sel)
+	return Selection{all: all, targets: ts}, err
+}
+
+// Devices returns the matching, classified inventory identities.
+func (r *Runner) Devices(ctx context.Context, sel device.Selector) ([]device.Device, error) {
+	selected, err := r.Select(ctx, sel)
+	return selected.Devices(), err
+}
+
+func (r *Runner) allTargets(ctx context.Context) ([]Target, error) {
+	all, err := r.src.Scan(ctx)
+	if err != nil || r.o.Classify == nil {
+		return all, err
+	}
+	all = slices.Clone(all)
+	for i := range all {
+		all[i].Device = r.o.Classify(all[i].Device)
+	}
+	return all, nil
+}
+
+func selectedTargets(all []Target, sel device.Selector) ([]Target, error) {
+	out := make([]Target, 0, len(all))
+	for _, t := range all {
+		if sel.Match(t.Device) {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoTargets
+	}
+	return out, nil
 }

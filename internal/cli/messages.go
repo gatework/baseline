@@ -178,6 +178,7 @@ var repairReasons = map[string]string{
 	"report_check_scope_mismatch":  "原报告的检查范围与当前选择不一致",
 	"report_policy_mismatch":       "生效策略已变化，需重新检查",
 	"report_source_mismatch":       "当前备份或设备身份与原报告不一致",
+	"write_not_qualified":          "此平台、型号、版本和动作尚未通过实机验收，仅供人工审阅",
 	"site_target_unconfirmed":      "站点时间源待负责人确认",
 	"source_model_mismatch":        "解析模型与备份摘要不一致",
 	"unsupported":                  "该平台缺少检查所需能力",
@@ -192,4 +193,6 @@ const (
 	flagRecheckRules   = "仅复验指定规则"
 	flagRecheckReport  = "原检查报告 JSON"
 )
+const msgUnboundSource = "密钥来源尚未绑定。可以导出模板，下发或复验前需指定密钥来源并重新生成计划。"
+
 const errRecheckScope = "所选检查项超出已保存报告的范围"

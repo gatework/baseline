@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 
+	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/workbook"
 	"github.com/gatework/baseline/report"
 )
@@ -116,6 +117,46 @@ func TestWrite(t *testing.T) {
 			t.Errorf("cell %s %s formula %q type %v, errors %v, %v", literal.name, cell, got, kind, err, kindErr)
 		}
 	}
+}
+
+func TestPartialFailuresAndEffectiveSeverity(t *testing.T) {
+	t.Parallel()
+	const id = "service.ssh_acl"
+	cov, err := evidence.NewCoverage(map[evidence.Dimension]evidence.Status{baseline.FacetSSHACLSources: evidence.StatusPartial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := report.Device{
+		Coverage: cov,
+		Policy:   map[assess.RuleID]assess.RulePolicy{id: {Severity: assess.SeverityCritical}},
+		Rules:    []assess.RuleOutcome{{Rule: id, State: assess.RuleRan}},
+	}
+	rep := report.Report{Checks: []report.Check{{ID: id, Severity: assess.SeverityLow}}, Devices: []report.Device{d, d}}
+	rep.Devices[0].Results = []report.Result{
+		{Finding: assess.Finding{Rule: id, Severity: assess.SeverityCritical}},
+		{Finding: assess.Finding{Rule: id, Severity: assess.SeverityCritical}},
+	}
+	path := filepath.Join(t.TempDir(), "partial.xlsx")
+	if err := workbook.Write(t.Context(), path, rep); err != nil {
+		t.Fatal(err)
+	}
+	book, err := excelize.OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	checkCells(t, book, "设备总览", 2, map[string]string{
+		"未通过": "1", "未通过且证据不足": "1", "未豁免问题数": "2", "其中证据不足": "0", "通过率": "0",
+	})
+	checkCells(t, book, "检查项汇总", 2, map[string]string{
+		"未通过": "1", "未通过且证据不足": "1", "未评估": "1", "其中证据不足": "1", "通过率": "0",
+	})
+	checkCells(t, book, "设备检查明细", 2, map[string]string{
+		"默认严重级": "low", "生效严重级": "critical", "状态码": "fail", "原因": "insufficient_evidence",
+	})
+	checkCells(t, book, "设备检查明细", 3, map[string]string{
+		"状态码": "incomplete", "原因": "insufficient_evidence",
+	})
 }
 
 func TestWriteKeepsPreviousFileOnError(t *testing.T) {

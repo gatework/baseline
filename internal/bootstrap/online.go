@@ -7,7 +7,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
+	"path/filepath"
+	"sync"
 	"time"
 
 	ncboot "github.com/gatework/net-connector/bootstrap"
@@ -57,7 +58,8 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 	}
 	if profile != nil {
 		c.Inventory = profile.Inventory
-		configs, err := collection.OpenConfigurations(ctx, env, *profile, ncboot.EnvironmentPort(env, *profile))
+		c.Environment = profile.Name
+		configs, err := collection.OpenConfigurations(ctx, env, *profile, environmentPort(env, *profile))
 		if err != nil {
 			return nil, Collection{}, err
 		}
@@ -68,7 +70,7 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 					return archive.Observation{}, ctx.Err()
 				}
 				age := now.Sub(saved.RecordedAt)
-				if err == nil && saved.Cached && age >= 0 && age <= c.MaxAge {
+				if err == nil && saved.Cached && (saved.Attempt == nil || !saved.Attempt.Failed()) && age >= 0 && age <= c.MaxAge {
 					return saved, nil
 				}
 			}
@@ -78,12 +80,15 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 	if c.Inventory == "" {
 		return nil, Collection{}, errors.New("在线采集需要 --inventory 或设置 inventory")
 	}
-	d, err := deviceDialer(ctx, c, env, envFile, disabled, connector.IdentityOff)
-	if err != nil {
-		return nil, Collection{}, err
-	}
+	dial := sync.OnceValues(func() (*connector.Dialer, error) {
+		return deviceDialer(ctx, c, env, envFile, disabled, connector.IdentityEnforce)
+	})
 	c.BackupDir = cmp.Or(c.BackupDir, env.CollectionDir())
 	return collect(ctx, c, sel, now, events, func(ctx context.Context, dev device.Device) (string, error) {
+		d, err := dial()
+		if err != nil {
+			return "", err
+		}
 		var config string
 		op, closeErr := d.Open(ctx, dev, func(ctx context.Context, s *connector.Session) error {
 			var err error
@@ -142,14 +147,15 @@ func EnvironmentCollectionDir(env nboot.Env, root, name string) string {
 	if root == env.ToolDir("") {
 		return env.ToolDir(name)
 	}
-	// An explicit backup root retains its environment-specific collection layout.
-	env.Environ = maps.Clone(env.Environ)
-	if env.Environ == nil {
-		env.Environ = map[string]string{}
+	// Keep the published environment layout for custom collection roots.
+	if _, err := environment.Path(root, name); err != nil {
+		return ""
 	}
-	env.Environ["GATEWORK_DATA_HOME"] = root
-	return env.EnvironmentDir(name)
+	return filepath.Join(root, "environments", name)
 }
+
+// batchSource is bound once after policy preflight, before the runner is published.
+type batchSource struct{ *source.Dir }
 
 func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (archive.Observation, error)) (*App, Collection, error) {
 	// Validate the policy and naming rules before opening a device session.
@@ -161,6 +167,15 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 	if err != nil {
 		return nil, Collection{}, err
 	}
+	// Resolve against the same selected inventory and policy used for replay.
+	src := new(batchSource)
+	app, err := buildSource(c, slog.New(slog.DiscardHandler), naming, func() time.Time { return now }, src)
+	if err != nil {
+		return nil, Collection{}, err
+	}
+	if err := app.Runner.ValidateDevices(ctx, targets); err != nil {
+		return nil, Collection{}, err
+	}
 	files, err := store.NewCollectionBatch(c.BackupDir, now)
 	if err != nil {
 		return nil, Collection{}, err
@@ -169,11 +184,8 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 	if events.Batch != nil {
 		events.Batch(result.Path, len(targets))
 	}
-	c.Source = result.Path
-	app, err := build(c, slog.New(slog.DiscardHandler), naming, func() time.Time { return now })
-	if err != nil {
-		return nil, result, err
-	}
+	src.Dir = source.NewBatch(result.Path, c.Environment, ncboot.CleanConfig)
+	app.Observations = src.Observations
 	if err = backup.Begin(ctx, files.Store, targets); err != nil {
 		return nil, result, err
 	}
@@ -189,7 +201,10 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 		if err != nil {
 			return backup.FileReceipt{}, err
 		}
-		if obs.Text == "" {
+		if obs.RefreshError != nil {
+			return backup.FileReceipt{}, obs.RefreshError
+		}
+		if obs.Text == "" || obs.RecordedAt.IsZero() {
 			return backup.FileReceipt{}, errors.New("empty running configuration")
 		}
 		origin := cache.SourceCollected
@@ -198,23 +213,7 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 		}
 		return backup.Save(ctx, files.Store, d, []byte(obs.Text), obs.RecordedAt, origin)
 	}})
-	for _, item := range rep.Results {
-		r := item.Value
-		d := item.Device
-		r.Selection = backup.Target(d)
-		if item.State != batch.StateSucceeded {
-			r.Status = "failed"
-			r.Source = cache.SourceUnavailable
-			if item.State == batch.StateSkipped {
-				r.Status = "skipped"
-			}
-			if len(item.Codes) > 0 {
-				r.Code = string(item.Codes[0])
-			}
-			result.Failed = append(result.Failed, fmt.Sprintf("%s (%s)", d.Mgmt, cmp.Or(r.Code, "skipped")))
-		}
-		result.Receipts = append(result.Receipts, r)
-	}
+	result.record(rep.Results)
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	err = backup.Finish(persist, files.Store, result.Receipts)
@@ -238,9 +237,32 @@ func deviceDialer(ctx context.Context, c Config, env nboot.Env, envFile string, 
 	if err != nil {
 		return nil, err
 	}
+	if err := checkRecording(creds); err != nil {
+		return nil, err
+	}
 	tr, err := ssh.New(ssh.Options{HostKeys: ssh.Strict, KnownHosts: c.SSH.KnownHosts})
 	if err != nil {
 		return nil, err
 	}
 	return connector.NewDialerFromEnv(connector.Options{Transport: tr, Port: int(c.SSH.Port), Registry: drivers.Builtin(), Identity: identity}, creds)
+}
+
+func (result *Collection) record(rows []batch.Result[backup.FileReceipt]) {
+	for _, item := range rows {
+		r := item.Value
+		d := item.Device
+		r.Selection = backup.Target(d)
+		if item.State != batch.StateSucceeded {
+			r.Status = "failed"
+			r.Source = cache.SourceUnavailable
+			if item.State == batch.StateSkipped {
+				r.Status = "skipped"
+			}
+			if len(item.Codes) > 0 {
+				r.Code = string(item.Codes[0])
+			}
+			result.Failed = append(result.Failed, fmt.Sprintf("%s (%s)", d.Mgmt, cmp.Or(r.Code, "skipped")))
+		}
+		result.Receipts = append(result.Receipts, r)
+	}
 }

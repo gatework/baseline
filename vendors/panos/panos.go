@@ -58,7 +58,7 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	svc.Telnet.State, svc.HTTP.State, svc.SSHv1.State, svc.NETCONF.State = baseline.StateDisabled,
 		baseline.StateDisabled, baseline.StateDisabled, baseline.StateDisabled
 	svc.SSH.State, svc.HTTPS.State = baseline.StateEnabled, baseline.StateEnabled
-	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), profiles: map[string]baseline.Method{}, servers: map[string]map[string]*baseline.Server{},
+	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), profiles: map[string]baseline.Method{}, servers: map[profileKey]map[string]*baseline.Server{},
 		users: map[string]int{}}
 	for i, n := range doc.Root().Children {
 		if i%256 == 0 && ctx.Err() != nil {
@@ -67,21 +67,27 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		x.statement(n)
 	}
 	x.finish()
+	if err := ctx.Err(); err != nil {
+		return baseline.Extraction{}, err
+	}
 	return x.tally.Result(p), nil
 }
 
+type profileKey struct{ protocol, name string }
+
 type extraction struct {
-	p             *baseline.Posture
-	tally         *baseline.Tally
-	systemAuth    string                                 // authentication profile of administrators
-	profiles      map[string]baseline.Method             // authentication profile to its server profile
-	servers       map[string]map[string]*baseline.Server // server profile to servers by name
-	order         map[string][]string                    // server names by profile, in order
-	receivers     map[receiverID]*syslogReceiver
-	receiverOrder []receiverID
-	users         map[string]int
-	permitted     mgmt.SourceList
-	communities   []string
+	systemAuthLine int
+	p              *baseline.Posture
+	tally          *baseline.Tally
+	systemAuth     string                                     // authentication profile of administrators
+	profiles       map[string]baseline.Method                 // authentication profile to its server profile
+	servers        map[profileKey]map[string]*baseline.Server // server profile to servers by name
+	order          map[profileKey][]string                    // server names by profile, in order
+	receivers      map[receiverID]*syslogReceiver
+	receiverOrder  []receiverID
+	users          map[string]int
+	permitted      mgmt.SourceList
+	communities    []string
 }
 
 func (x *extraction) statement(n *parse.Node) {
@@ -117,9 +123,11 @@ func (x *extraction) system(n *parse.Node, w token.Words) {
 	case w.Prefix("timezone"):
 		if d, ok := tz.Named(w.At(1)); ok {
 			p.Time.Timezone = baseline.Timezone{Name: w.At(1), Offset: d, Set: true, Line: n.Line.Number}
+		} else {
+			x.tally.Unrecognized(baseline.FacetClock, n.Line.Number, "timezone")
 		}
 	case w.Prefix("authentication-profile"):
-		x.systemAuth = w.At(1)
+		x.systemAuth, x.systemAuthLine = w.At(1), n.Line.Number
 	case w.Prefix("service"):
 		x.service(n, w)
 	case w.Prefix("ntp-servers"):
@@ -148,6 +156,20 @@ func (x *extraction) service(n *parse.Node, w token.Words) {
 	}
 	target := map[string]*baseline.Service{"disable-telnet": &p.Services.Telnet, "disable-http": &p.Services.HTTP,
 		"disable-https": &p.Services.HTTPS, "disable-ssh": &p.Services.SSH}[w.At(1)]
+	if target == nil && w.At(1) != "disable-snmp" {
+		return
+	}
+	if w.At(2) != "yes" && w.At(2) != "no" {
+		facet := baseline.FacetService
+		switch w.At(1) {
+		case "disable-snmp":
+			facet = baseline.FacetSNMP
+		case "disable-telnet":
+			facet = baseline.FacetTelnet
+		}
+		x.tally.Unrecognized(facet, n.Line.Number, "service")
+		return
+	}
 	if target != nil {
 		target.State, target.Line = state, n.Line.Number
 	}
@@ -159,6 +181,10 @@ func (x *extraction) service(n *parse.Node, w token.Words) {
 // ntp decodes "ntp-servers primary-ntp-server|secondary-ntp-server ...".
 func (x *extraction) ntp(n *parse.Node, w token.Words) {
 	p := x.p
+	if w.At(3) == "" || w.At(1) != "primary-ntp-server" && w.At(1) != "secondary-ntp-server" {
+		x.tally.Unrecognized(baseline.FacetNTP, n.Line.Number, "ntp-servers")
+		return
+	}
 	switch w.At(2) {
 	case "ntp-server-address":
 		rank := baseline.RankPrimary
@@ -200,14 +226,18 @@ func (x *extraction) snmpAccess(n *parse.Node, w token.Words) {
 // serverProfile decodes "shared server-profile tacplus|radius P server S
 // address|ip-address|secret ...".
 func (x *extraction) serverProfile(n *parse.Node, w token.Words) {
-	prof := w.At(3)
+	proto := "tacacs"
+	if w.At(2) == "radius" {
+		proto = "radius"
+	}
+	prof := profileKey{proto, w.At(3)}
 	if w.At(4) != "server" || w.At(5) == "" {
 		return
 	}
 	if x.servers[prof] == nil {
 		x.servers[prof] = map[string]*baseline.Server{}
 		if x.order == nil {
-			x.order = map[string][]string{}
+			x.order = map[profileKey][]string{}
 		}
 	}
 	name := w.At(5)
@@ -221,7 +251,10 @@ func (x *extraction) serverProfile(n *parse.Node, w token.Words) {
 	case "address", "ip-address":
 		s.Host = w.At(7)
 	case "secret":
-		s.Keyed = true
+		s.Keyed = w.At(7) != ""
+		if !s.Keyed {
+			x.tally.Unrecognized(baseline.FacetAAA, n.Line.Number, "server-profile")
+		}
 	case "port":
 		s.Port = w.Int("port")
 	}
@@ -253,23 +286,31 @@ func (x *extraction) finish() {
 	x.finishSyslog()
 	p := x.p
 	for prof, names := range x.order {
-		proto := "tacacs"
-		for _, m := range x.profiles {
-			if m.Group == prof {
-				proto = m.Protocol
-			}
-		}
-		g := baseline.ServerGroup{Name: prof, Protocol: proto}
+		g := baseline.ServerGroup{Name: prof.name, Protocol: prof.protocol}
 		for _, name := range names {
 			if s := x.servers[prof][name]; s.Host != "" {
 				g.Servers = append(g.Servers, *s)
+			} else {
+				x.tally.Unrecognized(baseline.FacetAAA, s.Line, "server-profile")
 			}
 		}
 		p.AAA.Groups = append(p.AAA.Groups, g)
 	}
-	slices.SortFunc(p.AAA.Groups, func(a, b baseline.ServerGroup) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(p.AAA.Groups, func(a, b baseline.ServerGroup) int {
+		if a.Name == b.Name {
+			return strings.Compare(a.Protocol, b.Protocol)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	login := baseline.MethodList{{Kind: baseline.MethodLocal}}
-	if m, ok := x.profiles[x.systemAuth]; ok && m.Kind == baseline.MethodGroup {
+	m, found := x.profiles[x.systemAuth]
+	if x.systemAuthLine > 0 && !found {
+		x.tally.Unrecognized(baseline.FacetAAA, x.systemAuthLine, "authentication-profile")
+	}
+	if found && m.Kind == baseline.MethodGroup {
+		if _, ok := p.AAA.GroupFor(m.Protocol, m.Group); !ok {
+			x.tally.Unrecognized(baseline.FacetAAA, x.systemAuthLine, "authentication-profile")
+		}
 		// Local administrators (phash) still log in when the profile fails.
 		login = baseline.MethodList{m, {Kind: baseline.MethodLocal}}
 	}
@@ -278,6 +319,9 @@ func (x *extraction) finish() {
 		if acl, restricted := x.permitted.Apply(svc, aclPermitted); restricted {
 			p.ACLs[aclPermitted] = acl
 		}
+	}
+	if p.Services.SSH.Access == baseline.AccessUnknown && p.Services.SSH.AccessLine != 0 && len(p.SNMP.Communities) > 0 {
+		x.tally.Unrecognized(baseline.FacetSNMP, p.Services.SSH.AccessLine, "permitted-ip")
 	}
 	if p.HasACL(aclPermitted) {
 		for i := range p.SNMP.Communities {

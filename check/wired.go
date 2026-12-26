@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/iface"
 
 	"github.com/gatework/baseline"
 )
@@ -88,7 +88,7 @@ func (e portExceptions) match(i baseline.Interface) (key, value string) {
 }
 
 func portMatches(pattern, name string) bool {
-	return globMatch(iface.Key(pattern), iface.Key(name)) || globMatch(pattern, iface.Short(name)) || globMatch(pattern, name)
+	return globMatch(profiles.Interfaces().Key(pattern), profiles.Interfaces().Key(name)) || globMatch(pattern, profiles.Interfaces().Short(name)) || globMatch(pattern, name)
 }
 
 // assessPorts uses interface order from the configuration. Logical bundles
@@ -106,7 +106,7 @@ func assessPorts(p *baseline.Posture, policy portExceptions, layers map[string]s
 		if i.Kind != baseline.InterfacePhysical {
 			continue
 		}
-		key, aggregate := iface.Key(i.Name), iface.Key(i.Aggregate)
+		key, aggregate := profiles.Interfaces().Key(i.Name), profiles.Interfaces().Key(i.Aggregate)
 		i, g := index.effective(i)
 		if i.Mode == baseline.PortRouted || seen[key] {
 			continue
@@ -197,7 +197,7 @@ func indexInterfaces(ports []baseline.Interface) interfaceIndex {
 			continue
 		}
 		hasPhysical = hasPhysical || port.Kind == baseline.InterfacePhysical
-		key := iface.Key(port.Name)
+		key := profiles.Interfaces().Key(port.Name)
 		if first, ok := headers[key]; ok {
 			if len(repeated[key]) == 0 {
 				repeated[key] = []int{first}
@@ -214,7 +214,7 @@ func indexInterfaces(ports []baseline.Interface) interfaceIndex {
 }
 
 func (x interfaceIndex) effective(i baseline.Interface) (baseline.Interface, baseline.Interface) {
-	aggregate := iface.Key(i.Aggregate)
+	aggregate := profiles.Interfaces().Key(i.Aggregate)
 	g := x.groups[aggregate]
 	if len(x.repeated[aggregate]) > 0 {
 		i.Mode, i.AccessVLAN, i.AccessVLANLine = baseline.PortUnknown, 0, 0
@@ -247,7 +247,7 @@ func (x interfaceIndex) deployment(p *baseline.Posture) baseline.WiredDeployment
 			continue
 		}
 		i, _ = x.effective(i)
-		duplicate := len(x.repeated[iface.Key(i.Name)]) > 0
+		duplicate := len(x.repeated[profiles.Interfaces().Key(i.Name)]) > 0
 		if i.Mode == baseline.PortRouted && !duplicate {
 			continue
 		}

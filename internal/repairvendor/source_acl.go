@@ -44,7 +44,7 @@ func sourceACLDigest(in remediate.RenderInput) evidence.Digest {
 	if in.Posture == nil || in.Posture.Config == nil || !in.Device.Coverage.Complete(baseline.FacetACL) {
 		return ""
 	}
-	dialect := platform(in.Device.Device.Vendor)
+	dialect := devicePlatform(in.Device.Device)
 	for _, id := range in.Rules {
 		if in.Device.RuleIncomplete(id) {
 			return ""
@@ -57,6 +57,9 @@ func sourceACLDigest(in remediate.RenderInput) evidence.Digest {
 			return ""
 		}
 		acl := nodeAt(in, in.Posture.ACLs[t.ACL].Line)
+		if acl == nil {
+			return ""
+		}
 		for _, other := range in.Posture.Config.Root().Children {
 			if other == acl {
 				continue

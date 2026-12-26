@@ -25,7 +25,7 @@
 ## 模型要点
 
 - **有序服务器**：`Server{Host, Port, VRF, Source, Rank, Function, Keyed, Line}`。`Rank` 区分显式 primary/secondary（H3C hwtacacs、PAN-OS、Alteon）与按配置次序（NX-OS aaa group、H3C NTP/loghost）；`baseline.Ordered`/`Hosts` 给出有效次序。比较方式 `strict|primary|any` 借鉴 Nautobot Golden Config 的 `config_ordered`。
-- **AAA 引用链**：`Line.MethodSet` → `AAA.Sets`（H3C ISP 域 / Cisco method list）→ `MethodList`（group/local/none）→ `AAA.Groups` → `Server`。检查沿引用链求"管理登录实际用哪组服务器"。
+- **AAA 引用链**：`Line.MethodSet` → `AAA.Sets`（H3C ISP 域 / Cisco method list）→ `MethodList`（group/local/none）→ `AAA.Groups` → `Server`。登录、命令授权与命令计费分别解析生效列表。远端组按协议和组名匹配，未指定协议时组名必须唯一。按方法顺序逐组拼接，主备次序只在组内生效。引用缺失或歧义会降低管理路径证据的完整性。
 - **可用性**：`Line.Usable()` 区分实际可登录的线路（H3C 未设密码的 password 线路、VTY 不允许任何协议时不可登录），避免对无效线路误报；`Account.CanLogin()` 同理。
 - **秘密**：密钥只记 `Keyed`，团体名是 `secret.Secret`。
 
@@ -33,11 +33,11 @@
 
 `workflow.Source.Scan` 为每个选中目标保留身份和来源。可用目标绑定同一次扫描的读取函数。范围内的每种生效策略先完成编译和参数校验，再由 `netops/batch` 并发读取配置。失联、冲突和不可解析的目标带原因进入报告。离线索引和回执校验由 netops 负责，net-connector 负责设备会话，本模块只消费备份。
 
-提取器通过 `Extractor.Facets()` 声明能力。已知厂商即使缺少配置也能区分不支持的维度和未采到的证据。外厂商文本规则标为 `unsupported`。适用规则所需证据不全标为 `incomplete`，规则自身失败标为 `error`。同一设备可同时有违规和未完成的检查。来源、各规则状态、发现、豁免和已遮蔽的生效参数随报告保存。
+提取器通过 `Extractor.Facets()` 声明能力。已知厂商即使缺少配置也能区分不支持的维度和未采到的证据。外厂商文本规则标为 `unsupported`。适用规则所需证据不全标为 `incomplete`，规则自身失败标为 `error`。同一台设备上的同一检查也可能既有已确认违规，又缺少其他证据。此时仍以失败计一次，并在 `partial_failures` 中标明。证据不足会阻止相应整改和自动销项。来源、各规则状态、发现、豁免和已遮蔽的生效参数随报告保存。
 
 `Posture.ManagementPaths`、`Time.Sources` 和 `NAC.DomainBindings` 分别解析管理登录链、每个 NTP 对端的有效源接口和实际生效的认证域，供检查与调查共用。Comware 无线模板复用 wireless 的离线配置解码。SSH 检查依配置证据判断服务及线路的入口限制。接口发现按设备、规则汇总，逐个记录资源和证据，展示时限制示例数。
 
-有线准入分别记录全局开关、接口认证声明和具备本地认证条件的物理口。厂商提取器还原端口授权模式、管理状态和聚合关系。设备观测先于互联与策略排除，`nac.dot1x` 再按设备用途对应的策略核查部署。单个接口声明即可触发 `nac.ports`。明确要求关闭的设备使用设备级检查。工作流仅在逐口检查时读取所选范围之外的对端备份，按库存身份和规范接口名核对双端声明。矩阵、报告和 `explain` 共用这份判定。跨设备证据引用各自回执的摘要和行号。
+有线准入分别记录全局开关、接口认证声明和具备本地认证条件的物理口。厂商提取器还原端口授权模式、管理状态和聚合关系。设备观测先于互联与策略排除，`nac.dot1x` 再按设备用途对应的策略核查部署。单个接口声明即可触发 `nac.ports`。明确要求关闭的设备使用设备级检查。有线准入、`iface.edge` 和 `iface.vlan1` 需要拓扑证据时可读取选区外的对端归档。即使 `--live` 也只连接选区内的设备。工作流按库存身份和规范接口名核对双端声明。矩阵、报告和 `explain` 共用这份判定。跨设备证据引用各自回执的摘要和行号。
 
 ## 策略：分层、变量、例外
 

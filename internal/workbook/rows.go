@@ -24,7 +24,7 @@ func writeOverview(ctx context.Context, s *sheet, rep report.Report) error {
 			}
 		}
 		row := append(deviceCells(d), h.Status(), s.rate(h), h.Passed, h.Failed, h.Waived, h.Unsupported, h.Disabled, h.Errors,
-			h.MissingEvidence, open, len(d.Results)-open, d.Error, d.FailureReason(), strings.Join(d.ExpiredWaivers, ", "), strings.Join(d.Layers, ", "))
+			h.MissingEvidence, h.PartialFailures, open, len(d.Results)-open, d.Error, d.FailureReason(), strings.Join(d.ExpiredWaivers, ", "), strings.Join(d.Layers, ", "))
 		if err := s.appendRow(ctx, row); err != nil {
 			return err
 		}
@@ -38,7 +38,7 @@ func writeSummary(ctx context.Context, s *sheet, rep report.Report) error {
 		score := report.Health{Passed: counts[report.StatusPass], Failed: counts[report.StatusFail]}
 		row := []any{report.Topic(check.ID), string(check.ID), check.Title, string(check.Category), check.Severity.String(),
 			len(rep.Devices), score.Passed, score.Failed, counts[report.StatusWaived], counts[report.StatusUnsupported] + counts[report.StatusNotApplicable] + counts[report.StatusIncomplete],
-			counts[report.StatusDisabled], counts[report.StatusError], s.rate(score)}
+			counts[report.StatusDisabled], counts[report.StatusError], counts[report.StatusIncomplete], summary.PartialFailures, s.rate(score)}
 		if err := s.appendRow(ctx, row); err != nil {
 			return err
 		}
@@ -56,8 +56,12 @@ func writeChecks(ctx context.Context, s *sheet, rep report.Report) error {
 		row := slices.Grow(deviceCells(d), len(s.layout.columns)-len(deviceColumns))
 		for _, check := range rep.Checks {
 			status, outcome := statuses[check.ID], outcomes[check.ID]
+			reason := d.RuleReason(outcome)
+			if status == report.StatusError {
+				reason = cmp.Or(d.FailureReason(), reason)
+			}
 			row = append(row[:len(deviceColumns)], report.Topic(check.ID), string(check.ID), check.Title, string(check.Category), check.Severity.String(),
-				status.Chinese(), string(status), cmp.Or(d.FailureReason(), d.RuleReason(outcome)), joinDimensions(outcome.Missing))
+				check.EffectiveSeverity(d).String(), status.Chinese(), string(status), reason, joinDimensions(outcome.Missing))
 			if err := s.appendRow(ctx, row); err != nil {
 				return err
 			}

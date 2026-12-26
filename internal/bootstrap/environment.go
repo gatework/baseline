@@ -6,19 +6,23 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"github.com/gatework/baseline/internal/workflow"
-	"github.com/gatework/baseline/report"
 	ncboot "github.com/gatework/net-connector/bootstrap"
+	"github.com/gatework/net-connector/connector"
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/collection"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/inventory"
+	"github.com/gatework/netops/ops"
 	"github.com/gatework/netops/store/archive"
 	"github.com/gatework/netops/store/backup"
+
+	"github.com/gatework/baseline/internal/workflow"
+	"github.com/gatework/baseline/report"
 )
 
 type networkSource struct {
@@ -106,7 +110,7 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboo
 			return area.Observe(ctx, d, d.Labels["view"], cache.ModeOffline, profile.ConfigTTL, nil)
 		}
 	} else {
-		configs, err := collection.OpenConfigurations(ctx, env, profile, ncboot.EnvironmentPort(env, profile))
+		configs, err := collection.OpenConfigurations(ctx, env, profile, environmentPort(env, profile))
 		if err != nil {
 			return nil, err
 		}
@@ -122,4 +126,42 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboo
 	}
 	app.Observations = source.observations
 	return app, nil
+}
+
+func environmentPort(env nboot.Env, profile nboot.Environment) ops.Dialer {
+	return &checkedPort{Dialer: ncboot.EnvironmentPort(env, profile, ncboot.WithIdentity(connector.IdentityEnforce)), env: env, profile: profile}
+}
+
+// The released connector delegates recording to applications. Fail closed
+// when the operator requires an unavailable recorder.
+func checkRecording(settings map[string]string) error {
+	for _, key := range []string{"EXPECT_RECORD_REQUIRED", "EXPECT_RECORD"} {
+		switch strings.ToLower(strings.TrimSpace(settings[key])) {
+		case "", "0", "off", "false", "no":
+		default:
+			return errors.New("baseline: session recording requested but unavailable")
+		}
+	}
+	return nil
+}
+
+type checkedPort struct {
+	ops.Dialer
+	env     nboot.Env
+	profile nboot.Environment
+}
+
+func (p *checkedPort) Open(ctx context.Context, d device.Device, fn func(context.Context, ops.Session) error) (error, error) {
+	settings, ok := nboot.PinnedCredentials(ctx)
+	if !ok {
+		var err error
+		settings, err = p.env.LoadCredentials(ctx, p.env.ConfigPath(), p.profile.EnvFile, false)
+		if err != nil {
+			return err, nil
+		}
+	}
+	if err := checkRecording(settings); err != nil {
+		return err, nil
+	}
+	return p.Dialer.Open(ctx, d, fn)
 }

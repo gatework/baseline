@@ -146,3 +146,28 @@ func TestConfigReuseRetainsObservationTimeAndRetriesFailedTargets(t *testing.T) 
 		t.Fatalf("expired evidence: dials=%d err=%v", n, err)
 	}
 }
+
+func TestCollectionChecksEffectivePolicyBeforeBatch(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	c := Config{Inventory: filepath.Join(home, "targets.yml"), BackupDir: filepath.Join(home, "archive")}
+	if err := os.WriteFile(c.Inventory, []byte("devices: [{name: LAB1-SW01, mgmt: 192.0.2.1, platform: h3c}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range []string{
+		"layers: [{name: site, scope: ['site=LAB1'], checks: {ntp.servers: {params: {order: unordered}}}}]",
+		"layers: []\ntext_rules: [{dialect: h3c, rules: [{id: unsafe, title: unsafe, forbid: [abc]}]}]",
+	} {
+		c.Policy.Inline = []byte(doc)
+		_, result, err := collect(t.Context(), c, device.Selector{}, time.Now(), CollectionEvents{Batch: func(string, int) { t.Error("created a batch before validation") }}, func(context.Context, device.Device) (string, error) {
+			t.Error("dialed with invalid policy")
+			return "", errors.New("unexpected read")
+		})
+		if err == nil || result.Path != "" {
+			t.Fatalf("invalid policy accepted %v", err)
+		}
+		if _, err := os.Stat(c.BackupDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("created backup directory %v", err)
+		}
+	}
+}

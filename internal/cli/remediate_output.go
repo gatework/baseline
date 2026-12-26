@@ -48,6 +48,9 @@ func printRepairCapabilities(cmd *cobra.Command, rows []bootstrap.RepairCapabili
 	fmt.Fprintln(out, "平台  检查项  检查  脚本  下发  配置回读（均取决于本机证据）")
 	for _, r := range rows {
 		fmt.Fprintf(out, "%s  %s  %t  %t  %t  %t\n", r.Platform, term.SingleLine(string(r.Rule)), r.Audit, r.Script, r.Deploy, r.Readback)
+		for _, q := range r.Qualifications {
+			fmt.Fprintf(out, "  %s  %s  %s  %s\n", term.SingleLine(q.Model), term.SingleLine(q.Version), term.SingleLine(q.Stage), q.Proof)
+		}
 	}
 }
 
@@ -63,11 +66,22 @@ func printDeployment(cmd *cobra.Command, r deploy.Report) {
 	fmt.Fprintf(out, "计划内动作  可执行 %d  人工 %d  待处理 %d  不适用 %d\n", r.Actions[remediate.Ready], r.Actions[remediate.Manual], r.Actions[remediate.Blocked], r.Actions[remediate.NotApplicable])
 	for _, id := range slices.Sorted(maps.Keys(r.Devices)) {
 		d := r.Devices[id]
+		if d == nil {
+			continue
+		}
 		business := fmt.Sprint(d.BusinessVerified)
 		if !d.BusinessRequired {
 			business = "仅核配置"
 		}
 		fmt.Fprintf(out, "%s  配置复验 %t  业务验证 %s  持久化 %t  %s\n", term.SingleLine(id), d.ConfigVerified, business, d.Persisted, term.SingleLine(d.Problem))
+		for _, i := range slices.Sorted(maps.Keys(d.Actions)) {
+			if a := d.Actions[i]; a != nil {
+				fmt.Fprintf(out, "  动作 %d  %s  配置核对 %t  业务探测 %s\n", i+1, term.SingleLine(a.Status), a.ConfigVerified, term.SingleLine(a.Business))
+			}
+		}
+		if d.SaveOnly {
+			fmt.Fprintf(out, "  补保存  已请求 %t  已应答 %t\n", d.SaveAttempted, d.SaveAcknowledged)
+		}
 	}
 	for _, w := range r.Deployment.Waves {
 		for _, o := range w.Outcomes {
@@ -79,6 +93,9 @@ func printDeployment(cmd *cobra.Command, r deploy.Report) {
 	}
 	fmt.Fprintf(out, "未执行设备 %d\n", len(r.Deployment.Pending))
 	for _, id := range slices.Sorted(maps.Keys(r.Devices)) {
+		if r.Devices[id] == nil {
+			continue
+		}
 		if recovery := r.Devices[id].Recovery; recovery != nil {
 			fmt.Fprintf(out, "%s 可审阅的回退脚本  当前摘要 %s  恢复目标 %s\n", term.SingleLine(id), recovery.Before, recovery.Restore)
 			for _, c := range recovery.Commands {

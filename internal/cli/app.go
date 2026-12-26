@@ -57,6 +57,7 @@ type Env struct {
 }
 
 type app struct {
+	delivery                   *ncli.Delivery
 	envFile                    string
 	read                       ncli.ReadOptions
 	env                        Env
@@ -76,10 +77,11 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	if env.WriteFile == nil {
 		env.WriteFile = func(path string, data []byte) error { _, err := disk.WriteFile(ctx, path, data); return err }
 	}
-	output := term.NewCommandOutput(env.Stdout)
-	defer output.Finish(&exitCode)
+	delivery := ncli.NewDelivery(env.Stdout, env.Stderr)
+	output := delivery.Output
+	defer delivery.Finish(&exitCode)
 	env.Stdout = output
-	a := &app{env: env}
+	a := &app{env: env, delivery: delivery}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return fmt.Errorf("%w: %w", ncli.ErrUsage, err) })
 	root.SetArgs(args)

@@ -93,6 +93,7 @@ func (r Report) Summary() Summary {
 		s.Checks.Disabled += h.Disabled
 		s.Checks.Errors += h.Errors
 		s.Checks.MissingEvidence += h.MissingEvidence
+		s.Checks.PartialFailures += h.PartialFailures
 		switch h.Status() {
 		case HealthCompliant:
 			s.Compliant++

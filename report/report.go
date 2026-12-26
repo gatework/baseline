@@ -15,7 +15,7 @@ import (
 )
 
 // SchemaVersion is the version of the Report JSON document.
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 // Status is the outcome of one check on one device.
 type Status string
@@ -184,7 +184,7 @@ func New(at time.Time, metas []assess.Meta, devices []Device) Report {
 func NewWithChecks(at time.Time, checks []Check, devices []Device) Report {
 	r := Report{SchemaVersion: SchemaVersion, GeneratedAt: at, Checks: checks, Devices: slices.Clone(devices)}
 	for i := range r.Devices {
-		r.Devices[i].Verification = r.Devices[i].verification()
+		r.Devices[i].Verification = r.Devices[i].verification(checks)
 		r.Source.Add(r.Devices[i].Source.Status)
 	}
 	slices.SortStableFunc(r.Devices, func(a, b Device) int { return device.Compare(a.Device, b.Device) })
@@ -215,8 +215,9 @@ func (r Report) Failed() []Device {
 
 // CheckSummary counts the statuses of one check across devices.
 type CheckSummary struct {
-	Check  Check          `json:"check"`
-	Counts map[Status]int `json:"counts"`
+	Check           Check          `json:"check"`
+	Counts          map[Status]int `json:"counts"`
+	PartialFailures int            `json:"partial_failures"`
 }
 
 // ByCheck summarizes every check, most failing first, then catalog
@@ -229,7 +230,11 @@ func (r Report) ByCheck() []CheckSummary {
 	for _, d := range r.Devices {
 		statuses := d.CheckStatuses(r.Checks)
 		for i, c := range r.Checks {
-			out[i].Counts[statuses[c.ID]]++
+			status := statuses[c.ID]
+			out[i].Counts[status]++
+			if status == StatusFail && d.RuleIncomplete(c.ID) {
+				out[i].PartialFailures++
+			}
 		}
 	}
 	slices.SortStableFunc(out, func(a, b CheckSummary) int {

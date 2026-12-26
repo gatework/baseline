@@ -93,13 +93,25 @@ type AAA struct {
 	Default string `json:"default,omitempty"`
 }
 
-// Group returns the server group named name.
+// Group returns the group only if its name is unique across protocols.
 func (a AAA) Group(name string) (ServerGroup, bool) {
-	i := slices.IndexFunc(a.Groups, func(g ServerGroup) bool { return g.Name == name })
-	if i < 0 {
-		return ServerGroup{}, false
+	return a.GroupFor("", name)
+}
+
+// GroupFor resolves a unique server group. An empty protocol is an
+// unqualified reference and must still select exactly one group.
+func (a AAA) GroupFor(protocol, name string) (ServerGroup, bool) {
+	var match ServerGroup
+	for _, g := range a.Groups {
+		if g.Name != name || name == "" || protocol != "" && g.Protocol != protocol {
+			continue
+		}
+		if match.Name != "" {
+			return ServerGroup{}, false
+		}
+		match = g
 	}
-	return a.Groups[i], true
+	return match, match.Name != ""
 }
 
 // Set returns the method set named name.
@@ -121,18 +133,40 @@ func (a AAA) Management(line string) (MethodSet, bool) {
 }
 
 // Servers returns the servers of the groups that list references, in
-// method order and then server order, for one function.
+// method order and then server order, for one function. An unresolved path
+// returns nil instead of a partial list.
 func (a AAA) Servers(list MethodList, function string) []Server {
+	servers, _ := a.servers(list, function)
+	return servers
+}
+
+// ServerHosts preserves group order, with rank applied within each group.
+// ok is false if a remote method lacks a unique group or usable endpoints.
+func (a AAA) ServerHosts(list MethodList, function string) (hosts []string, ok bool) {
+	servers, ok := a.servers(list, function)
+	if !ok {
+		return nil, false
+	}
+	return distinctHosts(servers), true
+}
+
+func (a AAA) servers(list MethodList, function string) ([]Server, bool) {
 	var out []Server
 	for _, m := range list {
 		if m.Kind != MethodGroup {
 			continue
 		}
-		if g, ok := a.Group(m.Group); ok {
-			out = append(out, g.For(function)...)
+		g, ok := a.GroupFor(m.Protocol, m.Group)
+		if !ok {
+			return nil, false
 		}
+		servers := g.For(function)
+		if len(servers) == 0 || slices.ContainsFunc(servers, func(s Server) bool { return strings.TrimSpace(s.Host) == "" }) {
+			return nil, false
+		}
+		out = append(out, servers...)
 	}
-	return out
+	return out, true
 }
 
 // ManagementPath is a distinct AAA method set selected by a management entry.
@@ -146,9 +180,23 @@ type ManagementPath struct {
 // ManagementPaths resolves the usable VTYs' method sets in configuration order.
 // A device without a usable VTY uses its management default.
 func (p *Posture) ManagementPaths() []ManagementPath {
+	return p.managementPaths(func(l Line) string { return l.MethodSet })
+}
+
+// CommandAuthorizationPaths resolves the active command authorization lists.
+func (p *Posture) CommandAuthorizationPaths() []ManagementPath {
+	return p.managementPaths(func(l Line) string { return cmp.Or(l.CommandAuthorizationSet, l.MethodSet) })
+}
+
+// CommandAccountingPaths resolves the active command accounting lists.
+func (p *Posture) CommandAccountingPaths() []ManagementPath {
+	return p.managementPaths(func(l Line) string { return cmp.Or(l.CommandAccountingSet, l.MethodSet) })
+}
+
+func (p *Posture) managementPaths(binding func(Line) string) []ManagementPath {
 	var names []string
 	for _, l := range p.Lines {
-		name := cmp.Or(l.MethodSet, p.AAA.Default)
+		name := cmp.Or(binding(l), p.AAA.Default)
 		if l.Kind == LineVTY && l.Usable() && !slices.Contains(names, name) {
 			names = append(names, name)
 		}

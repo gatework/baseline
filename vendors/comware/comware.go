@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
@@ -18,7 +19,11 @@ import (
 // Name is the vendor key of this extractor.
 const Name = "comware"
 
-var snmpSensitive = []*regexp.Regexp{
+var comwareSensitive = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bkey\s+(?:authentication|authorization|accounting|simple|cipher)\s+(.+)`),
+	regexp.MustCompile(`(?i)\bpassword\s+(?:hash|simple|cipher)\s+(.+)`),
+	regexp.MustCompile(`(?i)\bsnmp-agent\s+usm-user\b.*?\b(?:authentication-mode|privacy-mode)\s+(.+)`),
+	regexp.MustCompile(`(?i)\bntp-service\s+authentication-keyid\s+\S+\s+(.+)`),
 	regexp.MustCompile(`(?i)\bsnmp-agent\s+community\s+(?:read|write)\s+(?:(?:cipher|simple)\s+)?(["'].*)`),
 	regexp.MustCompile(`(?i)\bsnmp-agent\s+target-host\b.*?\bparams\s+securityname\s+(?:(?:cipher|simple)\s+)?(["'].*|\S+)`),
 }
@@ -40,8 +45,8 @@ func (*Extractor) Facets() []evidence.Dimension {
 
 // Dialect returns the Comware configuration dialect.
 func (*Extractor) Dialect() config.Dialect {
-	d := config.Comware()
-	d.Sensitive = slices.Concat(snmpSensitive, d.Sensitive)
+	d := profiles.Comware()
+	d.Sensitive = slices.Concat(comwareSensitive, d.Sensitive)
 	return d
 }
 
@@ -81,7 +86,9 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	x.finishWired()
 	x.finish()
 	x.boundACLs()
-	x.wirelessDomains()
+	if err := x.wirelessDomains(ctx); err != nil {
+		return baseline.Extraction{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return baseline.Extraction{}, err
 	}

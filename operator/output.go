@@ -9,16 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 
 	"github.com/gatework/baseline/internal/cli"
+	op "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/artifact"
 )
 
 func (c *invocation) render(ctx context.Context, args []string, out, errOut io.Writer) int {
 	if c.format != "json" && c.format != "xlsx" {
 		args = slices.DeleteFunc(args, func(s string) bool { return s == "--json" })
-		args = append(args, "--format="+c.format)
+		args = op.NativeArguments(args, []string{"--format=" + c.format}, nil)
 	}
 	result := fields{"format": c.format}
 	c.annotateTrialPolicy(result)
@@ -36,7 +36,7 @@ func (c *invocation) render(ctx context.Context, args []string, out, errOut io.W
 	case "matrix", "table", "text":
 		name = "report.txt"
 	case "xlsx":
-		args = append(args, "--export="+filepath.Join(c.out, name))
+		args = op.NativeArguments(args, []string{"--export=" + filepath.Join(c.out, name)}, nil)
 	}
 	dest := filepath.Join(c.out, name)
 	writer := io.Discard
@@ -122,21 +122,7 @@ func (c *invocation) finish(ctx context.Context, doc fields) (fields, error) {
 			doc["result"] = result
 		}
 	}
-	body, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range [][2]string{{filepath.Join(c.files.WorkDir(), "out"), ref}, {filepath.Join(c.files.WorkDir(), "in") + string(filepath.Separator), ""}} {
-		from, to := strconv.Quote(p[0]), strconv.Quote(p[1])
-		body = bytes.ReplaceAll(body, []byte(from[1:len(from)-1]), []byte(to[1:len(to)-1]))
-	}
-	var projected fields
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	if err := dec.Decode(&projected); err != nil {
-		return nil, err
-	}
-	return projected, nil
+	return op.ArtifactReceipt(doc, c.files.WorkDir(), ref)
 }
 
 // Collections keep their normal archive and latest pointer. Export only the immutable batch.

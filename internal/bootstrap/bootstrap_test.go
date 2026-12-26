@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	nboot "github.com/gatework/netops/bootstrap"
+
 	"github.com/gatework/baseline/internal/bootstrap"
 )
 
@@ -87,5 +89,23 @@ func TestLoad_example(t *testing.T) {
 	}
 	if err := pol.Validate(cat.IDs()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBackupDirectoryUsesPublishedLayout(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	path := filepath.Join(home, "settings.yml")
+	write(t, path, "backup_dir: archive\n")
+	cfg, err := bootstrap.Load(t.Context(), path, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(home, "archive")
+	if cfg.BackupDir != root || cfg.Source != filepath.Join(root, "latest") {
+		t.Fatalf("backup %q, source %q", cfg.BackupDir, cfg.Source)
+	}
+	if got := bootstrap.EnvironmentCollectionDir(nboot.Env{Home: home}, cfg.BackupDir, "campus"); got != filepath.Join(root, "environments", "campus") {
+		t.Fatalf("environment backup root %q", got)
 	}
 }

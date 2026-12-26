@@ -86,12 +86,22 @@ rules:
     packages: [., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/...,
                ./internal/token/..., ./internal/tz/..., ./internal/mgmt/..., ./internal/inventory/...,
                ./internal/source/..., ./internal/workflow/..., ./internal/workbook/...]
-    deny: [github.com/gatework/net-connector/..., github.com/gatework/expect/...]
+    deny: [github.com/gatework/net-connector, github.com/gatework/net-connector/bootstrap/...,
+           github.com/gatework/net-connector/connector/..., github.com/gatework/net-connector/connectortest/...,
+           github.com/gatework/net-connector/driver/..., github.com/gatework/net-connector/script/...,
+           github.com/gatework/net-connector/terminal/..., github.com/gatework/net-connector/transfer/...,
+           github.com/gatework/net-connector/transport/..., github.com/gatework/net-connector/vendors/...,
+           github.com/gatework/expect/...]
     transitive: true
 
   - name: CLI and executable use bootstrap for device access
     packages: [./internal/cli/..., ./cmd/...]
-    deny: [github.com/gatework/net-connector/..., github.com/gatework/expect/...]
+    deny: [github.com/gatework/net-connector, github.com/gatework/net-connector/bootstrap/...,
+           github.com/gatework/net-connector/connector/..., github.com/gatework/net-connector/connectortest/...,
+           github.com/gatework/net-connector/driver/..., github.com/gatework/net-connector/script/...,
+           github.com/gatework/net-connector/terminal/..., github.com/gatework/net-connector/transfer/...,
+           github.com/gatework/net-connector/transport/..., github.com/gatework/net-connector/vendors/...,
+           github.com/gatework/expect/...]
 
   - name: no retired kernels
     packages: [./...]

@@ -113,13 +113,13 @@ func (b *groupBuilder) disposition(r report.Result, c report.Check, lines []int,
 		return NotApplicable, "waived"
 	case b.saved != nil && !b.saved[findingKey(r.Finding)]:
 		return Blocked, "finding_not_reproduced"
-	case b.device.Status(id) != report.StatusFail || !b.device.Coverage.Complete(c.Requires...):
+	case b.device.RuleIncomplete(id) || b.device.Status(id) != report.StatusFail || !b.device.Coverage.Complete(c.Requires...):
 		return Blocked, "incomplete_evidence"
 	case b.targets[id].Hold || b.targets[id].Subjects[subject].Hold:
 		return Blocked, "operator_hold"
 	case communityRule(id) && len(lines) == 0:
 		return Blocked, "community_identity_missing"
-	case id == "ntp.servers" && slices.Contains(b.device.SiteParameters[id], "servers") && !targetFor(b.targets[id], subject).Approved:
+	case id == "ntp.servers" && (slices.Contains(b.device.SiteParameters[id], "servers") || slices.Contains(b.device.SiteParameters[id], "endpoints")) && !targetFor(b.targets[id], subject).Approved:
 		return Blocked, "site_target_unconfirmed"
 	}
 	return "", ""
@@ -163,6 +163,7 @@ func (b *groupBuilder) actions(render Renderer) []Action {
 					a.Targets["nac.ports"] = t
 				}
 			}
+			a.Qualification = result.Qualification
 			a.SourceACL = result.SourceACL
 			a.Status, a.Reason, a.Stages, a.Resources = result.Status, result.Reason, result.Stages, result.Resources
 		}

@@ -1,9 +1,8 @@
 package survey
 
 import (
-	"strings"
-
 	"slices"
+	"strings"
 
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/evidence"
@@ -70,8 +69,8 @@ func (k Key) status(s Sample) evidence.Status {
 func aaaServers(p *baseline.Posture) []string {
 	var values []string
 	for _, path := range p.ManagementPaths() {
-		servers := p.AAA.Servers(path.Set.Login, "authentication")
-		values = append(values, join(baseline.Hosts(servers)))
+		hosts, _ := p.AAA.ServerHosts(path.Set.Login, "authentication")
+		values = append(values, join(hosts))
 	}
 	return values
 }

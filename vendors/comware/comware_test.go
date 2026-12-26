@@ -285,3 +285,40 @@ func TestNumberedACLSourceEvidence(t *testing.T) {
 		t.Fatal("duplicate alias authorized a source range")
 	}
 }
+
+func TestDuplicateWLANDefinitionBlocksDomainInference(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("../../testdata/comware-wlan.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflicting := strings.Replace(string(body), "service-template fallback", "service-template active", 1)
+	ex := extract(t, conflicting)
+	if ex.Coverage.Status(baseline.FacetNAC) != evidence.StatusPartial || len(ex.Posture.NAC.Bindings) != 0 {
+		t.Fatalf("conflicting template became a binding: %+v", ex.Posture.NAC.Bindings)
+	}
+	for _, issue := range ex.Issues {
+		if issue.Source != nil && issue.Source.Line == 9 {
+			return
+		}
+	}
+	t.Fatalf("lost duplicate declaration line: %+v", ex.Issues)
+}
+
+func TestInvalidWirelessBindingsAreNotNACProof(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("../../testdata/comware-wlan.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{
+		strings.Replace(string(body), "vlan 10", "vlan xyz", 1),
+		strings.Replace(string(body), "vlan 10", "vlan 4095", 1),
+		strings.Replace(string(body), "return", "wlan ap lab-ap model new\n#\nreturn", 1),
+	} {
+		ex := extract(t, text)
+		if ex.Coverage.Status(baseline.FacetNAC) != evidence.StatusPartial || len(ex.Posture.NAC.Bindings) > 0 {
+			t.Fatal("conflicting binding became NAC proof")
+		}
+	}
+}

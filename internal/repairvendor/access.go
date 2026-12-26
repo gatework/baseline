@@ -8,11 +8,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/parse"
+
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/baseline/remediate"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/parse"
 )
 
 func wired(in remediate.RenderInput, p string) remediate.RenderResult {
@@ -118,7 +119,7 @@ func WiredPathVerified(posture *baseline.Posture, action remediate.Action) bool 
 	if posture == nil || posture.Config == nil || posture.NAC.PortSecurity {
 		return false
 	}
-	p := platform(posture.Device.Vendor)
+	p := devicePlatform(posture.Device)
 	domain := action.Targets["nac.ports"].Domain
 	switch p {
 	case "comware":
@@ -162,7 +163,7 @@ func radiusBinding(posture *baseline.Posture, p, domain string) bool {
 			group = w[5]
 		}
 	}
-	g, ok := posture.AAA.Group(group)
+	g, ok := posture.AAA.GroupFor("radius", group)
 	return ok && g.Protocol == "radius" && slices.ContainsFunc(g.For("authentication"), func(s baseline.Server) bool { return s.Keyed && ipv4(s.Host) })
 }
 
@@ -296,6 +297,12 @@ func aaa(in remediate.RenderInput, p string, t remediate.Target) remediate.Rende
 	group, ok := in.Posture.AAA.Group(t.ServerGroup)
 	if !ok || (group.Protocol != "tacacs" && group.Protocol != "radius") {
 		return blocked("批准的认证组或协议不可用")
+	}
+	if want, _ := in.Params["aaa.login_remote"]["protocol"].(string); want != "" && group.Protocol != want {
+		return blocked("批准的认证组与策略协议不符")
+	}
+	if len(set.Login) > 0 && set.Login.Remote() && set.Login[0].Protocol != "" && set.Login[0].Protocol != group.Protocol {
+		return blocked("需确认管理认证协议迁移")
 	}
 	endpoints := group.For("authentication")
 	if len(endpoints) == 0 || slices.ContainsFunc(endpoints, func(s baseline.Server) bool { return !s.Keyed }) {

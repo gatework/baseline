@@ -69,7 +69,13 @@ type Line struct {
 	// (H3C); vendors without them leave both false.
 	CommandAuthorization bool `json:"command_authorization,omitempty"`
 	CommandAccounting    bool `json:"command_accounting,omitempty"`
-	Line                 int  `json:"line,omitempty"`
+	// Commands can use named lists independent of the login list.
+	// An empty name inherits the management method set on this line.
+	CommandAuthorizationSet  string `json:"command_authorization_set,omitempty"`
+	CommandAccountingSet     string `json:"command_accounting_set,omitempty"`
+	CommandAuthorizationLine int    `json:"command_authorization_line,omitempty"`
+	CommandAccountingLine    int    `json:"command_accounting_line,omitempty"`
+	Line                     int    `json:"line,omitempty"`
 }
 
 // Usable reports whether the line can accept a login at all: a password

@@ -3,17 +3,17 @@ package cli
 import (
 	"context"
 	"encoding/json"
-
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"slices"
 
-	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+
+	"github.com/gatework/baseline/report"
 )
 
 // Archived checks can precede or follow the device array. Filter both against
@@ -24,14 +24,18 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 		return report.Report{}, runError(err)
 	}
 	defer f.Close()
-	dec := json.NewDecoder(f)
+	return decodeRecheckReport(ctx, f, sel, ids, scope)
+}
+
+func decodeRecheckReport(ctx context.Context, input io.Reader, sel device.Selector, ids []assess.RuleID, scope *reportBinding) (report.Report, error) {
+	dec := json.NewDecoder(input)
 	wanted := make(map[assess.RuleID]bool, len(ids))
 	for _, id := range ids {
 		wanted[id] = true
 	}
 	var schema string
 	var out report.Report
-	err = readMembers(ctx, dec, func(name string) error {
+	err := readMembers(ctx, dec, func(name string) error {
 		switch name {
 		case "schema":
 			return dec.Decode(&schema)
@@ -44,7 +48,7 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 	if err != nil {
 		return report.Report{}, fmt.Errorf("%s: %w", errReport, err)
 	}
-	if (schema != "baseline.check.v1" && schema != "baseline.report.v1") || (out.SchemaVersion != 2 && out.SchemaVersion != report.SchemaVersion) || dec.Decode(new(skippedJSON)) != io.EOF {
+	if !supportedReport(schema, out.SchemaVersion) || dec.Decode(new(skippedJSON)) != io.EOF {
 		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
 	}
 	if err := scope.validate(&out); err != nil {
@@ -162,6 +166,7 @@ func readMembers(ctx context.Context, dec *json.Decoder, read func(string) error
 	if err := requireDelimiter(dec, '{'); err != nil {
 		return err
 	}
+	seen := map[string]bool{}
 	for dec.More() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -171,9 +176,10 @@ func readMembers(ctx context.Context, dec *json.Decoder, read func(string) error
 			return err
 		}
 		key, ok := t.(string)
-		if !ok {
+		if !ok || seen[key] {
 			return rejectedReport("invalid_report_schema", errReport)
 		}
+		seen[key] = true
 		if err := read(key); err != nil {
 			return err
 		}

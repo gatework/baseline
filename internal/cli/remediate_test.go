@@ -105,8 +105,8 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if err := doc.Result.Validate(); err != nil || doc.Schema != "baseline.change.show.v1" || len(doc.Result.Devices) != 1 || len(doc.Result.Waves) != 1 {
-		t.Fatalf("plan did not schedule one scoped device: %v", err)
+	if err := doc.Result.Validate(); err != nil || doc.Schema != "baseline.change.show.v1" || len(doc.Result.Devices) != 1 || len(doc.Result.Waves) != 0 || len(doc.Result.Devices[0].Actions) != 1 || doc.Result.Devices[0].Actions[0].Status != remediate.Manual {
+		t.Fatalf("plan did not preserve one manual device: %v", err)
 	}
 	files, err := filepath.Glob(filepath.Join(export, "*", "*.cli"))
 	if err != nil || len(files) != 1 {
@@ -180,7 +180,7 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := os.WriteFile(profile, []byte("inventory: devices.yml\nssh: {port: 2222}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest); code == 0 || !strings.Contains(errOut.String(), "SSH 端口") {
+	if code := invoke("change", "--verify", applied.Result.Run); code == 0 || !strings.Contains(errOut.String(), "SSH 端口") {
 		t.Fatal(out.String(), errOut.String())
 	}
 	if code := invoke("change", "--plan", "--settings", settings, "--select", "192.0.2.11", "--check", "ntp.servers", "--json"); code != 0 {

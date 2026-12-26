@@ -58,10 +58,10 @@ func (d *testDevice) Apply(_ context.Context, lines []change.Command) (Ack, erro
 	return Ack{Accepted: len(lines), Committed: d.commits}, nil
 }
 func testPlan() remediate.Plan {
-	p := remediate.Plan{Schema: 1}
+	p := remediate.Plan{Schema: remediate.PlanSchema}
 	for _, ip := range []string{"192.0.2.11", "192.0.2.12"} {
 		d := device.Device{ID: ip, Name: "switch", Mgmt: netip.MustParseAddr(ip), Vendor: "h3c"}
-		a := remediate.Action{Rules: []assess.RuleID{"ntp.servers"}, Status: remediate.Ready, Subject: "device:switch", Stages: []remediate.Stage{{Name: "add_targets", ConfigTargets: []string{"192.0.2.200 port=123"}, Commands: change.Commands("ntp-service unicast-server 192.0.2.200"), Verify: "ntp_sync", Rollback: change.Commands("undo ntp-service unicast-server 192.0.2.200")}}}
+		a := remediate.Action{Qualification: "synthetic", Rules: []assess.RuleID{"ntp.servers"}, Status: remediate.Ready, Subject: "device:switch", Stages: []remediate.Stage{{Name: "add_targets", ConfigTargets: []string{"192.0.2.200 port=123"}, Commands: change.Commands("ntp-service unicast-server 192.0.2.200"), Verify: "ntp_sync", Rollback: change.Commands("undo ntp-service unicast-server 192.0.2.200")}}}
 		p.Devices = append(p.Devices, remediate.DevicePlan{Device: d, Vendor: "comware", SourceDigest: evidence.DigestString("before"), PolicyDigest: evidence.DigestString("policy"), Actions: []remediate.Action{a}})
 		p.Waves = append(p.Waves, []string{ip})
 	}
@@ -85,7 +85,7 @@ func harness(t *testing.T, p remediate.Plan) (Options, map[string]*testDevice) {
 		},
 		Probe: func(_ context.Context, r ProbeRequest) error {
 			if r.Phase == "persisted" && !devs[r.Device.ID].saved {
-				return errors.New("not persisted")
+				return ErrNotPersisted
 			}
 			return nil
 		},

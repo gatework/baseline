@@ -43,8 +43,14 @@ func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, di
 	for _, d := range targets {
 		inv[d.ID] = d.Normalize()
 	}
-	creds, err := env.LoadCredentials(ctx, c.settingsPath, envFile, disabled)
-	if err != nil {
+	creds, pinned := nboot.PinnedCredentials(ctx)
+	if !pinned {
+		creds, err = env.LoadCredentials(ctx, c.settingsPath, envFile, disabled)
+		if err != nil {
+			return out, err
+		}
+	}
+	if err := checkRecording(creds); err != nil {
 		return out, err
 	}
 	dial, err := ncboot.SSH(ssh.Options{HostKeys: ssh.Strict, KnownHosts: settings.KnownHosts, Jump: settings.Jump, Timeout: settings.LoginTimeout, Legacy: settings.Legacy}, settings.ConnectRetries, connector.Options{Port: settings.Port, Timeout: settings.CommandTimeout, Identity: connector.IdentityEnforce}, creds)
@@ -119,8 +125,15 @@ func (s *nativeSession) PreflightStages(ctx context.Context, stages [][]change.C
 func (s *nativeSession) Apply(ctx context.Context, lines []change.Command) (deploy.Ack, error) {
 	var ack deploy.Ack
 	if s.Driver().Platform() != "palo_alto" {
-		result, err := s.Session.Apply(ctx, connector.ConfigSet{Lines: lines, OnError: connector.StopOnError})
+		set := connector.ConfigSet{Lines: lines, OnError: connector.StopOnError}
+		if err := s.PreflightApply(ctx, set); err != nil {
+			return ack, err
+		}
+		result, err := s.Session.Apply(ctx, set)
 		ack = deploy.Ack{Accepted: result.Accepted(), Committed: result.Commit != nil && result.Saved && result.Deadline.IsZero()}
+		if result.NeedsReview() || result.Rejected > 0 {
+			return ack, errors.Join(err, errors.New("deploy: native stage requires review"))
+		}
 		return ack, err
 	}
 	if len(s.locks) == 0 {
@@ -133,7 +146,10 @@ func (s *nativeSession) Apply(ctx context.Context, lines []change.Command) (depl
 	s.locks = s.locks[1:]
 	err := lock.withCandidate(ctx, s.Session, s.observed, s.Device().Version, func() error {
 		rec, err := s.CommitShared(ctx, lines)
-		ack.Committed = rec.Evidence == "commit_ok"
+		ack.Committed = rec.Evidence == "commit_ok" && rec.Deadline.IsZero() && !rec.AcknowledgedAt.IsZero()
+		if !ack.Committed && err == nil {
+			return errors.New("deploy: native commit unconfirmed")
+		}
 		return err
 	})
 	return ack, err

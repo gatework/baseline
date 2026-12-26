@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/gatework/netops/assess"
 	textrule "github.com/gatework/netops/baseline"
+	"github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/device"
 )
 
@@ -84,24 +84,23 @@ type textPack struct {
 // selectors, duplicate IDs and bad dates are errors; rule IDs are checked
 // later by Validate, once the catalog is known.
 func Decode(body []byte) (*Policy, error) {
-	var doc document
-	dec := yaml.NewDecoder(bytes.NewReader(body))
-	dec.KnownFields(true)
-	if err := dec.Decode(&doc); err != nil {
+	var doc *document
+	if err := bootstrap.DecodeYAML(body, &doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	p := &Policy{vars: doc.Vars, textRules: map[string][]textrule.Rule{}}
-	for name, v := range doc.Vars {
-		if _, builtin := builtins[name]; builtin || !varName.MatchString(name) {
-			return nil, fmt.Errorf("%w: variable %q", ErrInvalid, name)
-		}
-		if _, ok := builtins[v.By]; !ok && !strings.HasPrefix(v.By, "label.") {
-			return nil, fmt.Errorf("%w: variable %s: by %q is not a device variable", ErrInvalid, name, v.By)
-		}
+	if doc == nil {
+		return nil, fmt.Errorf("%w: expected a policy document", ErrInvalid)
 	}
+	if err := validateSelectors(body); err != nil {
+		return nil, err
+	}
+	if err := indexLookups(doc.Vars); err != nil {
+		return nil, err
+	}
+	p := &Policy{vars: doc.Vars, textRules: map[string][]textrule.Rule{}}
 	names := map[string]bool{}
 	for i, l := range doc.Layers {
-		if l.Name == "" || names[l.Name] {
+		if strings.TrimSpace(l.Name) == "" || names[l.Name] {
 			return nil, fmt.Errorf("%w: layer %d: missing or duplicate name %q", ErrInvalid, i, l.Name)
 		}
 		names[l.Name] = true
@@ -117,9 +116,9 @@ func Decode(body []byte) (*Policy, error) {
 	ids := map[string]bool{}
 	for _, w := range doc.Waivers {
 		switch {
-		case w.ID == "" || ids[w.ID]:
+		case strings.TrimSpace(w.ID) == "" || ids[w.ID]:
 			return nil, fmt.Errorf("%w: waiver: missing or duplicate id %q", ErrInvalid, w.ID)
-		case len(w.Checks) == 0 || w.Reason == "" || w.Owner == "":
+		case len(w.Checks) == 0 || strings.TrimSpace(w.Reason) == "" || strings.TrimSpace(w.Owner) == "":
 			return nil, fmt.Errorf("%w: waiver %s needs checks, reason and owner", ErrInvalid, w.ID)
 		}
 		ids[w.ID] = true
@@ -201,5 +200,5 @@ func compileText(pack textPack) ([]textrule.Rule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: text_rules %s: %w", ErrInvalid, pack.Dialect, err)
 	}
-	return prof.Default.Rules, nil
+	return prof.DefaultRules(), nil
 }

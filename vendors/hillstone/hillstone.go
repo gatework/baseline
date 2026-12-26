@@ -11,6 +11,7 @@ import (
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/set/ipset"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -67,6 +68,9 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		x.statement(n)
 	}
 	x.finish()
+	if err := ctx.Err(); err != nil {
+		return baseline.Extraction{}, err
+	}
 	return x.tally.Result(p), nil
 }
 
@@ -101,16 +105,23 @@ func (x *extraction) statement(n *parse.Node) {
 			}
 		}
 	case w.Prefix("logging", "syslog"):
-		host := w.At(2)
-		if !slices.ContainsFunc(x.p.Logging.Hosts, func(s baseline.Server) bool { return s.Host == host }) {
-			s := baseline.Server{Host: host, Rank: baseline.RankOrdered, Line: n.Line.Number}
-			s.VRF, _ = w.After("vrouter")
-			s.Port = w.Int("udp")
-			x.p.Logging.Hosts = append(x.p.Logging.Hosts, s)
+		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Line: n.Line.Number}
+		s.VRF, _ = w.After("vrouter")
+		s.Port = w.Int("udp")
+		if s.Host == "" || w.Has("udp") && (s.Port < 1 || s.Port > 65535) || w.Has("vrouter") && s.VRF == "" {
+			x.tally.Unrecognized(baseline.FacetLogging, n.Line.Number, "logging syslog")
+			return
 		}
+		// Host-only policies deduplicate addresses later. Endpoint policies
+		// must still see receivers on a different port or in another VRF.
+		x.p.Logging.Hosts = append(x.p.Logging.Hosts, s)
 	case w.Prefix("ntp", "enable"):
 		x.p.Time.NTPState = baseline.StateEnabled
 	case w.Prefix("ntp", "server"):
+		if w.At(2) == "" {
+			x.tally.Unrecognized(baseline.FacetNTP, n.Line.Number, "ntp server")
+			return
+		}
 		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line.Number}
 		s.VRF, _ = w.After("vrouter")
 		s.Source, _ = w.After("source")
@@ -124,6 +135,8 @@ func (x *extraction) statement(n *parse.Node) {
 		if off, ok := zones[strings.ToLower(w.At(2))]; ok {
 			d, _ := tz.ParseFormat(off)
 			x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line.Number}
+		} else {
+			x.tally.Unrecognized(baseline.FacetClock, n.Line.Number, "clock zone")
 		}
 	case w.Prefix("snmp-server"):
 		x.snmp(n, w)
@@ -131,23 +144,19 @@ func (x *extraction) statement(n *parse.Node) {
 }
 
 // hostAccess resolves the source grant of "admin host SOURCE PROTOCOL".
-func hostAccess(w token.Words) baseline.AccessMode {
+func hostAccess(w token.Words) ipset.Range {
 	switch {
 	case len(w) == 4 && w.At(2) == "any":
-		return baseline.AccessUnrestricted
+		return mgmt.AddressAccess("0.0.0.0/0")
 	case len(w) == 4:
 		return mgmt.AddressAccess(w.At(2))
 	case len(w) == 6 && w.At(2) == "range":
-		first, err1 := netip.ParseAddr(w.At(3))
-		last, err2 := netip.ParseAddr(w.At(4))
-		if err1 == nil && err2 == nil && first.BitLen() == last.BitLen() && first.Compare(last) <= 0 {
-			if first.IsUnspecified() && !last.Next().IsValid() {
-				return baseline.AccessUnrestricted
-			}
-			return baseline.AccessRestricted
-		}
+		first, _ := netip.ParseAddr(w.At(3))
+		last, _ := netip.ParseAddr(w.At(4))
+		r, _ := ipset.NewRange(first, last)
+		return r
 	}
-	return baseline.AccessUnknown
+	return ipset.Range{}
 }
 
 // aaaServer decodes "aaa-server NAME type T" blocks: host is the primary,
@@ -214,10 +223,8 @@ func (x *extraction) snmp(n *parse.Node, w token.Words) {
 		if !s.RecordVersion(v, line) {
 			x.tally.Unrecognized(baseline.FacetSNMP, n.Line.Number, "snmp-server host")
 		}
-		if name != "" && !slices.ContainsFunc(s.Communities, func(c baseline.Community) bool { return c.Name.Reveal() == name }) {
-			s.Communities = append(s.Communities, baseline.Community{
-				Name: secret.New(name), Write: w.Has("rw"), ACL: "snmp-manager", Line: n.Line.Number, ACLLine: n.Line.Number,
-			})
+		if name != "" {
+			x.managerCommunity(name, w.Has("rw"), n.Line.Number)
 		}
 		acl := x.p.ACLs["snmp-manager"]
 		acl.Name, acl.Rules, acl.Line = "snmp-manager", acl.Rules+1, n.Line.Number
@@ -231,6 +238,20 @@ func (x *extraction) snmp(n *parse.Node, w token.Words) {
 		s.Location = strings.Join(w.From(2), " ")
 	case w.Prefix("snmp-server", "contact"):
 		s.Contact = strings.Join(w.From(2), " ")
+	}
+}
+
+// Keep the first evidence of write access, even if a read-only manager
+// using the same community appeared earlier.
+func (x *extraction) managerCommunity(name string, write bool, line int) {
+	s := &x.p.SNMP
+	idx := slices.IndexFunc(s.Communities, func(c baseline.Community) bool { return c.Name.Reveal() == name })
+	if idx < 0 {
+		s.Communities = append(s.Communities, baseline.Community{
+			Name: secret.New(name), Write: write, ACL: "snmp-manager", Line: line, ACLLine: line,
+		})
+	} else if write && !s.Communities[idx].Write {
+		s.Communities[idx].Write, s.Communities[idx].Line = true, line
 	}
 }
 
@@ -250,13 +271,7 @@ func (x *extraction) finish() {
 		if line, ok := x.manage[proto]; ok {
 			s.State, s.Line = baseline.StateEnabled, line
 		}
-		if acl, restricted := x.hosts[proto].Apply(s, aclAdminHost); restricted {
-			// Each protocol has its own source list. The model needs only
-			// the existence of this inline restriction when checking SSH.
-			if _, exists := x.p.ACLs[aclAdminHost]; !exists {
-				x.p.ACLs[aclAdminHost] = acl
-			}
-		}
+		x.hosts[proto].Bind(s, x.p.ACLs, aclAdminHost, proto)
 	}
 	svc.SSHv1.State = baseline.StateDisabled
 }

@@ -6,7 +6,9 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/config"
@@ -26,12 +28,12 @@ func sample(t *testing.T) (report.Report, map[string]*baseline.Posture) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc, err := config.Parse(t.Context(), string(raw), config.Comware(), parse.Limits{})
+	doc, err := config.Parse(t.Context(), string(raw), profiles.Comware(), parse.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	dev := device.Device{ID: "access-1", Mgmt: netip.MustParseAddr("192.0.2.11"), Vendor: "h3c"}
-	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}
+	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{CapturedAt: time.Unix(100, 0), Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}
 	var checks []report.Check
 	for _, id := range []assess.RuleID{"snmp.community_acl", "snmp.default_community"} {
 		checks = append(checks, report.Check{ID: id, Requires: []evidence.Dimension{baseline.FacetSNMP}})
@@ -184,6 +186,7 @@ func TestDistinctAndLegacyRecheckReceipts(t *testing.T) {
 	}
 	old.Results = []report.Result{finding("authentication"), finding("accounting")}
 	now := old
+	now.Source.CapturedAt = old.Source.CapturedAt.Add(time.Hour)
 	now.Results = []report.Result{finding("accounting")}
 	rows := remediate.Recheck(old, now, model, checks, checks)
 	if len(rows) != 2 || rows[0].Deviation != "function=authentication" || rows[0].State != "config_resolved" || rows[1].Deviation != "function=accounting" || rows[1].State != "still_open" {
@@ -220,6 +223,7 @@ func TestRecheckOneOfTwoMissingEndpoints(t *testing.T) {
 		return report.Result{Finding: assess.Finding{Rule: c.ID, Subject: sub, Fields: fields, Expected: expected, Actual: actual}}
 	}
 	now := old
+	now.Source.CapturedAt = old.Source.CapturedAt.Add(time.Hour)
 	now.Results = []report.Result{missing(first, second)}
 	for _, test := range []struct {
 		name  string

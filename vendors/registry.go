@@ -80,7 +80,7 @@ func (r *Registry) For(d device.Device, text string) (baseline.Extractor, bool) 
 
 // detect recognizes a dialect from the first part of a configuration.
 func detect(text string) string {
-	head := text[:min(len(text), 64<<10)]
+	head := "\n" + strings.TrimPrefix(text[:min(len(text), 64<<10)], "\ufeff")
 	switch {
 	case strings.Contains(head, "\n sysname ") || strings.Contains(head, "\nsysname "):
 		return comware.Name

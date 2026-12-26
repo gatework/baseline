@@ -25,6 +25,10 @@ func (x *extraction) logging(n *parse.Node, w token.Words, no bool) {
 	case w.Prefix("logging", "server"):
 		s := baseline.Server{Host: w.At(2), Port: w.Int("port"), Rank: baseline.RankOrdered, Line: n.Line.Number}
 		s.VRF, _ = w.After("use-vrf")
+		if s.Host == "" || w.Has("port") && (s.Port < 1 || s.Port > 65535) || w.Has("use-vrf") && s.VRF == "" {
+			x.unknown(n, baseline.FacetLogging)
+			return
+		}
 		x.p.Logging.Hosts = append(x.p.Logging.Hosts, s)
 	case w.Prefix("logging", "source-interface"):
 		x.p.Logging.Source = w.At(2)
@@ -45,11 +49,20 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 	case w.Prefix("ntp", "server"), w.Prefix("ntp", "peer"):
 		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line.Number}
 		s.VRF, _ = w.After("use-vrf")
+		if s.Host == "" || s.Host == "prefer" || s.Host == "use-vrf" || s.Host == "key" ||
+			w.Has("use-vrf") && s.VRF == "" || w.Has("key") && w.Int("key") <= 0 {
+			x.unknown(n, baseline.FacetNTP)
+			return
+		}
 		if w.Has("prefer") {
 			s.Rank = baseline.RankPrimary
 		}
 		t.NTP = append(t.NTP, s)
 	case w.Prefix("ntp", "source-interface"), w.Prefix("ntp", "source"):
+		if w.At(2) == "" {
+			x.unknown(n, baseline.FacetNTP)
+			return
+		}
 		t.Source, t.SourceLine = w.At(2), n.Line.Number
 	case w.Prefix("ntp", "authenticate"):
 		t.Auth = true
@@ -84,7 +97,11 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, no bool) {
 	case no:
 	case w.Prefix("snmp-server", "community"):
 		c := baseline.Community{Name: secret.New(w.At(2)), Line: n.Line.Number}
-		c.Write = w.Has("rw") || w.Has("network-admin")
+		if w.At(2) == "" || (w.Has("use-ipv4acl") || w.Has("use-acl")) && w.At(4) == "" {
+			x.unknown(n, baseline.FacetSNMP)
+			return
+		}
+		c.Write = w.From(3).Has("rw") || w.From(3).Has("network-admin")
 		if acl, ok := w.After("use-ipv4acl"); ok {
 			c.ACL = acl
 		} else if acl, ok := w.After("use-acl"); ok {

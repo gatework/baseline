@@ -5,8 +5,6 @@ import (
 
 	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/store/environment"
-
-	"github.com/gatework/baseline/report"
 )
 
 // recordAssessment binds every selected rule, including unassessed rules, to
@@ -15,6 +13,15 @@ func (a *app) recordAssessment(ctx context.Context, r checkResult) error {
 	if r.Collection == nil || r.Collection.ID == "" {
 		return nil
 	}
+	root := a.runtimeEnv().DataRoot()
+	objects, err := r.Outcomes(r.Collection.ID)
+	if err != nil {
+		return err
+	}
+	return environment.PublishEvaluation(ctx, root, r.Collection.Environment, r.Collection.ID, assessmentRows(r), objects)
+}
+
+func assessmentRows(r checkResult) []environment.Finding {
 	var rows []environment.Finding
 	for _, d := range r.Devices {
 		key := cache.DeviceKey(d.Device, d.Device.Labels["view"])
@@ -24,12 +31,11 @@ func (a *app) recordAssessment(ctx context.Context, r checkResult) error {
 		}
 		statuses := d.CheckStatuses(r.Checks)
 		for _, c := range r.Checks {
-			status := string(statuses[c.ID])
-			if d.Error != "" {
-				status = string(report.StatusError)
-			}
-			rows = append(rows, environment.Finding{DeviceKey: key, ObservationID: observation, Rule: string(c.ID), Severity: c.Severity.String(), Status: status})
+			rows = append(rows, environment.Finding{
+				DeviceKey: key, ObservationID: observation, Rule: string(c.ID),
+				Severity: c.EffectiveSeverity(d).String(), Status: string(statuses[c.ID]),
+			})
 		}
 	}
-	return environment.PublishAssessment(ctx, a.runtimeEnv().DataRoot(), r.Collection.Environment, r.Collection.ID, rows)
+	return rows
 }

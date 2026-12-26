@@ -10,12 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	ncli "github.com/gatework/netops/cli"
-
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/batch"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/store/backup"
 
@@ -188,6 +187,17 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 	result.Report, err = app.Runner.CheckSelection(cmd.Context(), selection, ids, events)
 	if err != nil {
 		return result, err
+	}
+	if len(result.Devices) > 0 {
+		result.Environment = result.Devices[0].Source.Environment
+		for _, d := range result.Devices {
+			if d.Source.Environment != result.Environment {
+				return result, errors.New("报告包含不同环境的配置证据")
+			}
+		}
+		if result.Environment != "" {
+			result.PolicyBasis = policyFormal
+		}
 	}
 	if a.env.OperatorEnvironment != "" {
 		result.Environment, result.PolicyBasis = a.env.OperatorEnvironment, policyFormal

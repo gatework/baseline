@@ -52,7 +52,7 @@ func (x *extraction) aaa(n *parse.Node, w token.Words) {
 				x.unknown(c, baseline.FacetAAA)
 			}
 		}
-		x.groupOpts[name] = o
+		x.groupOpts[proto+" "+name] = o
 	case w.Prefix("aaa", "authentication", "login"):
 		switch w.At(3) {
 		case "default", "console":

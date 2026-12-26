@@ -8,10 +8,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/batch"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/iface"
 	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
@@ -156,7 +156,7 @@ func (idx linkIndex) observe(x Extracted, needed map[string]bool) {
 		if port.Kind != baseline.InterfacePhysical && port.Kind != baseline.InterfaceAggregate {
 			continue
 		}
-		local := endpoint{p.Device.ID, iface.Key(port.Name)}
+		local := endpoint{p.Device.ID, profiles.Interfaces().Key(port.Name)}
 		if _, duplicate := idx.ends[local]; duplicate {
 			idx.ends[local] = description{}
 			continue
@@ -203,12 +203,12 @@ func (idx linkIndex) claim(local device.Device, p baseline.Interface) (baseline.
 			continue
 		}
 		hint = hint || strings.EqualFold(w, "uplink") || strings.EqualFold(w, "isl") || strings.EqualFold(w, "interconnect")
-		if i+1 < len(words) && !iface.Known(w) && words[i+1][0] >= '0' && words[i+1][0] <= '9' && iface.Known(w+" "+words[i+1]) {
+		if i+1 < len(words) && !profiles.Interfaces().Known(w) && words[i+1][0] >= '0' && words[i+1][0] <= '9' && profiles.Interfaces().Known(w+" "+words[i+1]) {
 			i++
 			w += " " + words[i]
 		}
-		if portSpelling.MatchString(w) && iface.Known(w) {
-			ambiguous = ambiguous || remote != "" && !iface.Equal(remote, w)
+		if portSpelling.MatchString(w) && profiles.Interfaces().Known(w) {
+			ambiguous = ambiguous || remote != "" && !profiles.Interfaces().Equal(remote, w)
 			remote = w
 		}
 	}
@@ -220,7 +220,7 @@ func (idx linkIndex) claim(local device.Device, p baseline.Interface) (baseline.
 		return link, endpoint{}
 	}
 	link.Peer, link.RemotePort = peer.Name, remote
-	return link, endpoint{peer.ID, iface.Key(remote)}
+	return link, endpoint{peer.ID, profiles.Interfaces().Key(remote)}
 }
 
 func (idx linkIndex) resolve(p *baseline.Posture) {
@@ -230,7 +230,7 @@ func (idx linkIndex) resolve(p *baseline.Posture) {
 	groups := make(map[string]baseline.PortLink)
 	for i := range p.Interfaces {
 		port := &p.Interfaces[i]
-		local := endpoint{p.Device.ID, iface.Key(port.Name)}
+		local := endpoint{p.Device.ID, profiles.Interfaces().Key(port.Name)}
 		a := idx.ends[local]
 		b := idx.ends[a.to]
 		if !port.Link.Confirmed() && a.ref.Line > 0 && b.ref.Line > 0 && b.to == local {
@@ -250,7 +250,7 @@ func (idx linkIndex) resolve(p *baseline.Posture) {
 		if port.Aggregate == "" || port.Link.Confirmed() {
 			continue
 		}
-		if group := groups[iface.Key(port.Aggregate)]; group.Confirmed() || port.Link.Kind == "" {
+		if group := groups[profiles.Interfaces().Key(port.Aggregate)]; group.Confirmed() || port.Link.Kind == "" {
 			port.Link = group
 		}
 	}

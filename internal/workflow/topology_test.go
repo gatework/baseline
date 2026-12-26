@@ -167,6 +167,14 @@ func TestCheckReciprocalSwitchLinks(t *testing.T) {
 	if full.Devices[1].Source.Digest != ref.Digest || full.Devices[0].Source.Digest == ref.Digest {
 		t.Fatal("peer evidence does not reference the remote backup")
 	}
+	// Interface rules require the same archived peer even when NAC is filtered out.
+	observations = make(map[string][]baseline.Interface)
+	if _, err := r.CheckRules(t.Context(), sel, []assess.RuleID{"iface.edge", "iface.vlan1"}, batch.Events[report.Device]{}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, observations["LAB-SW01"]) || st.rows[1].live.Load() != 1 {
+		t.Fatal("scoped interface check changed archived peer evidence or dialed outside selection")
+	}
 	// A named device and an explicit selection must agree before any acquisition.
 	before := make([]int32, len(st.rows))
 	for i, row := range st.rows {

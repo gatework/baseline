@@ -241,3 +241,42 @@ func TestEffectivePathVotes(t *testing.T) {
 		t.Errorf("partial VTY bindings supported a vote: %+v", d)
 	}
 }
+
+func TestSurveyUsesEffectiveAAAOrderAndCoverage(t *testing.T) {
+	t.Parallel()
+	row := sample("test", "lab", "LAB1", nil, "")
+	p := row.Posture
+	p.AAA = baseline.AAA{
+		Default: "login",
+		Sets: []baseline.MethodSet{{Name: "login", Login: baseline.MethodList{
+			{Kind: baseline.MethodGroup, Group: "first"}, {Kind: baseline.MethodGroup, Group: "second"},
+		}}},
+		Groups: []baseline.ServerGroup{
+			{Name: "first", Servers: []baseline.Server{
+				{Host: "192.0.2.1", Rank: baseline.RankPrimary}, {Host: "192.0.2.2", Rank: baseline.RankSecondary},
+			}},
+			{Name: "second", Servers: []baseline.Server{{Host: "192.0.2.3", Rank: baseline.RankPrimary}}},
+		},
+	}
+	missing := sample("other", "lab", "LAB1", nil, "")
+	missing.Posture.AAA = p.AAA
+	missing.Posture.AAA.Groups = p.AAA.Groups[:1]
+	missing.Coverage = baseline.NewTally("other", "comware", baseline.Facets()...).Result(missing.Posture).Coverage
+	d, _ := build(t, []survey.Sample{row, missing}, 0.5).Lookup("aaa.servers", "global")
+	if d.Eligible != 2 || d.Unknown != 1 || !d.Reached || d.Consensus != "192.0.2.1 > 192.0.2.2 > 192.0.2.3" {
+		t.Fatalf("invalid method order or vote: %+v", d)
+	}
+}
+
+func TestRegionalTemplateIgnoresUnsupportedRegions(t *testing.T) {
+	t.Parallel()
+	rows := []survey.Sample{
+		sample("one", "east", "Blue", nil, "east"), sample("two", "west", "Green", nil, "west"),
+		sample("firewall", "north", "Other", nil, ""),
+	}
+	rows[2].Coverage = rows[2].Coverage.With(baseline.FacetNAC, evidence.StatusUnsupported)
+	body, err := build(t, rows, 1).Draft()
+	if err != nil || !strings.Contains(string(body), "${region}") {
+		t.Fatalf("unsupported region suppressed a valid template: %s, %v", body, err)
+	}
+}

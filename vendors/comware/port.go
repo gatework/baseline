@@ -8,7 +8,7 @@ import (
 
 	"github.com/gatework/netops/evidence"
 
-	"github.com/gatework/netops/iface"
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/baseline"
@@ -225,17 +225,17 @@ func (x *extraction) irfPort(n *parse.Node) {
 			continue
 		}
 		name := w.At(3)
-		if !iface.Known(name) && len(w) > 4 {
+		if !profiles.Interfaces().Known(name) && len(w) > 4 {
 			name += w.At(4)
 		}
-		if !iface.Known(name) {
+		if !profiles.Interfaces().Known(name) {
 			x.unknown(c, baseline.FacetInterface)
 			continue
 		}
 		if undo {
-			delete(x.irfPorts, iface.Key(name))
+			delete(x.irfPorts, profiles.Interfaces().Key(name))
 		} else {
-			x.irfPorts[iface.Key(name)] = c.Line.Number
+			x.irfPorts[profiles.Interfaces().Key(name)] = c.Line.Number
 		}
 	}
 }
@@ -257,7 +257,7 @@ func (x *extraction) finishWired() {
 			continue
 		}
 		hasPhysical = true
-		if line := x.irfPorts[iface.Key(i.Name)]; line != 0 {
+		if line := x.irfPorts[profiles.Interfaces().Key(i.Name)]; line != 0 {
 			i.Link = baseline.PortLink{Kind: baseline.LinkIRF, Line: line}
 		}
 		if !wireless && i.Mode != baseline.PortRouted {

@@ -53,55 +53,66 @@ func loginFallback(in Input) []assess.Finding {
 		if !m.Found {
 			continue
 		}
-		for _, l := range []struct {
-			name string
-			list baseline.MethodList
-		}{{"login", m.Set.Login}, {"authorization", m.Set.Authorization}, {"command", m.Set.Commands}} {
-			if l.list.Has(baseline.MethodNone) {
-				f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailMethodNone, l.name, l.list)
-				f.Fields = []evidence.Field{{Key: "deviation", Value: "method_none." + l.name}}
-				out = append(out, f)
-			}
-		}
+		out = appendMethodNone(out, p, m, "login", m.Set.Login)
+		out = appendMethodNone(out, p, m, "authorization", m.Set.Authorization)
 		if m.Set.Login.Remote() && !m.Set.Login.Has(baseline.MethodLocal) {
 			f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNoFallback, m.Set.Login)
 			f.Fields = []evidence.Field{{Key: "deviation", Value: "local_fallback"}}
 			out = append(out, f)
 		}
 	}
+	for _, m := range p.CommandAuthorizationPaths() {
+		out = appendMethodNone(out, p, m, "command", m.Set.Commands)
+	}
 	return out
 }
 
+func appendMethodNone(out []assess.Finding, p *baseline.Posture, m baseline.ManagementPath, name string, list baseline.MethodList) []assess.Finding {
+	if !list.Has(baseline.MethodNone) {
+		return out
+	}
+	f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailMethodNone, name, list)
+	f.Fields = []evidence.Field{{Key: "deviation", Value: "method_none." + name}}
+	return append(out, f)
+}
+
 func commandAuthorization(in Input) []assess.Finding {
-	return lineSwitch(in.Model, "command", func(s baseline.MethodSet) baseline.MethodList { return s.Commands },
-		func(l baseline.Line) bool { return l.CommandAuthorization }, "command authorization")
+	p := in.Model
+	out := remoteLists(p, p.CommandAuthorizationPaths(), "command", func(s baseline.MethodSet) baseline.MethodList { return s.Commands })
+	return append(out, lineSwitch(p, "command", "command authorization", func(l baseline.Line) (bool, int) {
+		return l.CommandAuthorization, l.CommandAuthorizationLine
+	})...)
 }
 
 func accounting(in Input) []assess.Finding {
 	p := in.Model
-	out := lineSwitch(p, "accounting", func(s baseline.MethodSet) baseline.MethodList { return s.Accounting },
-		func(l baseline.Line) bool { return true }, "")
-	return append(out, lineSwitch(p, "command accounting",
-		func(s baseline.MethodSet) baseline.MethodList { return s.CommandAccounting },
-		func(l baseline.Line) bool { return l.CommandAccounting }, "command accounting")...)
+	out := remoteLists(p, p.ManagementPaths(), "accounting", func(s baseline.MethodSet) baseline.MethodList { return s.Accounting })
+	out = append(out, remoteLists(p, p.CommandAccountingPaths(), "command accounting",
+		func(s baseline.MethodSet) baseline.MethodList { return s.CommandAccounting })...)
+	return append(out, lineSwitch(p, "command accounting", "command accounting", func(l baseline.Line) (bool, int) {
+		return l.CommandAccounting, l.CommandAccountingLine
+	})...)
 }
 
-// lineSwitch reports a management method list that is not remote, and
-// usable VTY lines whose per-line switch is off.
-func lineSwitch(p *baseline.Posture, name string, list func(baseline.MethodSet) baseline.MethodList,
-	on func(baseline.Line) bool, switchName string,
-) []assess.Finding {
+func remoteLists(p *baseline.Posture, paths []baseline.ManagementPath, name string, list func(baseline.MethodSet) baseline.MethodList) []assess.Finding {
 	var out []assess.Finding
-	for _, m := range p.ManagementPaths() {
-		if m.Found && !list(m.Set).Remote() {
-			f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNotRemote, name, list(m.Set))
-			f.Fields = []evidence.Field{{Key: "function", Value: name}}
-			out = append(out, f)
+	for _, m := range paths {
+		if list(m.Set).Remote() {
+			continue
 		}
+		f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailNotRemote, name, list(m.Set))
+		f.Fields = []evidence.Field{{Key: "function", Value: name}}
+		out = append(out, f)
 	}
+	return out
+}
+
+func lineSwitch(p *baseline.Posture, name, switchName string, state func(baseline.Line) (bool, int)) []assess.Finding {
+	var out []assess.Finding
 	for _, l := range p.LinesOf(baseline.LineVTY) {
-		if l.Usable() && !on(l) {
+		if on, line := state(l); l.Usable() && !on {
 			f := found(p, lineSubject(p, l), l.Line, fixAAA, detailLineSwitch, lineName(l), switchName)
+			f.Evidence = appendLines(f.Evidence, p, line)
 			f.Fields = []evidence.Field{{Key: "function", Value: name}}
 			out = append(out, f)
 		}
@@ -120,8 +131,19 @@ func aaaServers(_ context.Context, in Input) ([]assess.Finding, error) {
 		if !m.Found {
 			continue
 		}
-		servers := p.AAA.Servers(m.Set.Login, "authentication")
-		out = append(out, serverFindings(p, device(p).Child("aaa", m.Name), firstLine(servers), fixAAA, spec, baseline.Hosts(servers))...)
+		hosts, ok := p.AAA.ServerHosts(m.Set.Login, "authentication")
+		if !ok {
+			continue // The extractor marks unresolved management paths partial.
+		}
+		fs := serverFindings(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, spec, hosts)
+		if len(fs) > 0 {
+			for _, s := range p.AAA.Servers(m.Set.Login, "authentication") {
+				for i := range fs {
+					fs[i].Evidence = appendLines(fs[i].Evidence, p, s.Line)
+				}
+			}
+		}
+		out = append(out, fs...)
 	}
 	return out, nil
 }
@@ -152,14 +174,14 @@ func serverRank(in Input) []assess.Finding {
 func serverKey(in Input) []assess.Finding {
 	p := in.Model
 	var out []assess.Finding
-	seen := map[string]bool{}
 	for _, m := range p.ManagementPaths() {
 		if !m.Found {
 			continue
 		}
+		seen := make(map[baseline.Server]bool)
 		for _, s := range p.AAA.Servers(m.Set.Login, "authentication") {
-			if !s.Keyed && !seen[s.Host] {
-				seen[s.Host] = true
+			if !s.Keyed && !seen[s] {
+				seen[s] = true
 				f := found(p, device(p).Child("aaa", m.Name), s.Line, fixAAA, detailNoKey, s.Host)
 				f.Fields = []evidence.Field{{Key: "deviation", Value: "server_key." + s.Host}}
 				out = append(out, f)

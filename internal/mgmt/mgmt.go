@@ -5,13 +5,20 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/baseline"
 )
 
-var ciscoSNMP = []*regexp.Regexp{
+var ciscoSensitive = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\b(?:password|secret|passphrase)\s+(?:\d\s+)?(["'].*)`),
+	// Authentication and privacy credentials may coexist on one line.
+	regexp.MustCompile(`(?i)\bsnmp-server\s+user\s+\S+\s+(.+)`),
+	regexp.MustCompile(`(?i)\bserver-private\s+\S+.*?\s+key\s+(.+)`),
+	regexp.MustCompile(`(?i)\bntp\s+authentication-key\s+\S+\s+(.+)`),
+	regexp.MustCompile(`(?i)\b(?:tacacs-server|radius-server)\b.*?\bkey\s+(.+)`),
 	regexp.MustCompile(`(?i)\bsnmp-server\s+community\s+(["'].*)`),
 	regexp.MustCompile(`(?i)\bsnmp-server\s+host\s+\S+\s+(.+)`),
 }
@@ -20,8 +27,8 @@ var ciscoSNMP = []*regexp.Regexp{
 // masks. Notification commands can omit the version, so only the receiver
 // address is safe to display across IOS and NX-OS variants.
 func CiscoDialect() config.Dialect {
-	d := config.Cisco()
-	d.Sensitive = slices.Concat(ciscoSNMP, d.Sensitive)
+	d := profiles.Cisco()
+	d.Sensitive = slices.Concat(ciscoSensitive, d.Sensitive)
 	return d
 }
 

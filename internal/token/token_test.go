@@ -4,7 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/gatework/netops/config"
+	"github.com/gatework/net-connector/profiles"
+
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/baseline/internal/token"
@@ -24,7 +25,7 @@ func TestSplit(t *testing.T) {
 
 func TestKeyword(t *testing.T) {
 	t.Parallel()
-	d := config.Comware()
+	d := profiles.Comware()
 	tests := []struct {
 		node *parse.Node
 		want string

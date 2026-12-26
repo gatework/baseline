@@ -10,18 +10,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/operator"
-
-	envindex "github.com/gatework/netops/store/environment"
-
 	"github.com/spf13/cobra"
 
+	"github.com/gatework/netops/apply"
 	"github.com/gatework/netops/assess"
 	nboot "github.com/gatework/netops/bootstrap"
 	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store"
+	envindex "github.com/gatework/netops/store/environment"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
@@ -211,6 +210,9 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if profile != nil {
 		environment = profile.Name
 	}
+	if saved != nil && saved.Environment != "" && saved.Environment != environment {
+		return rejectedReport("report_environment_mismatch", "原报告与计划环境不一致")
+	}
 	endpoint, err := a.repairSSH(cmd.Context(), c, environment, profile)
 	if err != nil {
 		return err
@@ -220,7 +222,7 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	}
 	binding := deploy.BindCredentials(cmd.Context(), p, a.remediationState(), a.env.Environ["GATEWORK_BASELINE_SECRETS"])
 	if errors.Is(binding, deploy.ErrCredentialsUnbound) {
-		fmt.Fprintln(cmd.ErrOrStderr(), "密钥来源尚未绑定。可以导出模板，下发前需指定密钥来源重新生成计划。")
+		fmt.Fprintln(cmd.ErrOrStderr(), msgUnboundSource)
 	} else if binding != nil {
 		return runError(binding)
 	}
@@ -337,20 +339,42 @@ func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm
 	if err := repairfile.Issued(ctx, a.remediationState(), p.Digest); err != nil {
 		return runError(err)
 	}
+	if p.Environment != "" && p.Environment != a.stateEnvironment {
+		return errors.New("计划与当前执行环境不一致")
+	}
+	if !verify {
+		if err := bootstrap.ValidateWriteScope(p); err != nil {
+			return runError(err)
+		}
+	}
 	opts := deploy.Options{Origin: execution, Confirm: confirm, VerifyOnly: verify, StateDir: a.remediationState(), LeaseDir: a.runtimeEnv().SharedDir(nboot.LeaseArea)}
 	opts.Configure = func(opts *deploy.Options) error { return a.configureDeploy(cmd, inventory, p, opts) }
 	result, err := deploy.Run(ctx, p, opts)
+	if !verify {
+		for _, wave := range result.Deployment.Waves {
+			for _, o := range wave.Outcomes {
+				if o.Record.Sent() {
+					a.delivery.Sent(result.Run)
+				}
+			}
+		}
+		for _, d := range result.Devices {
+			if d != nil && d.SaveAttempted {
+				a.delivery.Sent(result.Run)
+			}
+		}
+	}
+	return a.finishRepair(cmd, p.Environment, result, err)
+}
+
+func (a *app) finishRepair(cmd *cobra.Command, environment string, result deploy.Report, err error) error {
 	if result.Run != "" {
-		err = errors.Join(err, envindex.IndexChange(ctx, a.runtimeEnv().DataRoot(), p.Environment, "baseline", p.Digest, result.Run, result.Status))
+		persist, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), apply.DefaultPersistTimeout)
+		err = errors.Join(err, envindex.IndexChange(persist, a.runtimeEnv().DataRoot(), environment, "baseline", result.Plan, result.Run, result.Status))
+		cancel()
 	}
 	if a.json {
-		action := "apply"
-		if verify {
-			action = "verify"
-		}
-		if outputErr := writeChangeResult(cmd, action, result); outputErr != nil {
-			return outputErr
-		}
+		err = errors.Join(err, writeChangeResult(cmd, result.Operation, result))
 	} else {
 		printDeployment(cmd, result)
 	}
