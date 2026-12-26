@@ -19,6 +19,7 @@ import (
 	domain "github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/netops/bootstrap"
+	op "github.com/gatework/netops/operator"
 	"github.com/gatework/netops/store/artifact"
 )
 
@@ -260,15 +261,7 @@ func (c *invocation) exports(args fields) error {
 }
 
 func (c *invocation) run(ctx context.Context, args []string, out, errOut io.Writer) int {
-	i := slices.Index(args, "--")
-	if i < 0 {
-		i = len(args)
-	}
-	args = slices.Insert(args, i, c.flags...)
-	if len(c.operands) > 0 {
-		args = append(args, "--")
-		args = append(args, c.operands...)
-	}
+	args = op.NativeArguments(args, c.flags, c.operands)
 	if c.format != "" && (c.format != "json" || c.out != "") {
 		return c.render(ctx, args, out, errOut)
 	}

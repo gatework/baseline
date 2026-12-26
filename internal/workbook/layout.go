@@ -9,16 +9,17 @@ var (
 	}
 	statusColumns = []column{
 		{"通过", 12}, {"未通过", 12}, {"已豁免", 12}, {"未评估", 12}, {"停用", 12}, {"错误", 12},
+		{"其中证据不足", 18}, {"未通过且证据不足", 22},
 	}
 	checkColumns = []column{
 		{"专项", 18}, {"检查项 ID", 34}, {"检查项名称", 44}, {"类别", 22}, {"默认严重级", 16},
 	}
 	overviewLayout = layout{"设备总览", slices.Concat(deviceColumns, []column{{"健康状态", 18}, {"通过率", 16}}, statusColumns, []column{
-		{"其中证据不足", 18}, {"未豁免问题数", 18}, {"已豁免问题数", 18}, {"失败阶段", 20}, {"失败原因", 32}, {"过期豁免", 32}, {"策略层", 28},
+		{"未豁免问题数", 18}, {"已豁免问题数", 18}, {"失败阶段", 20}, {"失败原因", 32}, {"过期豁免", 32}, {"策略层", 28},
 	})}
 	summaryLayout = layout{"检查项汇总", slices.Concat(checkColumns, []column{{"设备数", 14}}, statusColumns, []column{{"通过率", 16}})}
 	checksLayout  = layout{"设备检查明细", slices.Concat(deviceColumns, checkColumns, []column{
-		{"状态", 14}, {"状态码", 18}, {"原因", 28}, {"缺失维度", 26},
+		{"生效严重级", 16}, {"状态", 14}, {"状态码", 18}, {"原因", 28}, {"缺失维度", 26},
 	})}
 	findingsLayout = layout{"问题明细", slices.Concat(deviceColumns, []column{
 		{"专项", 18}, {"检查项 ID", 34}, {"检查项名称", 44}, {"类别", 22}, {"严重级", 14}, {"问题状态", 16},

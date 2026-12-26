@@ -20,7 +20,7 @@ func (a Action) Satisfied(d report.Device, models ...*baseline.Posture) bool {
 		return false
 	}
 	for _, id := range a.Rules {
-		if !slices.ContainsFunc(d.Rules, func(r assess.RuleOutcome) bool { return r.Rule == id && r.State == assess.RuleRan }) {
+		if d.RuleIncomplete(id) || !slices.ContainsFunc(d.Rules, func(r assess.RuleOutcome) bool { return r.Rule == id && r.State == assess.RuleRan }) {
 			return false
 		}
 		var model *baseline.Posture
@@ -64,15 +64,7 @@ func (a Action) satisfiedRule(d report.Device, p *baseline.Posture, id assess.Ru
 	case id == "service.ssh_acl" && target.ACL != "":
 		return a.boundSSH(p, target.ACL)
 	case (id == "aaa.login_fallback" || id == "aaa.login_remote" || id == "aaa.servers") && target.ServerGroup != "":
-		if p == nil {
-			return false
-		}
-		var sub assess.Subject
-		if err := sub.UnmarshalText([]byte(a.Subject)); err != nil {
-			return false
-		}
-		set, ok := p.AAA.Set(sub.Key())
-		return ok && set.Login.Remote() && set.Login[0].Group == target.ServerGroup && set.Login.Has(baseline.MethodLocal) && d.Status(id) == report.StatusPass
+		return a.aaaSatisfied(d, p, id, target.ServerGroup)
 	default:
 		return d.Status(id) == report.StatusPass
 	}
@@ -139,4 +131,45 @@ func (a Action) matches(f assess.Finding, d report.Device, models []*baseline.Po
 		matches = matches && slices.ContainsFunc(f.Fields, func(field evidence.Field) bool { return field.Key == "interface" && field.Value == a.Port })
 	}
 	return matches
+}
+
+// An unused list left in the configuration cannot prove a management path.
+func activeMethod(p *baseline.Posture, name string, rule assess.RuleID, deviation string) (baseline.MethodSet, bool) {
+	var paths []baseline.ManagementPath
+	switch {
+	case rule == "aaa.command_authorization" || deviation == "deviation=method_none.command":
+		paths = p.CommandAuthorizationPaths()
+	case deviation == "function=command accounting":
+		paths = p.CommandAccountingPaths()
+	default:
+		paths = p.ManagementPaths()
+	}
+	for _, path := range paths {
+		if path.Name == name && path.Found {
+			return path.Set, true
+		}
+	}
+	return baseline.MethodSet{}, false
+}
+
+func (a Action) aaaSatisfied(d report.Device, p *baseline.Posture, id assess.RuleID, group string) bool {
+	if p == nil {
+		return false
+	}
+	var sub assess.Subject
+	if err := sub.UnmarshalText([]byte(a.Subject)); err != nil {
+		return false
+	}
+	if assess.NewSubject("device", d.Device.Label()).Child("aaa", sub.Key()).String() != a.Subject {
+		return false
+	}
+	set, ok := activeMethod(p, sub.Key(), id, "")
+	if !ok || len(set.Login) != 2 || !set.Login.Remote() || set.Login[0].Group != group || set.Login[1].Kind != baseline.MethodLocal {
+		return false
+	}
+	servers := p.AAA.Servers(set.Login, "authentication")
+	if len(servers) == 0 || slices.ContainsFunc(servers, func(s baseline.Server) bool { return !s.Keyed }) {
+		return false
+	}
+	return !slices.ContainsFunc(d.Results, func(r report.Result) bool { return r.Finding.Rule == id && r.Finding.Subject.String() == a.Subject })
 }

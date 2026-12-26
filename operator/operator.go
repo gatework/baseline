@@ -12,6 +12,7 @@ import (
 	domain "github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/netops/bootstrap"
 	op "github.com/gatework/netops/operator"
+	"github.com/gatework/netops/operator/replay"
 )
 
 // Operations exposes the CLI's environment selection for stdio clients.
@@ -86,6 +87,8 @@ func operations(s scope) []op.Operation {
 	for i := range items {
 		configure(s, &items[i])
 	}
+	items = append(items, replay.Operations(items, "baseline", s.environment, s.bound)...)
+	items = append(items, modelOperation(s))
 	if s.bound {
 		return managedAccess(items)
 	}

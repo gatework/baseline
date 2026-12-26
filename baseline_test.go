@@ -60,6 +60,43 @@ func TestAccount_CanLogin(t *testing.T) {
 	}
 }
 
+func TestTallyInvalidDialect(t *testing.T) {
+	t.Parallel()
+	for _, dialect := range []string{"bad dialect", "", "IOS"} {
+		tally := baseline.NewTally("d1", dialect, baseline.FacetNTP)
+		posture := &baseline.Posture{}
+		result := tally.Result(posture)
+		if result.Posture != posture || result.Coverage.Status(baseline.FacetNTP) != evidence.StatusFailed ||
+			result.Coverage.Complete(baseline.DialectFacet(dialect)) {
+			t.Errorf("%q: invalid dialect produced usable evidence", dialect)
+		}
+		if len(result.Issues) != 1 || result.Issues[0].Code != "invalid_dialect" || len(result.Issues[0].Fields) != 0 {
+			t.Errorf("%q: expected a diagnostic without the dialect value", dialect)
+		}
+	}
+}
+
+func TestTallyZeroValue(t *testing.T) {
+	t.Parallel()
+	var tally baseline.Tally
+	tally.Unrecognized(baseline.FacetNTP, 7, "ntp")
+	result := tally.Result(&baseline.Posture{})
+	if result.Coverage.Complete(baseline.FacetNTP) || len(result.Issues) != 2 ||
+		result.Issues[0].Code != "invalid_dialect" || result.Issues[1].Code != "unrecognized" {
+		t.Fatalf("unexpected zero value result: %+v", result)
+	}
+}
+
+func TestTallyMissingPosture(t *testing.T) {
+	t.Parallel()
+	result := baseline.NewTally("d1", "comware", baseline.FacetTelnet).Result(nil)
+	if result.Coverage.Status(baseline.FacetTelnet) != evidence.StatusFailed ||
+		result.Coverage.Status(baseline.DialectFacet("comware")) != evidence.StatusFailed ||
+		len(result.Issues) != 1 || result.Issues[0].Code != "missing_posture" {
+		t.Fatalf("unexpected result for nil posture: %+v", result)
+	}
+}
+
 func TestTally_Result(t *testing.T) {
 	t.Parallel()
 	tl := baseline.NewTally("d1", "comware", baseline.FacetNTP, baseline.FacetLine)

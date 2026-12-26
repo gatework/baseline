@@ -33,15 +33,14 @@ func platform(name string) string {
 		return "alteon"
 	case "hillstone":
 		return "hillstone"
-	case "h3c_wireless":
+	case "h3c_wireless", "comware-wlan":
 		return "comware-wlan"
 	default:
 		return ""
 	}
 }
 
-// Capability reports the highest script disposition for the platform, before device evidence is evaluated.
-func Capability(name string, rule assess.RuleID) remediate.Status {
+func scriptCapability(name string, rule assess.RuleID) remediate.Status {
 	p := platform(name)
 	if p == "" {
 		return remediate.Blocked
@@ -71,11 +70,25 @@ func Capability(name string, rule assess.RuleID) remediate.Status {
 
 // Render produces immutable review steps from a freshly extracted posture and resolved policy.
 func Render(in remediate.RenderInput) remediate.RenderResult {
+	result := renderScript(in)
+	if result.Status != remediate.Ready {
+		return result
+	}
+	proof := qualifications().match(in.Device.Device, in.Posture.Version, in.Rules, result.Stages)
+	if proof == "" {
+		result.Status = remediate.Manual
+		result.Reason = "write_not_qualified"
+	}
+	result.Qualification = proof
+	return result
+}
+
+func renderScript(in remediate.RenderInput) remediate.RenderResult {
 	if len(in.Rules) == 0 || in.Posture == nil || in.Posture.Config == nil {
 		return blocked("缺少可重放的原始配置")
 	}
 	id := in.Rules[0]
-	p := platform(in.Device.Device.Vendor)
+	p := devicePlatform(in.Device.Device)
 	if p == "" {
 		return blocked("设备写入方言尚未验证")
 	}
@@ -89,7 +102,7 @@ func Render(in remediate.RenderInput) remediate.RenderResult {
 	if !profileKnown(in, dialect) {
 		return blocked("软件版本缺少相应原生写入语法的证据")
 	}
-	status := Capability(in.Device.Device.Vendor, id)
+	status := scriptCapability(p, id)
 	switch status {
 	case remediate.Manual, remediate.Ready:
 	// Continue to per-device evidence.

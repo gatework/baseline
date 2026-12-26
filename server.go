@@ -79,11 +79,18 @@ func Ordered(servers []Server) []Server {
 // duplicates. Hostname case and surrounding whitespace do not distinguish
 // servers; Server.Host retains the original spelling.
 func Hosts(servers []Server) []string {
+	return distinctHosts(Ordered(servers))
+}
+
+// distinctHosts preserves the caller's effective order, including method-group boundaries.
+func distinctHosts(servers []Server) []string {
 	out := make([]string, 0, len(servers))
-	for _, s := range Ordered(servers) {
+	seen := make(map[string]bool, len(servers))
+	for _, s := range servers {
 		host := strings.ToLower(strings.TrimSpace(s.Host))
-		if !slices.Contains(out, host) {
+		if !seen[host] {
 			out = append(out, host)
+			seen[host] = true
 		}
 	}
 	return out

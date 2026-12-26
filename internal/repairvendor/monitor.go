@@ -7,11 +7,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gatework/netops/change"
+
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/baseline/remediate"
-	"github.com/gatework/netops/change"
 )
 
 var panVersion = regexp.MustCompile(`^(11\.[12]|12\.1)\.[0-9]+(-h[0-9]+)?$`)
@@ -416,6 +417,9 @@ func endpointChanges(in remediate.RenderInput, p string, spec check.ServerSpec, 
 	spec.EndpointIdentity = true
 	var commands []change.Command
 	for index, e := range targets {
+		if !ipv4(e.Host) {
+			return blocked("目标端点必须使用有效的单播地址")
+		}
 		key := e.String()
 		spec.Expected = append(spec.Expected, key)
 		if slices.Contains(have, key) {

@@ -78,3 +78,20 @@ func TestEffectiveSNMPAccess(t *testing.T) {
 		}
 	}
 }
+
+func FuzzExtract(f *testing.F) {
+	f.Add(sample)
+	f.Add("")
+	x := alteon.New()
+	dialect := x.Dialect()
+	f.Fuzz(func(t *testing.T, text string) {
+		doc, err := config.Parse(t.Context(), text, dialect, parse.Limits{})
+		if err != nil {
+			t.Skip()
+		}
+		ex, err := x.Extract(t.Context(), device.Device{ID: "lab"}, doc)
+		if err != nil || ex.Posture == nil || !ex.Coverage.Complete(baseline.DialectFacet(x.Vendor())) {
+			t.Fatalf("invalid extraction: %v", err)
+		}
+	})
+}

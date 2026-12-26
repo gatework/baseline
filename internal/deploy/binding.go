@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/disk"
 
@@ -20,7 +20,7 @@ import (
 )
 
 // ErrCredentialsUnbound allows an offline script to be reviewed while clearly
-// identifying that this workstation cannot execute its credential-bearing steps.
+// identifying that this workstation cannot execute or verify credential-bearing steps.
 var ErrCredentialsUnbound = errors.New("deploy: credential versions not bound")
 
 type generations map[string]string
@@ -152,16 +152,27 @@ func openCredential(path, ref string) (*os.File, string, bool, error) {
 
 func credentialRefs(p remediate.Plan) map[string]bool {
 	refs := map[string]bool{}
+	addRefs := func(commands []change.Command) {
+		for _, c := range commands {
+			for _, m := range reference.FindAllStringSubmatch(c.Text, -1) {
+				refs[m[1]] = true
+			}
+		}
+	}
 	for _, d := range p.Devices {
 		for _, a := range d.Actions {
-			if a.Status == remediate.Ready {
-				for _, st := range a.Stages {
-					for _, c := range slices.Concat(st.Commands, st.Rollback) {
-						for _, m := range reference.FindAllStringSubmatch(c.Text, -1) {
-							refs[m[1]] = true
-						}
-					}
-				}
+			// Manual migration still needs both generations for read-only
+			// identity checks. Never bind unrelated manual command templates.
+			if a.Status == remediate.Manual && len(a.Stages) > 0 && a.Stages[0].Name == "add_monitoring_credential" {
+				t := migrationTarget(a)
+				refs[t.PreviousCredentialRef], refs[t.CredentialRef] = true, true
+			}
+			if a.Status != remediate.Ready {
+				continue
+			}
+			for _, st := range a.Stages {
+				addRefs(st.Commands)
+				addRefs(st.Rollback)
 			}
 		}
 	}

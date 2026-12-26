@@ -1,8 +1,6 @@
 package bootstrap
 
 import (
-	ncboot "github.com/gatework/net-connector/bootstrap"
-
 	"cmp"
 	"context"
 	"errors"
@@ -16,6 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	ncboot "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/netops/assess"
 	textrule "github.com/gatework/netops/baseline"
 	nbootstrap "github.com/gatework/netops/bootstrap"
@@ -157,8 +156,7 @@ func ValidateSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) erro
 	if err != nil {
 		return nbootstrap.FieldError("policy")
 	}
-	catalog, err := Catalog(pol)
-	if err != nil || pol.Validate(catalog.IDs()) != nil {
+	if _, err := Catalog(pol); err != nil {
 		return nbootstrap.FieldError("policy")
 	}
 	return nil
@@ -203,7 +201,7 @@ func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() t
 	if c.Source == "" {
 		return nil, errors.New("bootstrap: no source directory")
 	}
-	src := source.NewDir(c.Source, ncboot.CleanConfig)
+	src := source.NewBatch(c.Source, c.Environment, ncboot.CleanConfig)
 	if c.Pinned != nil {
 		src = source.NewPinnedSet(c.Pinned, ncboot.CleanConfig)
 	}
@@ -262,7 +260,11 @@ func Catalog(pol *policy.Policy) (*assess.Catalog[*baseline.Posture], error) {
 		}
 		packs[name] = rules
 	}
+	known := vendors.New(nil).Names()
 	for dialect, rules := range pol.TextRules() {
+		if !slices.Contains(known, dialect) {
+			return nil, fmt.Errorf("%w: text_rules dialect %q must be one of %v", policy.ErrInvalid, dialect, known)
+		}
 		packs[dialect] = append(packs[dialect], rules...)
 	}
 	var extra []check.Rule
@@ -273,5 +275,12 @@ func Catalog(pol *policy.Policy) (*assess.Catalog[*baseline.Posture], error) {
 		}
 		extra = append(extra, rules...)
 	}
-	return check.New(extra...)
+	catalog, err := check.New(extra...)
+	if err != nil {
+		return nil, err
+	}
+	if err := pol.ValidateParameters(catalog.Metas()); err != nil {
+		return nil, err
+	}
+	return catalog, nil
 }

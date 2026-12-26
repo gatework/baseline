@@ -13,18 +13,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/batch"
-	ncli "github.com/gatework/netops/cli"
-
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/batch"
+	ncli "github.com/gatework/netops/cli"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/term"
 
 	"github.com/gatework/baseline"
-
 	"github.com/gatework/baseline/report"
 )
 
@@ -104,7 +102,18 @@ func explainDevice(c report.Check, d report.Device, at time.Time) explanation {
 
 func (x *explanation) applyCoverage(d report.Device) {
 	x.Complete = x.Status != report.StatusIncomplete && x.Status != report.StatusError
+	if x.Outcome.State == assess.RuleRan && d.RuleIncomplete(x.Check.ID) {
+		x.Complete = false
+	}
 	switch x.Check.ID {
+	case "service.ssh_acl", "snmp.community_acl":
+		dim := baseline.FacetSSHACLSources
+		if x.Check.ID == "snmp.community_acl" {
+			dim = baseline.FacetSNMPACLSources
+		}
+		if d.Coverage.Status(dim) == evidence.StatusPartial {
+			x.Coverage[dim] = evidence.StatusPartial
+		}
 	case "nac.ports":
 		x.WiredDeployment = d.WiredDeployment
 		if x.Outcome.State != assess.RuleRan || d.PortAccess == nil || d.Error != "" {
@@ -276,6 +285,11 @@ func findDevice(devices []report.Device, sel device.Selector, name string) (*rep
 	return match, nil
 }
 
+func supportedReport(schema string, version int) bool {
+	return (schema == "baseline.check.v1" || schema == "baseline.report.v1") &&
+		(version == 2 || version == 3 || version == report.SchemaVersion)
+}
+
 func readReport(path string) (report.Report, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -290,7 +304,7 @@ func readReport(path string) (report.Report, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return report.Report{}, fmt.Errorf("%s: %w", errReport, err)
 	}
-	if (doc.Schema != "baseline.check.v1" && doc.Schema != "baseline.report.v1") || (doc.Result.SchemaVersion != 2 && doc.Result.SchemaVersion != report.SchemaVersion) || len(doc.Result.Checks) == 0 ||
+	if !supportedReport(doc.Schema, doc.Result.SchemaVersion) || len(doc.Result.Checks) == 0 ||
 		dec.Decode(new(json.RawMessage)) != io.EOF {
 		return report.Report{}, errors.New(errReport)
 	}

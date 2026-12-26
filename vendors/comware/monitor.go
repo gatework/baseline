@@ -41,7 +41,7 @@ func (x *extraction) logging(n *parse.Node, w token.Words, undo bool) {
 			rest = rest.From(1)
 		}
 		s.Host, s.Port, s.Rank, s.Line = rest.At(0), rest.Int("port"), baseline.RankOrdered, n.Line.Number
-		if s.Host == "" {
+		if s.Host == "" || rest.Has("port") && (s.Port < 1 || s.Port > 65535) {
 			x.unknown(n, baseline.FacetLogging)
 			return
 		}
@@ -86,7 +86,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, undo bool) {
 		if rest.Has("priority") {
 			s.Rank = baseline.RankPrimary
 		}
-		if s.Host == "" {
+		if s.Host == "" || rest.Has("source") && s.Source == "" || s.Keyed && rest.Int("authentication-keyid") <= 0 {
 			x.unknown(n, baseline.FacetNTP)
 			return
 		}

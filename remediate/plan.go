@@ -83,6 +83,8 @@ func (s Stage) ReviewedEndpoints() []string {
 
 // Action binds a proposed resource change to the checks and source lines that justified it.
 type Action struct {
+	Qualification string `json:"qualification,omitempty"`
+
 	// SourceACL binds the ordered ACL entries that authorized a management change.
 	SourceACL evidence.Digest `json:"source_acl,omitempty"`
 	// CommunityIndex is the one-based declaration ordinal in the complete reviewed inventory.
@@ -118,6 +120,9 @@ type DevicePlan struct {
 	Actions       []Action                 `json:"actions"`
 }
 
+// PlanSchema is the first format with per-action write qualification.
+const PlanSchema = 2
+
 // Plan is a review artifact. Digest covers the full device set, scripts, targets and waves.
 type Plan struct {
 	Schema      int          `json:"schema"`
@@ -144,6 +149,8 @@ type RenderInput struct {
 
 // RenderResult describes the disposition and stages supported by a platform.
 type RenderResult struct {
+	Qualification string
+
 	// WiredDomain binds the reviewed port domain, including one inferred from peer access ports.
 	WiredDomain string
 	SourceACL   evidence.Digest
@@ -174,7 +181,7 @@ func (p Plan) HasStages(includeManual bool) bool {
 // Validate checks integrity, executable stages and exact, nonduplicated wave membership.
 func (p Plan) Validate() error {
 	sum, err := p.checksum()
-	if err != nil || p.Schema != 1 || sum != p.Digest || p.SSHPort < 0 || p.SSHPort > 65535 {
+	if err != nil || (p.Schema != 1 && p.Schema != PlanSchema) || sum != p.Digest || p.SSHPort < 0 || p.SSHPort > 65535 {
 		return fmt.Errorf("%w: schema or digest", ErrInvalid)
 	}
 	seen := map[string]bool{}
@@ -352,7 +359,7 @@ func schedule(plans []DevicePlan) ([][]string, error) {
 	for _, g := range slices.Sorted(maps.Keys(groups)) {
 		ws, err := rollout.Schedule(groups[g], rollout.Strategy{
 			Canary:    1,
-			Partition: func(d device.Device) string { return d.Site },
+			Partition: func(d device.Device) string { return d.Site + "\x00" + d.Role },
 			AntiAffinity: func(d device.Device) string {
 				return cmp.Or(d.Labels["ha_group"], d.Labels["redundancy_group"])
 			},

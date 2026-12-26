@@ -15,5 +15,5 @@ func Rules() ([]textrule.Rule, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.Default.Rules, nil
+	return p.DefaultRules(), nil
 }

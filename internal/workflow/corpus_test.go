@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/iface"
 	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
@@ -141,7 +141,7 @@ func verifyPortReceipts(t *testing.T, rep report.Report, lines map[evidence.Dige
 		seen := make(map[string]bool, len(a.Ports))
 		failures := 0
 		for _, port := range a.Ports {
-			key := iface.Key(port.Name)
+			key := profiles.Interfaces().Key(port.Name)
 			if key == "" || seen[key] || len(port.Evidence) == 0 {
 				bad++
 			}

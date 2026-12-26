@@ -1,11 +1,6 @@
 # Shared gates come from the published go-standards; see standard.mk.
 include standard.mk
 
-# Use the sibling netops checkout when a local Go workspace is present.
-ifneq ($(wildcard go.work),)
-export GOWORK := $(CURDIR)/go.work
-endif
-
 CHECK_EXTRA := modverify
 
 .PHONY: modverify build corpus fuzz
@@ -19,7 +14,22 @@ build:
 corpus:
 	BASELINE_CORPUS="$(BASELINE_CORPUS)" $(GO) test -count=1 -run '^TestPrivateCorpus$$' -v ./internal/workflow
 
-fuzz:
-	$(GO) test -run '^$$' -fuzz FuzzExtract -fuzztime 30s ./vendors/comware
-	$(GO) test -run '^$$' -fuzz FuzzExtract -fuzztime 30s ./vendors/nxos
-	$(GO) test -run '^$$' -fuzz FuzzExtract -fuzztime 30s ./vendors/ios
+FUZZTIME ?= 30s
+FUZZ_VENDORS := $(addprefix fuzz-,comware nxos ios hillstone panos alteon)
+.PHONY: $(FUZZ_VENDORS) fuzz-policy fuzz-plan fuzz-report fuzz-probe
+fuzz: $(FUZZ_VENDORS) fuzz-policy fuzz-plan fuzz-report fuzz-probe
+
+$(FUZZ_VENDORS): fuzz-%:
+	$(GO) test -run '^$$' -fuzz '^FuzzExtract$$' -fuzztime $(FUZZTIME) ./vendors/$*
+
+fuzz-policy:
+	$(GO) test -run '^$$' -fuzz '^FuzzPolicy$$' -fuzztime $(FUZZTIME) ./policy
+
+fuzz-plan:
+	$(GO) test -run '^$$' -fuzz '^FuzzPlan$$' -fuzztime $(FUZZTIME) ./remediate
+
+fuzz-report:
+	$(GO) test -run '^$$' -fuzz '^FuzzReport$$' -fuzztime $(FUZZTIME) ./internal/cli
+
+fuzz-probe:
+	$(GO) test -run '^$$' -fuzz '^FuzzProbeResponse$$' -fuzztime $(FUZZTIME) ./internal/deploy

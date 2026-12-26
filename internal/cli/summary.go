@@ -117,6 +117,9 @@ func renderHealth(out io.Writer, rep report.Report, s report.Summary, o checkOpt
 	if s.Checks.MissingEvidence > 0 {
 		fmt.Fprintf(out, "证据不足 %d 项设备检查\n", s.Checks.MissingEvidence)
 	}
+	if s.Checks.PartialFailures > 0 {
+		fmt.Fprintf(out, "另有 %d 项已确认违规，仍待补齐证据\n", s.Checks.PartialFailures)
+	}
 	var partialFailures int
 	for _, d := range rep.Devices {
 		if d.Verification.Compliance == report.Noncompliant && !d.Verification.Complete {

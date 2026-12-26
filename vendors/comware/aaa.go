@@ -16,6 +16,10 @@ func (x *extraction) aaaScheme(n *parse.Node, w token.Words) {
 	if w.At(1) != "scheme" {
 		return
 	}
+	if w.At(2) == "" {
+		x.unknown(n, baseline.FacetAAA)
+		return
+	}
 	g := baseline.ServerGroup{Name: w.At(2), Protocol: protocol(w.At(0)), Line: n.Line.Number}
 	keyed := map[string]bool{}
 	var vrf string
@@ -31,6 +35,10 @@ func (x *extraction) aaaScheme(n *parse.Node, w token.Words) {
 			s.Line = c.Line.Number
 			g.Servers = append(g.Servers, s)
 		case "key":
+			if !hasKey(cw.From(2)) {
+				x.unknown(c, baseline.FacetAAA)
+				continue
+			}
 			keyed[cw.At(1)] = true
 		case "vpn-instance":
 			vrf = cw.At(1)
@@ -48,6 +56,13 @@ func (x *extraction) aaaScheme(n *parse.Node, w token.Words) {
 		}
 	}
 	x.p.AAA.Groups = append(x.p.AAA.Groups, g)
+}
+
+func hasKey(w token.Words) bool {
+	if w.At(0) == "cipher" || w.At(0) == "simple" {
+		w = w.From(1)
+	}
+	return w.At(0) != ""
 }
 
 // schemeServer decodes "primary|secondary FUNCTION [ipv6] HOST [port N]
@@ -72,7 +87,15 @@ func schemeServer(w token.Words) (baseline.Server, bool) {
 	}
 	s.Port = rest.Int("port")
 	s.VRF, _ = rest.After("vpn-instance")
-	s.Keyed = rest.Has("key")
+	if rest.Has("port") && (s.Port < 1 || s.Port > 65535) || rest.Has("vpn-instance") && s.VRF == "" {
+		return s, false
+	}
+	for i, arg := range rest {
+		if arg == "key" {
+			s.Keyed = hasKey(rest.From(i + 1))
+			return s, s.Keyed
+		}
+	}
 	return s, true
 }
 
@@ -92,27 +115,30 @@ func (x *extraction) domain(n *parse.Node, w token.Words, undo bool) {
 	var cmdAcct baseline.MethodList
 	for _, c := range n.Children {
 		cw := token.Split(c.Text)
-		var list baseline.MethodList
-		if len(cw) >= 3 {
-			list = methods(cw.From(2))
-		}
+		var target *baseline.MethodList
 		switch {
 		case cw.Prefix("authentication", "login"):
-			set.Login = list
+			target = &set.Login
 		case cw.Prefix("authorization", "login"):
-			set.Authorization = list
+			target = &set.Authorization
 		case cw.Prefix("authorization", "command"):
-			set.Commands = list
+			target = &set.Commands
 		case cw.Prefix("accounting", "login"):
-			set.Accounting = list
+			target = &set.Accounting
 		case cw.Prefix("accounting", "command"):
-			cmdAcct = list
+			target = &cmdAcct
 		case cw.Prefix("authentication", "default"):
-			def.authn = list
+			target = &def.authn
 		case cw.Prefix("authorization", "default"):
-			def.authz = list
+			target = &def.authz
 		case cw.Prefix("accounting", "default"):
-			def.acct = list
+			target = &def.acct
+		default:
+			continue
+		}
+		*target = methods(cw.From(2))
+		if len(*target) == 0 {
+			x.unknown(c, baseline.FacetAAA)
 		}
 	}
 	// Login-specific methods fall back to the domain's default methods.
@@ -138,11 +164,13 @@ func methods(w token.Words) baseline.MethodList {
 			out = append(out, baseline.Method{Kind: baseline.MethodLocal})
 		case t == "none":
 			out = append(out, baseline.Method{Kind: baseline.MethodNone})
-		case strings.HasSuffix(t, "-scheme") && i+1 < len(w):
+		case (t == "hwtacacs-scheme" || t == "radius-scheme") && w.At(i+1) != "":
 			out = append(out, baseline.Method{
 				Kind: baseline.MethodGroup, Protocol: protocol(strings.TrimSuffix(t, "-scheme")), Group: w[i+1],
 			})
 			i++
+		default:
+			return nil
 		}
 	}
 	return out

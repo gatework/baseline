@@ -28,7 +28,7 @@ func TestLiveSourceACLMustMatchReviewedDefinition(t *testing.T) {
 			}
 			r := repairvendor.Render(in)
 			a := remediate.Action{Rules: in.Rules, Targets: in.Targets, SourceACL: r.SourceACL}
-			if r.Status != remediate.Ready || !a.SourceACL.Valid() || !repairvendor.SourceACLVerified(in.Device, in.Posture, a) {
+			if r.Status != remediate.Manual || !a.SourceACL.Valid() || !repairvendor.SourceACLVerified(in.Device, in.Posture, a) {
 				t.Fatal("reviewed ACL not verified")
 			}
 			const ruleText = "rule 0 permit source 192.0.2.0 0.0.0.255"

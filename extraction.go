@@ -15,14 +15,14 @@ import (
 type Extraction struct {
 	Posture  *Posture
 	Coverage evidence.Coverage
-	// Issues are management lines the extractor recognized as belonging to
-	// a facet but could not decode; each degrades its facet to partial.
+	// Issues report invalid extractor inputs or management lines that
+	// could not be decoded. A bad line degrades its facet to partial.
 	Issues []evidence.Issue
 }
 
 // Tally accumulates an extractor's coverage: the facets it supports, the
-// dialect, and the lines it could not decode. The zero value is not
-// usable; use NewTally.
+// dialect, and the lines it could not decode. The zero value records
+// issues but has no dialect or supported facets.
 type Tally struct {
 	device    string
 	supported map[evidence.Dimension]bool
@@ -31,11 +31,12 @@ type Tally struct {
 }
 
 // NewTally starts a tally for device, whose configuration is in dialect,
-// supporting facets.
+// supporting facets. The dialect must be nonempty and DialectFacet(dialect)
+// must be a valid evidence dimension.
 func NewTally(deviceID, dialect string, facets ...evidence.Dimension) *Tally {
 	t := &Tally{
-		device: deviceID, supported: map[evidence.Dimension]bool{},
-		issues: map[evidence.Dimension][]evidence.Issue{}, dialect: DialectFacet(dialect),
+		device: deviceID, supported: make(map[evidence.Dimension]bool, len(facets)),
+		dialect: DialectFacet(dialect),
 	}
 	for _, f := range facets {
 		t.supported[f] = true
@@ -46,6 +47,9 @@ func NewTally(deviceID, dialect string, facets ...evidence.Dimension) *Tally {
 // Unrecognized records that line of facet could not be decoded. The line
 // text is not recorded, so no configuration content leaks into issues.
 func (t *Tally) Unrecognized(facet evidence.Dimension, line int, keyword string) {
+	if t.issues == nil {
+		t.issues = make(map[evidence.Dimension][]evidence.Issue)
+	}
 	ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: line}
 	t.issues[facet] = append(t.issues[facet], evidence.Issue{
 		Code: "unrecognized", Source: &ref,
@@ -55,20 +59,54 @@ func (t *Tally) Unrecognized(facet evidence.Dimension, line int, keyword string)
 
 // Result returns the extraction for posture: every facet of Facets is
 // complete, partial (supported with issues) or unsupported, and the
-// dialect facet is complete.
+// dialect facet is complete. An invalid dialect or missing posture fails
+// all supported facets without exposing the supplied dialect in diagnostics.
 func (t *Tally) Result(p *Posture) Extraction {
-	entries := map[evidence.Dimension]evidence.Status{t.dialect: evidence.StatusComplete}
-	var issues []evidence.Issue
-	for _, f := range Facets() {
+	facets := Facets()
+	entries := make(map[evidence.Dimension]evidence.Status, len(facets)+1)
+	var problem string
+	switch {
+	case t.dialect == DialectFacet("") || !t.dialect.Valid():
+		problem = "invalid_dialect"
+	case p == nil:
+		problem = "missing_posture"
+		entries[t.dialect] = evidence.StatusFailed
+	default:
+		entries[t.dialect] = evidence.StatusComplete
+	}
+	for _, f := range facets {
 		switch {
 		case !t.supported[f]:
 			entries[f] = evidence.StatusUnsupported
+		case problem != "":
+			entries[f] = evidence.StatusFailed
 		case len(t.issues[f]) > 0:
 			entries[f] = evidence.StatusPartial
 		default:
 			entries[f] = evidence.StatusComplete
 		}
 	}
+	var issues []evidence.Issue
+	if problem == "" {
+		issues = t.postureIssues(p, entries)
+	} else {
+		ref := evidence.SourceRef{Device: t.device, Command: "configuration"}
+		issues = append(issues, evidence.Issue{Code: problem, Source: &ref})
+	}
+	for _, f := range slices.Sorted(maps.Keys(t.issues)) {
+		issues = append(issues, t.issues[f]...)
+	}
+	slices.SortStableFunc(issues, func(a, b evidence.Issue) int { return cmp.Compare(a.Source.Line, b.Source.Line) })
+	cov, err := evidence.NewCoverage(entries)
+	if err != nil {
+		// Only validated dialects and package-defined facets reach here.
+		panic(err)
+	}
+	return Extraction{Posture: p, Coverage: cov, Issues: issues}
+}
+
+func (t *Tally) postureIssues(p *Posture, entries map[evidence.Dimension]evidence.Status) []evidence.Issue {
+	var issues []evidence.Issue
 	if t.supported[FacetTelnet] && p.Services.Telnet.State == StateUnset {
 		entries[FacetTelnet] = evidence.StatusPartial
 		ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: p.Services.Telnet.Line}
@@ -76,6 +114,17 @@ func (t *Tally) Result(p *Posture) Extraction {
 	}
 	if t.supported[FacetVTYTransports] {
 		issues = append(issues, vtyObservationIssues(p, entries)...)
+	}
+	if t.supported[FacetManagementPaths] {
+		for _, path := range p.ManagementPaths() {
+			if _, ok := p.AAA.ServerHosts(path.Set.Login, "authentication"); ok && (path.Found || path.Name == "") {
+				continue
+			}
+			entries[FacetManagementPaths] = evidence.StatusPartial
+			ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: path.Set.Line}
+			issues = append(issues, evidence.Issue{Code: "unresolved_aaa_path", Source: &ref,
+				Fields: []evidence.Field{{Key: "facet", Value: string(FacetManagementPaths)}}})
+		}
 	}
 	if entries[FacetLine] == evidence.StatusPartial {
 		if t.supported[FacetManagementPaths] {
@@ -91,16 +140,7 @@ func (t *Tally) Result(p *Posture) Extraction {
 		issues = append(issues, evidence.Issue{Code: "ssh_access_unknown", Source: &ref,
 			Fields: []evidence.Field{{Key: "facet", Value: string(FacetSSHAccess)}}})
 	}
-	for _, f := range slices.Sorted(maps.Keys(t.issues)) {
-		issues = append(issues, t.issues[f]...)
-	}
-	slices.SortStableFunc(issues, func(a, b evidence.Issue) int { return cmp.Compare(a.Source.Line, b.Source.Line) })
-	cov, err := evidence.NewCoverage(entries)
-	if err != nil {
-		// Facet names and statuses are constants of this package.
-		panic(err)
-	}
-	return Extraction{Posture: p, Coverage: cov, Issues: issues}
+	return issues
 }
 
 // VTY ranges can be inspected independently. Unknown transports affect line

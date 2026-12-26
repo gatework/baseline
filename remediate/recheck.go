@@ -7,13 +7,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/backup"
 )
 
 // RecheckReceipt is the configuration evidence for one previously open object.
@@ -51,6 +52,7 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 	if err != nil {
 		return nil, err
 	}
+	canClose := p != nil && p.Config != nil && sameDevice(p.Device, now.Device) && p.Config.RawDigest() == now.Source.Digest && freshForClosure(old.Source, now.Source)
 	var rows []RecheckReceipt
 	for _, c := range before {
 		if len(index.keys[c.ID]) == 0 {
@@ -79,7 +81,7 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 					receipt.State = "still_open"
 				case counts.waived > 0:
 					receipt.State = "waived"
-				case missingIdentity(key, index.ambiguous) || now.RuleIncomplete(c.ID) || !objectPresent(receipt, now, p) || fresh.Definition.Valid() && !c.Definition.Valid():
+				case !canClose || missingIdentity(key, index.ambiguous) || now.RuleIncomplete(c.ID) || !objectPresent(receipt, now, p) || fresh.Definition.Valid() && !c.Definition.Valid():
 					receipt.State = "insufficient_evidence"
 				default:
 					receipt.State = "config_resolved"
@@ -161,7 +163,7 @@ func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool 
 		return blockPresent(p, parts[1:])
 	case "ntp":
 		return obj.Key != "auth" || p.Time.NTPState.Enabled()
-	case "snmp":
+	case "snmp", "snmp-trap":
 		return p.SNMP.State.Enabled()
 	case "nac":
 		return obj.Key == "dot1x" || p.NAC.Dot1x
@@ -170,7 +172,7 @@ func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool 
 	case "account":
 		return slices.ContainsFunc(p.Accounts, func(s baseline.Account) bool { return s.Name == obj.Key })
 	case "aaa":
-		_, ok := p.AAA.Set(obj.Key)
+		_, ok := activeMethod(p, obj.Key, r.Rule, r.Deviation)
 		return ok
 	case "aaa-group":
 		_, ok := p.AAA.Group(obj.Key)
@@ -187,8 +189,17 @@ func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool 
 	return false
 }
 
+func usableSource(src report.Source) bool {
+	return src.Status == backup.StatusAvailable && src.Digest.Valid() && src.Origin != cache.SourceFallback && src.Reason == "" && (src.Attempt == nil || !src.Attempt.Failed())
+}
+
+// Old observations can demonstrate a remaining deviation, never its resolution.
+func freshForClosure(before, after report.Source) bool {
+	return !before.CapturedAt.IsZero() && after.CapturedAt.After(before.CapturedAt) && usableSource(after)
+}
+
 func recheckState(old, now report.Device, c, current report.Check, status report.Status) string {
-	if !old.Source.Digest.Valid() || now.Source.Status != backup.StatusAvailable || !now.Source.Digest.Valid() || now.Error != "" || now.Device.ID != old.Device.ID || now.Device.Label() != old.Device.Label() || now.Vendor != old.Vendor || (!now.Source.CapturedAt.IsZero() && now.Source.CapturedAt.Before(old.Source.CapturedAt)) {
+	if !old.Source.Digest.Valid() || now.Source.Status != backup.StatusAvailable || !now.Source.Digest.Valid() || now.Error != "" || !sameDevice(old.Device, now.Device) || old.Source.Environment != now.Source.Environment || now.Vendor != old.Vendor || (!now.Source.CapturedAt.IsZero() && now.Source.CapturedAt.Before(old.Source.CapturedAt)) {
 		return "insufficient_evidence"
 	}
 	// An omitted endpoint policy in pre-endpoint reports has the same default.

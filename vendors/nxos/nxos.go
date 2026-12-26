@@ -87,6 +87,9 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		x.statement(n)
 	}
 	x.finish()
+	if err := ctx.Err(); err != nil {
+		return baseline.Extraction{}, err
+	}
 	return x.tally.Result(p), nil
 }
 
@@ -127,7 +130,11 @@ func (x *extraction) statement(n *parse.Node) {
 		x.feature(n, w, no)
 	case "nxapi":
 		if w.At(1) == "http" {
-			x.p.Services.HTTP.State, x.p.Services.HTTP.Line = baseline.StateEnabled, n.Line.Number
+			state := baseline.StateEnabled
+			if no {
+				state = baseline.StateDisabled
+			}
+			x.p.Services.HTTP.State, x.p.Services.HTTP.Line = state, n.Line.Number
 		}
 	case "ssh":
 		if w.Prefix("ssh", "login-attempts") || w.Prefix("ssh", "key") || w.Prefix("ssh", "idle-timeout") {
@@ -136,9 +143,13 @@ func (x *extraction) statement(n *parse.Node) {
 	case "tacacs-server", "radius-server":
 		x.aaaServer(n, w, no)
 	case "aaa":
-		x.aaa(n, w)
+		if !no {
+			x.aaa(n, w)
+		}
 	case "username":
-		x.account(n, w)
+		if !no {
+			x.account(n, w)
+		}
 	case "line":
 		x.lines = append(x.lines, n)
 	case "logging":
@@ -152,7 +163,7 @@ func (x *extraction) statement(n *parse.Node) {
 	case "interface":
 		x.iface(n, w)
 	case "ip", "ipv6":
-		if w.At(1) == "access-list" {
+		if !no && w.At(1) == "access-list" {
 			x.acl(n, w)
 		}
 		if w.At(1) == "tacacs" || w.At(1) == "radius" {
@@ -193,8 +204,9 @@ func (x *extraction) finish() {
 	set, _ := x.p.AAA.Set(x.p.AAA.Default)
 	for _, n := range x.lines {
 		l := x.decodeLine(n)
-		l.CommandAuthorization = len(set.Commands) > 0
-		l.CommandAccounting = len(set.CommandAccounting) > 0
+		l.CommandAuthorizationSet, l.CommandAccountingSet = set.Name, set.Name
+		l.CommandAuthorization = set.Commands.Remote()
+		l.CommandAccounting = set.CommandAccounting.Remote()
 		x.p.Lines = append(x.p.Lines, l)
 	}
 	if x.p.SNMP.State == baseline.StateUnset {
@@ -212,8 +224,13 @@ func (x *extraction) finish() {
 		}
 		for _, l := range []baseline.MethodList{set.Login, set.Authorization, set.Commands, set.Accounting, set.CommandAccounting} {
 			for j := range l {
-				if g, ok := x.p.AAA.Group(l[j].Group); ok && l[j].Kind == baseline.MethodGroup {
+				if l[j].Kind != baseline.MethodGroup {
+					continue
+				}
+				if g, ok := x.p.AAA.Group(l[j].Group); ok {
 					l[j].Protocol = g.Protocol
+				} else {
+					x.tally.Unrecognized(baseline.FacetAAA, set.Line, "aaa")
 				}
 			}
 		}
@@ -224,7 +241,7 @@ func (x *extraction) finish() {
 // global host definitions, which carry ports and keys.
 func (x *extraction) resolveGroups() {
 	for _, m := range x.members {
-		i := slices.IndexFunc(x.p.AAA.Groups, func(g baseline.ServerGroup) bool { return g.Name == m.group })
+		i := slices.IndexFunc(x.p.AAA.Groups, func(g baseline.ServerGroup) bool { return g.Name == m.group && g.Protocol == m.protocol })
 		if i < 0 {
 			continue
 		}
@@ -234,7 +251,7 @@ func (x *extraction) resolveGroups() {
 		}
 		s.Rank, s.Line = baseline.RankOrdered, m.line
 		s.Keyed = s.Keyed || x.keyed[m.protocol]
-		o := x.groupOpts[m.group]
+		o := x.groupOpts[m.protocol+" "+m.group]
 		s.VRF, s.Source = cmp.Or(s.VRF, o.vrf), cmp.Or(s.Source, o.source)
 		x.p.AAA.Groups[i].Servers = append(x.p.AAA.Groups[i].Servers, s)
 	}

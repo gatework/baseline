@@ -4,27 +4,32 @@
 
 3A（TACACS+/RADIUS、方法列表、命令授权与计费、主备服务器）· syslog · NTP（含主备次序）· 时区 · SNMP · VTY/Console · 管理服务（Telnet/HTTP/SSHv1）与 SSH ACL · 本地账户 · 802.1X/MAC 认证 · 接口 · 厂商最佳实践。
 
-`baseline change --plan` 从检查结果生成逐设备脚本。`change --show <ref>` 审阅方案或执行记录，`change --apply <plan_id> --confirm <digest>` 分批下发，`change --verify <attempt>` 按原执行 ID 回读设备。操作示例见[配置修复操作手册](docs/remediation.md)。
+`baseline change --plan` 生成逐设备、逐对象的整改计划。先用 `baseline capabilities` 核对平台能力，再用 `change --show <ref>` 审阅。**本版本没有已放行的自动写入组合**。可生成脚本的动作交由人工审核，业务与持久化证据需要独立验证。详见[配置修复操作手册](docs/remediation.md)和[投产验收记录](docs/acceptance.md)。
+
+通过 MCP 按固定采集批次核对准入配置与已保存的合规判定，见 [MCP 操作清单、调用样例与证据边界](docs/mcp-readiness.md)。
 
 ## 快速开始
 
+在仓库根目录运行以下示例，需要 Go、make 和 jq。请用 `go version` 确认 Go 版本至少为 1.26。示例把三台设备的合成备份导入独立的临时环境，后续命令使用同一份快照。
+
 ```sh
-make build
-export PATH="$PWD/bin:$PATH"
-# 1. 看各厂商覆盖了哪些维度
-baseline coverage -s ./testdata/backup
-# 2. 从现网自举一份草案策略（并列出离群设备）
-baseline survey -s ./testdata/backup --draft policy.draft.yml
-# 3. 审阅草案，写进 ~/.gatework/baseline.yml 后，不必再带参数
-baseline check --fail-on high
-baseline report --select 192.0.2.10 --topic snmp --export SNMP合规.xlsx
-baseline cache status --collection
-baseline check -f matrix > matrix.csv      # 设备 × 检查项合规矩阵
-baseline check -f json   > report.json     # 完整报告
-baseline explain ntp.servers --select hostname=LAB1-10-SW01
+make build GOWORK=off
+demo=$(mktemp -d)
+mkdir -p "$demo/.gatework/environments"
+cp examples/lab-inventory.yml "$demo/.gatework/environments/"
+printf 'inventory: lab-inventory.yml\n' > "$demo/.gatework/environments/lab.yml"
+baseline_lab() {
+  env -i PATH="$PATH" HOME="$demo" "$PWD/bin/baseline" --no-settings "$@"
+}
+baseline_lab cache import ./testdata/backup --environment lab --exclude 192.0.2.99 --json > "$demo/import.json"
+snapshot=$(jq -er .result.snapshot "$demo/import.json")
+baseline_lab coverage --environment lab --snapshot "$snapshot" --offline
+baseline_lab survey --environment lab --snapshot "$snapshot" --offline --draft "$demo/draft.yml"
+baseline_lab check --environment lab --snapshot "$snapshot" --offline
+baseline_lab explain ntp.servers --environment lab --snapshot "$snapshot" --offline --select 192.0.2.11
 ```
 
-上述示例使用本次构建的 `bin/baseline` 和源码目录中的合成备份。
+清单中的 `192.0.2.99` 刻意缺少备份。去掉导入命令的 `--exclude 192.0.2.99` 可演练部分缺失，导入会保留回执、返回快照 ID 并以 1 退出。后续常规用法假定已将 `bin` 加入 PATH 并配置了对应环境。
 
 配置文件按 `$BASELINE_CONFIG` → `./baseline.yml` → `~/.gatework/baseline.yml` 查找（gatework 各工具统一布局，见 netops `bootstrap`）。`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里；`--settings`、`-p` 覆盖文件中的值。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
 
@@ -50,18 +55,18 @@ baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
 
 默认摘要展示设备结论、检查项通过率及最多五个优先处理项。顺序由未豁免问题的实际严重级、影响设备数决定，同一设备同一检查项只计一台。`--details` 显示逐项统计、按严重级排列的问题和失败设备。`--limit 0` 展开全部问题。
 
-检查项通过率等于通过项数除以通过与未通过项数之和，每台设备的每条规则计一次。豁免、停用、平台不适用及证据不足的检查项均排除在分母外。全部不可判定时显示“暂无评分”。设备有未豁免问题即为不合规，规则执行错误和证据缺口可在明细中查看。
+检查项通过率等于通过项数除以通过与未通过项数之和，每台设备的每条规则计一次。豁免、停用、平台不适用及证据不足且无法判定的检查项排除在分母外。已确认违规且仍缺少部分证据的检查按失败计一次，同时计入 `partial_failures`，退出码为 1。全部不可判定时显示“暂无评分”。设备有未豁免问题即为不合规，规则执行错误和证据缺口可在明细中查看。
 
 `--export 文件.xlsx` 导出本次范围内的全部结果，包括采集失败的设备及已豁免的问题。`--limit` 只影响终端。Excel 的“设备总览”“检查项汇总”“设备检查明细”“问题明细”均可按列筛选并冻结表头。导出文件仅当前用户可读写。旧的 `-f json` 与 `-f matrix` 可继续用于自动化。
 
 ## 复查已保存的报告
 
 ```sh
-baseline check -s ./testdata/backup --json > report.json
-baseline explain nac.ports --report report.json --select hostname=LAB1-10-SW01 --interface Gi1/0/2
+baseline_lab check --environment lab --snapshot "$snapshot" --offline --json > "$demo/report.json"
+baseline_lab explain nac.ports --environment lab --offline --report "$demo/report.json" --device 192.0.2.11 --interface Gi1/0/2
 ```
 
-`explain --report` 读取当次的配置摘要、策略层、生效参数、检查状态、违规与豁免。接口问题保留每个受影响的接口及配置行号。报告可移至其他机器复查。从备份重新核查可用 `explain CHECK --device NAME -s DIR`。
+`explain --report` 读取当次的配置摘要、策略层、生效参数、检查状态、违规与豁免。接口问题保留每个受影响的接口及配置行号。报告可移至其他机器复查。从备份重新核查可用 `explain CHECK --environment NAME --snapshot ID --device NAME --offline`。
 
 `explain snmp.v3_only` 同时显示策略状态和已启用 SNMP 代理的版本。即使该规则关闭，检查报告仍按版本保留配置行号或厂商默认值依据，供离线复查。
 
@@ -98,7 +103,7 @@ baseline coverage --environment lab --snapshot "$SNAPSHOT" --select 192.0.2.10
 
 IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端口的描述可以证明互联用途。单向描述保留为提示。查询单台交换机会按需读取对端的归档配置以核实证据。即使指定 `--live`，也只连接选中的设备。缺少对端归档时，单向描述只作为提示。覆盖范围限于备份可见的接口。
 
-在设备策略层用 `disable: [nac.dot1x, nac.ports]` 排除整机的两项有线检查，也可以单独关闭其中一项。用 `exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]` 排除指定接口，接口缩写和全名等价，通配符在单段编号内匹配。排除聚合口会涵盖其成员。即使唯一配置了认证的接口被排除，同机其他端口仍须检查。报告的 `.result.devices[].wired_deployment` 保存触发接口及行号，`port_access` 保存逐口判定和命中的策略条件。历史 schema 2 报告仍可按设备复查。[策略示例](examples/policy.yml)
+在设备策略层用 `disable: [nac.dot1x, nac.ports]` 排除整机的两项有线检查，也可以单独关闭其中一项。用 `exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]` 排除指定接口，接口缩写和全名等价，通配符在单段编号内匹配。排除聚合口会涵盖其成员。即使唯一配置了认证的接口被排除，同机其他端口仍须检查。报告的 `.result.devices[].wired_deployment` 保存触发接口及行号，`port_access` 保存逐口判定和命中的策略条件。新报告使用 schema 4，历史 schema 2、3 报告仍可按设备复查。[策略示例](examples/policy.yml)
 
 `check`、`coverage` 和 `survey` 先在清单中选择设备，随后检查每台的备份来源。提供 `plan.json` 和 schema 2 的 `summary.json` 时，成功回执须与清单、文件长度及 SHA-256 相符。早期备份支持只有清单或只有 `<名称>-<IP>.txt` 的目录。`--select` 接受与策略相同的选择器，例如 `region=lab`、`site=LAB1` 和 `vendor=h3c`。没有匹配目标会报告原因并返回 1。
 
@@ -136,13 +141,13 @@ PAN-OS 自动整改仅面向已登记的单系统版本。每个阶段都要核�
 
 - `make check`：格式、tidy、vet、lint、架构、`go test -race`、govulncheck（单元测试只用 `testdata/` 合成样例）。
 - `make corpus BASELINE_CORPUS=<备份目录>`：私有真实语料，只输出聚合计数。
-- `make fuzz`：提取器模糊测试。
+- `make fuzz` 覆盖六种方言、策略、计划、报告与探针响应。
 
 独立构建使用 `go.mod` 锁定的 netops 版本。跨模块联调可以用本地 `go.work`。
 
 ## 工具设置
 
-设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.18.0/docs/cli-contract.md)。
+设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.26.0/docs/cli-contract.md)。
 
 `baseline settings show --json` 显示配置来源和路径。用 `baseline settings validate FILE` 检查 YAML 字段及类型。
 

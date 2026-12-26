@@ -46,24 +46,26 @@ func (s *stageSession) recovery(ctx context.Context) error {
 	if !observed.Valid() || observed != s.observed || len(prev.Stages) == 0 {
 		return nil
 	}
+	// A partial execution can only be a prefix of the automatic schedule.
+	// Repeated, reordered or manual stages cannot authorize an inverse.
+	steps := reviewedStages(s.d, false)
+	if len(prev.Stages) > len(steps) || prev.Stages[len(prev.Stages)-1].Observed != observed {
+		return nil
+	}
 	recovery := RecoveryPlan{FromRun: origin, Before: observed, Restore: s.baseline()}
-	for _, pr := range slices.Backward(prev.Stages) {
-		if pr.Action < 0 || pr.Action >= len(s.d.Actions) {
-			return errors.New("deploy: invalid historic action")
+	for i, pr := range slices.Backward(prev.Stages) {
+		if pr.Action != steps[i].action || pr.Stage != steps[i].stage || !pr.Observed.Valid() {
+			return nil
 		}
-		stages := s.d.Actions[pr.Action].Stages
-		if pr.Stage < 0 || pr.Stage >= len(stages) {
-			return errors.New("deploy: invalid historic stage")
-		}
-		st := stages[pr.Stage]
-		if len(st.Rollback) == 0 || (!pr.Ack.Committed && pr.Ack.Accepted != len(st.Commands)) {
+		st := s.d.Actions[pr.Action].Stages[pr.Stage]
+		if !pr.ConfigVerified || len(st.Rollback) == 0 || (!pr.Ack.Committed && pr.Ack.Accepted != len(st.Commands)) {
 			return nil
 		}
 		recovery.Commands = append(recovery.Commands, st.Rollback...)
 	}
 	// Read-only verification may succeed even if no independent ownership
 	// proof is available for a later inverse.
-	if s.opt.Probe != nil && s.opt.Probe(ctx, ProbeRequest{Plan: s.plan, Device: s.d.Device, Phase: "recover_owned", Before: s.baseline(), Observed: s.observed}) == nil {
+	if s.opt.Probe != nil && s.opt.Probe(ctx, ProbeRequest{Run: s.run, Origin: origin, Plan: s.plan, Device: s.d.Device, Phase: "recover_owned", Before: s.baseline(), Observed: s.observed}) == nil && ctx.Err() == nil {
 		s.receipt.Recovery = &recovery
 	}
 	return nil

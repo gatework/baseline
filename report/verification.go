@@ -39,20 +39,19 @@ type Verification struct {
 const (
 	Compliant     = "compliant"
 	Noncompliant  = "noncompliant"
+	Waived        = "waived"
 	Unknown       = "unknown"
 	NotApplicable = "not_applicable"
 )
 
-func (d Device) verification() Verification {
-	v := Verification{Compliance: NotApplicable, Complete: d.Error == ""}
-	ran := false
+func (d Device) verification(checks []Check) Verification {
+	h := d.Health(checks)
+	v := Verification{Compliance: NotApplicable, Complete: d.Error == "" && h.Errors == 0 && h.MissingEvidence == 0 && h.PartialFailures == 0}
+	// A report may include outcomes outside the displayed check selection.
 	for _, o := range d.Rules {
-		switch d.outcome(o) {
-		case StatusPass:
-			ran = true
-		case StatusIncomplete, StatusError:
+		if status := d.outcome(o); status == StatusIncomplete || status == StatusError {
 			v.Complete = false
-		case StatusUnsupported, StatusDisabled, StatusNotApplicable, StatusFail, StatusWaived:
+			break
 		}
 	}
 	switch {
@@ -60,8 +59,10 @@ func (d Device) verification() Verification {
 		v.Compliance = Noncompliant
 	case !v.Complete:
 		v.Compliance = Unknown
-	case ran:
+	case h.Passed != 0:
 		v.Compliance = Compliant
+	case h.Waived != 0:
+		v.Compliance = Waived
 	}
 	return v
 }
@@ -72,26 +73,12 @@ func (d Device) outcome(o assess.RuleOutcome) Status {
 		switch {
 		case d.RuleIncomplete(o.Rule):
 			return StatusIncomplete
-		case o.Rule == "line.vty_ssh_only" && d.Coverage.Status(baseline.FacetLine) == evidence.StatusPartial:
-			return StatusIncomplete
-		case o.Rule == "nac.dot1x" && d.WiredDeployment != nil:
-			switch d.WiredDeployment.Status {
-			case baseline.PortsNotApplicable:
-				return StatusNotApplicable
-			case baseline.PortsUnknown:
-				return StatusIncomplete
-			}
+		case o.Rule == "nac.dot1x" && d.WiredDeployment != nil && d.WiredDeployment.Status == baseline.PortsNotApplicable:
+			return StatusNotApplicable
 		case o.Rule == "nac.dot1x" && d.Wired == baseline.WiredOther:
 			return StatusNotApplicable
-		case o.Rule == "nac.dot1x" && d.Wired == baseline.WiredUnknown:
-			return StatusIncomplete
-		case o.Rule == "nac.ports" && d.PortAccess != nil:
-			if d.PortAccess.Incomplete() {
-				return StatusIncomplete
-			}
-			if d.PortAccess.Status == baseline.PortsNotApplicable {
-				return StatusNotApplicable
-			}
+		case o.Rule == "nac.ports" && d.PortAccess != nil && d.PortAccess.Status == baseline.PortsNotApplicable:
+			return StatusNotApplicable
 		}
 		return StatusPass
 	case assess.RuleDisabled:
@@ -101,6 +88,9 @@ func (d Device) outcome(o assess.RuleOutcome) Status {
 	case assess.RuleSkipped:
 		if d.RuleReason(o) == "unsupported" {
 			return StatusUnsupported
+		}
+		if d.Error != "" {
+			return StatusError
 		}
 		return StatusIncomplete
 	}
@@ -133,10 +123,15 @@ func Declaration(m assess.Meta, sensitive func(string, string) bool) Check {
 func SafePolicy(p assess.Policy, sensitive func(string, string) bool) map[assess.RuleID]assess.RulePolicy {
 	out := maps.Clone(p.Rules)
 	for id, rp := range out {
+		if rp.Enabled != nil {
+			rp.Enabled = new(*rp.Enabled)
+		}
 		rp.Params = maps.Clone(rp.Params)
-		for name := range rp.Params {
+		for name, value := range rp.Params {
 			if sensitive != nil && sensitive(string(id), name) {
 				rp.Params[name] = secret.Mask
+			} else {
+				rp.Params[name] = cloneParameter(value)
 			}
 		}
 		out[id] = rp
@@ -144,19 +139,49 @@ func SafePolicy(p assess.Policy, sensitive func(string, string) bool) map[assess
 	return out
 }
 
+// cloneParameter handles typed lists as well as the containers produced
+// when policies or saved reports are decoded from YAML or JSON.
+func cloneParameter(value any) any {
+	switch v := value.(type) {
+	case []string:
+		return slices.Clone(v)
+	case []any:
+		list := slices.Clone(v)
+		for i, item := range list {
+			list[i] = cloneParameter(item)
+		}
+		return list
+	case map[string]any:
+		out := maps.Clone(v)
+		for key, item := range out {
+			out[key] = cloneParameter(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 // Effective returns the applied settings, including declared defaults.
 func (c Check) Effective(d Device) (enabled bool, severity assess.Severity, params map[string]any) {
 	rp := d.Policy[c.ID]
 	params = make(map[string]any, len(c.Params))
 	for name, param := range c.Params {
-		params[name] = param.Default
+		params[name] = cloneParameter(param.Default)
 	}
-	maps.Copy(params, rp.Params)
-	severity = c.Severity
-	if rp.Severity.Valid() {
-		severity = rp.Severity
+	for name, value := range rp.Params {
+		params[name] = cloneParameter(value)
 	}
-	return rp.Enabled == nil || *rp.Enabled, severity, params
+	return rp.Enabled == nil || *rp.Enabled, c.EffectiveSeverity(d), params
+}
+
+// EffectiveSeverity returns the severity applied to this device without
+// materializing the parameter map.
+func (c Check) EffectiveSeverity(d Device) assess.Severity {
+	if severity := d.Policy[c.ID].Severity; severity.Valid() {
+		return severity
+	}
+	return c.Severity
 }
 
 // Observations summarizes the configuration bytes already inspected on each device.
@@ -194,14 +219,23 @@ func Observations(path string, checked []Device) backup.Observations {
 	return out
 }
 
-// RuleIncomplete reports a partial source-range assessment even when another
-// binding on the same device has a confirmed violation.
+// RuleIncomplete reports incomplete observations for an executed check even
+// when a separate binding on the same device proves a violation.
 func (d Device) RuleIncomplete(id assess.RuleID) bool {
 	switch id {
 	case "service.ssh_acl":
 		return d.Coverage.Status(baseline.FacetSSHACLSources) == evidence.StatusPartial
 	case "snmp.community_acl":
 		return d.Coverage.Status(baseline.FacetSNMPACLSources) == evidence.StatusPartial
+	case "line.vty_ssh_only":
+		return d.Coverage.Status(baseline.FacetLine) == evidence.StatusPartial
+	case "nac.dot1x":
+		if d.WiredDeployment != nil {
+			return d.WiredDeployment.Status == baseline.PortsUnknown
+		}
+		return d.Wired == baseline.WiredUnknown
+	case "nac.ports":
+		return d.PortAccess != nil && d.PortAccess.Incomplete()
 	}
 	return false
 }

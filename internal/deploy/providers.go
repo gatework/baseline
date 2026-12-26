@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,21 +22,29 @@ import (
 // ProbeRequest specifies the resource, plan, phase and observed digests that
 // an independent operator-controlled monitor must attest to.
 type ProbeRequest struct {
-	StageName string          `json:"stage_name,omitempty"`
-	Plan      string          `json:"plan"`
-	Device    device.Device   `json:"device"`
-	Phase     string          `json:"phase"`
-	Action    int             `json:"action"`
-	Stage     int             `json:"stage"`
-	Subject   string          `json:"subject,omitempty"`
-	Port      string          `json:"port,omitempty"`
-	Verify    string          `json:"verify,omitempty"`
-	Targets   []string        `json:"targets,omitempty"`
-	Before    evidence.Digest `json:"before,omitempty"`
-	Observed  evidence.Digest `json:"observed,omitempty"`
+	Run           string          `json:"execution_id"`
+	Origin        string          `json:"source_execution_id,omitempty"`
+	StageName     string          `json:"stage_name,omitempty"`
+	Plan          string          `json:"plan"`
+	Device        device.Device   `json:"device"`
+	Phase         string          `json:"phase"`
+	Action        int             `json:"action"`
+	Stage         int             `json:"stage"`
+	Subject       string          `json:"subject,omitempty"`
+	Port          string          `json:"port,omitempty"`
+	Verify        string          `json:"verify,omitempty"`
+	Targets       []string        `json:"targets,omitempty"`
+	ConfigTargets []string        `json:"config_targets,omitempty"`
+	Before        evidence.Digest `json:"before,omitempty"`
+	Observed      evidence.Digest `json:"observed,omitempty"`
 }
 
-// ProbeFunc returns nil only for an affirmative, fresh result.
+// ErrNotPersisted is positive evidence that a known running configuration is
+// missing from startup. No other negative or unavailable answer authorizes save.
+var ErrNotPersisted = errors.New("deploy: confirmed not persisted")
+
+// ProbeFunc returns nil only for an affirmative, fresh result. Only a
+// persisted probe may return ErrNotPersisted to attest a known mismatch.
 type ProbeFunc func(context.Context, ProbeRequest) error
 
 // ProbeCommand invokes the configured executable directly, with the complete
@@ -68,25 +75,36 @@ func ProbeCommand(path string) ProbeFunc {
 		cmd.WaitDelay = time.Second
 		var dst boundedOutput
 		cmd.Stdout = &dst
-		if err := cmd.Run(); err != nil {
+		if err := cmd.Run(); err != nil || ctx.Err() != nil {
 			return errors.New("deploy: verification provider failed")
 		}
-		var answer struct {
-			OK bool `json:"ok"`
-		}
-		dec := json.NewDecoder(&dst.data)
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&answer); err != nil || !answer.OK || dec.Decode(new(any)) != io.EOF {
-			return errors.New("deploy: no affirmative verification evidence")
-		}
-		return nil
+		return probeResponse(r.Phase, dst.data.Bytes())
 	}
 }
+
+// The protocol has only three legal wire encodings after whitespace removal.
+// A struct decoder would silently accept duplicate and case-insensitive keys.
+func probeResponse(phase string, data []byte) error {
+	var compact bytes.Buffer
+	if len(data) <= maxProbeResponse && json.Compact(&compact, data) == nil {
+		switch compact.String() {
+		case `{"ok":true}`:
+			return nil
+		case `{"ok":false,"persisted":false}`, `{"persisted":false,"ok":false}`:
+			if phase == "persisted" {
+				return ErrNotPersisted
+			}
+		}
+	}
+	return errors.New("deploy: ambiguous or unavailable verification evidence")
+}
+
+const maxProbeResponse = 4096
 
 type boundedOutput struct{ data bytes.Buffer }
 
 func (w *boundedOutput) Write(p []byte) (int, error) {
-	if len(p) > 4096-w.data.Len() {
+	if len(p) > maxProbeResponse-w.data.Len() {
 		return 0, errors.New("deploy: oversized verification response")
 	}
 	return w.data.Write(p)

@@ -34,3 +34,15 @@ func TestNaming_Classify(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitLabelsHavePriority(t *testing.T) {
+	t.Parallel()
+	n, err := inventory.NewNaming(inventory.DefaultPattern, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := n.Classify(device.Device{Name: "LAB1-20-SW01", Site: "SITE", Role: "router", Labels: map[string]string{"area": "admin", "region": "explicit"}})
+	if d.Labels["area"] != "admin" || d.Labels["region"] != "explicit" || d.Site != "SITE" || d.Role != "router" {
+		t.Fatal("naming overwrote explicit inventory")
+	}
+}

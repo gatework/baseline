@@ -73,7 +73,7 @@ func assessAction(current report.Device, posture *baseline.Posture, sameSource b
 	}
 	for _, id := range action.Rules {
 		status := current.Status(id)
-		if status != report.StatusPass && status != report.StatusFail {
+		if current.RuleIncomplete(id) || (status != report.StatusPass && status != report.StatusFail) {
 			return false, errors.New("baseline: rule is no longer actionable")
 		}
 	}
@@ -129,12 +129,13 @@ func monitoringTargetsPresent(p *baseline.Posture, st remediate.Stage) bool {
 
 // RepairCapability describes one inventory platform and baseline check.
 type RepairCapability struct {
-	Platform string        `json:"platform"`
-	Rule     assess.RuleID `json:"rule"`
-	Audit    bool          `json:"audit"`
-	Script   bool          `json:"script"`
-	Deploy   bool          `json:"deploy"`
-	Readback bool          `json:"readback"`
+	Platform       string                       `json:"platform"`
+	Rule           assess.RuleID                `json:"rule"`
+	Audit          bool                         `json:"audit"`
+	Script         bool                         `json:"script"`
+	Deploy         bool                         `json:"deploy"`
+	Readback       bool                         `json:"readback"`
+	Qualifications []repairvendor.Qualification `json:"qualifications,omitempty"`
 }
 
 // RepairCapabilities reports declared support. Scripts always require complete per-device evidence.
@@ -146,9 +147,12 @@ func RepairCapabilities(checks []assess.Meta) []RepairCapability {
 		facets := append(slices.Clone(x.Facets()), evidence.Dimension("dialect."+x.Vendor()))
 		for _, m := range checks {
 			canAudit := !slices.ContainsFunc(m.Requires, func(d evidence.Dimension) bool { return !slices.Contains(facets, d) })
-			status := repairvendor.Capability(platform, m.ID)
-			script := canAudit && (status == remediate.Ready || status == remediate.Manual)
-			out = append(out, RepairCapability{platform, m.ID, canAudit, script, canAudit && status == remediate.Ready, canAudit})
+			row := RepairCapability{Platform: platform, Rule: m.ID, Audit: canAudit, Readback: canAudit}
+			if canAudit {
+				row.Script, row.Qualifications = repairvendor.Capability(platform, m.ID)
+				row.Deploy = len(row.Qualifications) > 0
+			}
+			out = append(out, row)
 		}
 	}
 	return out
@@ -156,3 +160,19 @@ func RepairCapabilities(checks []assess.Meta) []RepairCapability {
 
 // ScriptContext describes the device view expected by exported commands.
 func ScriptContext(platform string) string { return repairvendor.ScriptContext(platform) }
+
+// ValidateWriteScope checks the release's hardware qualifications again at
+// execution, including plans issued by another version on this workstation.
+func ValidateWriteScope(p remediate.Plan) error {
+	if p.Schema != remediate.PlanSchema {
+		return errors.New("旧计划仅可审阅或复验，请重新生成计划")
+	}
+	for _, d := range p.Devices {
+		for _, a := range d.Actions {
+			if a.Status == remediate.Ready && !repairvendor.Qualified(d, a) {
+				return errors.New("设备及动作缺少有效的实机验收记录，请重新生成计划")
+			}
+		}
+	}
+	return nil
+}

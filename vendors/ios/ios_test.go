@@ -47,6 +47,7 @@ interface GigabitEthernet1/0/1
 line con 0
 line vty 0 4
  login authentication VTY
+ authorization commands 15 VTY
  transport input all
  access-class mgmt in
 line vty 5 15

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/config"
 	"github.com/gatework/netops/device"
@@ -63,8 +64,11 @@ func (fakeExtractor) Facets() []evidence.Dimension {
 	return []evidence.Dimension{baseline.FacetService, baseline.FacetTelnet}
 }
 func (fakeExtractor) Vendor() string          { return "fake" }
-func (fakeExtractor) Dialect() config.Dialect { return config.Comware() }
+func (fakeExtractor) Dialect() config.Dialect { return profiles.Comware() }
 func (fakeExtractor) Extract(_ context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
+	if d.ID == "empty-model" {
+		return baseline.Extraction{}, nil
+	}
 	p := &baseline.Posture{Device: d, Config: doc}
 	p.Services.Telnet.State = baseline.StateDisabled
 	if len(doc.Normalized()) > 0 && doc.Normalized()[0] == "telnet server enable" {
@@ -93,7 +97,7 @@ waivers: [{id: W, scope: [waived], checks: [service.telnet], reason: r, owner: o
 		t.Fatal(err)
 	}
 	src := fakeSource{"open": "telnet server enable", "waived": "telnet server enable", "clean": "", "unknown": "unknown",
-		"broken": "unreadable"}
+		"broken": "unreadable", "empty-model": ""}
 	r, err := workflow.New(src, fakeVendors{}, pol, cat, workflow.Options{Now: func() time.Time { return time.Unix(0, 0) }})
 	if err != nil {
 		t.Fatal(err)
@@ -103,8 +107,15 @@ waivers: [{id: W, scope: [waived], checks: [service.telnet], reason: r, owner: o
 		t.Fatal(err)
 	}
 	want := map[string]report.Status{"open": report.StatusFail, "waived": report.StatusWaived, "clean": report.StatusPass,
-		"unknown": report.StatusIncomplete, "broken": report.StatusIncomplete}
+		"unknown": report.StatusError, "broken": report.StatusError, "empty-model": report.StatusError}
+	wantError := map[string]string{"unknown": workflow.CodeUnsupported, "broken": workflow.CodeRead, "empty-model": workflow.CodeExtract}
+	if len(rep.Devices) != len(want) {
+		t.Fatalf("got %d device reports, want %d", len(rep.Devices), len(want))
+	}
 	for _, d := range rep.Devices {
+		if code := wantError[d.Device.ID]; d.Error != code {
+			t.Errorf("%s: error %q, want %q", d.Device.ID, d.Error, code)
+		}
 		if got := d.Status(assess.RuleID("service.telnet")); got != want[d.Device.ID] {
 			t.Errorf("%s: %s, want %s", d.Device.ID, got, want[d.Device.ID])
 		}
@@ -112,7 +123,7 @@ waivers: [{id: W, scope: [waived], checks: [service.telnet], reason: r, owner: o
 			t.Errorf("unsupported facet: %s", d.Status("line.vty_aaa"))
 		}
 	}
-	if rep.Highest() != assess.SeverityHigh || len(rep.Failed()) != 2 {
+	if rep.Highest() != assess.SeverityHigh || len(rep.Failed()) != len(wantError) {
 		t.Errorf("highest %s failed %d", rep.Highest(), len(rep.Failed()))
 	}
 }

@@ -1,0 +1,6 @@
+# Synthetic inventory for testdata/backup.
+devices:
+  - {name: LAB1-10-SW01, mgmt: 192.0.2.11, platform: h3c, vendor: h3c}
+  - {name: LAB2-LEF01, mgmt: 192.0.2.21, platform: cisco_nxos, vendor: cisco_nxos}
+  - {name: LAB2-FW01, mgmt: 192.0.2.31, platform: palo_alto, vendor: palo_alto}
+  - {name: LAB9-GONE, mgmt: 192.0.2.99, platform: h3c, vendor: h3c}

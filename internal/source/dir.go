@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"sync"
 
+	"github.com/gatework/netops/cache"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store/backup"
@@ -28,6 +29,7 @@ var ErrNoConfigs = fmt.Errorf("source: no configurations found: %w", fs.ErrNotEx
 type Dir struct {
 	pinned       *snapshot.Set
 	root         string
+	environment  string
 	clean        CleanConfig
 	snapshots    []workflow.Target
 	mu           sync.RWMutex
@@ -46,7 +48,12 @@ type rowIdentity struct {
 func identity(d device.Device) rowIdentity { return rowIdentity{d.ID, d.Name, d.Vendor, d.Mgmt} }
 
 // NewDir describes a backup directory without reading it.
-func NewDir(root string, clean CleanConfig) *Dir { return &Dir{root: root, clean: clean} }
+func NewDir(root string, clean CleanConfig) *Dir { return NewBatch(root, "", clean) }
+
+// NewBatch binds the environment selected by collection to the replay source.
+func NewBatch(root, environment string, clean CleanConfig) *Dir {
+	return &Dir{root: root, environment: environment, clean: clean}
+}
 
 // OpenArchive reconciles the optional companion inventory with the original manifest.
 func OpenArchive(ctx context.Context, root string) (*backup.Directory, error) {
@@ -101,14 +108,14 @@ func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
 	rows := make([]rowIdentity, len(records))
 	for i, r := range records {
 		rows[i] = identity(devices[i])
-		out[i] = workflow.Target{Device: devices[i], Source: provenance(r)}
+		out[i] = workflow.Target{Device: devices[i], Source: d.provenance(r)}
 		if r.Status == backup.StatusAvailable {
 			out[i].Read = func(ctx context.Context) (string, report.Source, error) {
 				text, verified, err := proof.Read(ctx, r.Host)
 				if err != nil && ctx.Err() != nil {
-					return "", provenance(r), err
+					return "", d.provenance(r), err
 				}
-				result := provenance(verified)
+				result := d.provenance(verified)
 				if err == nil && result.Digest == "" {
 					result.Digest = evidence.DigestString(text)
 				}
@@ -121,11 +128,6 @@ func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
 	d.index, d.verification, d.rows, d.snapshots = index, proof, rows, nil
 	d.mu.Unlock()
 	return out, nil
-}
-
-func provenance(r backup.Record) report.Source {
-	return report.Source{Status: r.Status, Reason: r.Reason, File: r.File,
-		CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest)}
 }
 
 // Counts describes the last successful source scan.
@@ -173,6 +175,11 @@ func (d *Dir) Observations(ctx context.Context, devices []device.Device, checked
 		requested[id]--
 		return true
 	})
+}
+
+func (d *Dir) provenance(r backup.Record) report.Source {
+	return report.Source{Environment: d.environment, Origin: r.Source, Cached: r.Source == cache.SourceReused, Status: r.Status, Reason: r.Reason, File: r.File,
+		CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest)}
 }
 
 func (d *Dir) snapshotObservations(ctx context.Context, snapshots []workflow.Target, devices []device.Device, checked []report.Device) (backup.Observations, error) {

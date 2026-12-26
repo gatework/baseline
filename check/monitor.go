@@ -243,7 +243,9 @@ func communityACL(in Input) []assess.Finding {
 		case c.ACL == "":
 			out = append(out, found(p, sub, c.Line, fixSNMP, detailCommunityNoACL, c.Line))
 		case p.ACLs[c.ACL].Sources != nil && !p.ACLs[c.ACL].SourceRestricted():
-			out = append(out, found(p, sub, p.ACLs[c.ACL].Line, fixSNMP, detailACLAll, c.ACL))
+			f := found(p, sub, c.Line, fixSNMP, detailACLAll, c.ACL)
+			f.Evidence = appendLines(f.Evidence, p, p.ACLs[c.ACL].Line)
+			out = append(out, f)
 		case !p.HasACL(c.ACL):
 			f := found(p, sub, c.Line, fixSNMP, detailCommunityBadACL, c.ACL)
 			f.Evidence = appendLines(f.Evidence, p, c.ACLLine)

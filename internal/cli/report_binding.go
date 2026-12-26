@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/gatework/baseline/remediate"
-	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/inventory"
 	"github.com/gatework/netops/term"
+
+	"github.com/gatework/baseline/remediate"
+	"github.com/gatework/baseline/report"
 )
 
 const (
@@ -56,6 +57,9 @@ func (b *reportBinding) check(d device.Device, environment string) error {
 }
 
 func (b *reportBinding) validate(r *report.Report) error {
+	if !b.historical && r.PolicyBasis == policyTrial {
+		return rejectedReport("trial_report_read_only", "候选策略试算仅供历史审阅")
+	}
 	if b.environment == "" {
 		return nil
 	}

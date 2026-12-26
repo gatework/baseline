@@ -5,5 +5,8 @@
 //
 // A check's status on a device is one of: pass, fail (an open finding),
 // waived (every finding waived), unsupported (the vendor lacks a required
-// facet), disabled (the policy turned it off) or error.
+// facet), not_applicable (outside the rule's scope), incomplete (missing
+// evidence), disabled (the policy turned it off) or error. An open finding
+// remains a failure when some evidence is missing. Health.PartialFailures
+// counts those failures independently of the compliance rate.
 package report

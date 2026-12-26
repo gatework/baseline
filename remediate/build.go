@@ -12,7 +12,6 @@ import (
 	"github.com/gatework/netops/assess"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -63,7 +62,7 @@ func BuildContext(ctx context.Context, saved *report.Report, fresh report.Report
 	if err := validateTargets(targets, fresh.Devices, index.decl); err != nil {
 		return Plan{}, err
 	}
-	plan := Plan{Schema: 1}
+	plan := Plan{Schema: PlanSchema}
 	for _, d := range fresh.Devices {
 		dp, err := index.device(ctx, d, postures[d.Device.ID], targets[d.Device.ID], render)
 		if err != nil {
@@ -122,6 +121,9 @@ func newPlanIndex(saved *report.Report, checks []report.Check) (planIndex, error
 		x.decl[c.ID] = c
 	}
 	if saved != nil {
+		if saved.PolicyBasis == "trial" || saved.PolicyDigest != "" {
+			return x, fmt.Errorf("%w: trial report cannot authorize remediation", ErrInvalid)
+		}
 		x.original = make(map[string]report.Device, len(saved.Devices))
 		for _, d := range saved.Devices {
 			if _, ok := x.original[d.Device.ID]; ok {
@@ -208,7 +210,7 @@ func (b *groupBuilder) unusedTargets(targets map[assess.RuleID]Target) (int, err
 }
 
 func (x planIndex) unavailable(d report.Device, p *baseline.Posture, digest evidence.Digest) (string, error) {
-	if d.Source.Status != backup.StatusAvailable || d.Error != "" || !d.Source.Digest.Valid() {
+	if d.Error != "" || !usableSource(d.Source) {
 		return "backup_unavailable", nil
 	}
 	if p == nil || p.Config == nil || p.Device.ID != d.Device.ID || p.Config.RawDigest() != d.Source.Digest {
@@ -221,7 +223,7 @@ func (x planIndex) unavailable(d report.Device, p *baseline.Posture, digest evid
 	switch {
 	case !found:
 		return "absent_from_report", nil
-	case old.Source.Digest != d.Source.Digest || old.Source.Status != backup.StatusAvailable || old.Error != "" || old.Vendor != d.Vendor || !sameDevice(old.Device, d.Device):
+	case old.Source.Environment != d.Source.Environment || !usableSource(old.Source) || old.Source.Digest != d.Source.Digest || old.Error != "" || old.Vendor != d.Vendor || !sameDevice(old.Device, d.Device):
 		return "report_source_mismatch", nil
 	case len(x.savedChecks) != len(x.checks):
 		return "report_check_scope_mismatch", nil

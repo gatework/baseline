@@ -102,9 +102,9 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 				l.ACL, l.ACLLine = aclRef(w.From(1)), c.Line.Number
 			}
 		case w.Prefix("command", "authorization"):
-			l.CommandAuthorization = true
+			l.CommandAuthorization, l.CommandAuthorizationLine = true, c.Line.Number
 		case w.Prefix("command", "accounting"):
-			l.CommandAccounting = true
+			l.CommandAccounting, l.CommandAccountingLine = true, c.Line.Number
 		case slices.Contains(lineIgnored, w.At(0)), w.Prefix("set", "authentication"):
 		default:
 			x.unknown(c, baseline.FacetLine)

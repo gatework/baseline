@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	nreport "github.com/gatework/netops/report"
+	"github.com/gatework/netops/report/render"
 
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/assess"
@@ -26,7 +27,7 @@ func renderMatrix(out io.Writer, rep report.Report) error {
 		}
 		table.Add(row...)
 	}
-	return nreport.CSV(out, &table)
+	return render.CSV(out, &table)
 }
 
 func findingDetail(f assess.Finding) string {

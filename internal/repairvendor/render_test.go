@@ -105,7 +105,7 @@ func TestSecurityMigration(t *testing.T) {
 	tgt := remediate.Target{Approved: true, ACL: "2000", ManagementSource: "192.0.2.3", CredentialRef: "monitor@2", PreviousCredentialRef: "monitor@1", FallbackAccount: "admin", ServerGroup: "admin-aaa"}
 	in.Targets[in.Rules[0]] = tgt
 	r := repairvendor.Render(in)
-	if r.Status != remediate.Ready || len(r.Stages) != 2 || r.Stages[0].Verify != "snmp_poll" || !r.Stages[1].Commands[0].Sensitive {
+	if r.Status != remediate.Manual || len(r.Stages) != 2 || r.Stages[0].Verify != "snmp_poll" || !r.Stages[1].Commands[0].Sensitive {
 		t.Fatalf("migration %+v", r)
 	}
 	b, err := json.Marshal(r)
@@ -181,7 +181,7 @@ func TestWiredPlanVerifiesInferredDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := plan.Devices[0].Actions[0]
-	if a.Status != remediate.Ready || a.Targets[id].Domain != "users" {
+	if a.Status != remediate.Manual || a.Targets[id].Domain != "users" {
 		t.Fatalf("effective domain missing from plan: %+v", a)
 	}
 	if !repairvendor.WiredPathVerified(p, a) {
@@ -234,7 +234,7 @@ func TestWiredGlobalPortSecurity(t *testing.T) {
 			in.Port = &baseline.PortDecision{Name: "GigabitEthernet1/0/2", State: baseline.PortFail, Mode: baseline.PortAccess, Shutdown: true}
 			in.Targets[id] = remediate.Target{Approved: true, Domain: "users"}
 			a := remediate.Action{Rules: in.Rules, Targets: in.Targets}
-			want := remediate.Ready
+			want := remediate.Manual
 			if tc.active {
 				want = remediate.Blocked
 			}
@@ -286,5 +286,33 @@ func TestIOSLoggedSourceACL(t *testing.T) {
 	a := in.Posture.ACLs["MGMT"]
 	if !in.Device.Coverage.Complete(baseline.FacetACL) || !a.SourceRestricted() || !a.Sources.Contains(netip.MustParseAddr("192.0.2.10")) {
 		t.Fatal("logged ACL changed the effective source predicate")
+	}
+}
+
+func TestReviewCannotInheritVendorOrBypassApprovedProtocol(t *testing.T) {
+	t.Parallel()
+	in := input(t, "remediate/campus.txt", "h3c", "ntp.servers")
+	in.Params[in.Rules[0]] = map[string]any{"endpoints": []string{"198.51.100.10", "127.0.0.1"}, "order": "any"}
+	if r := repairvendor.Render(in); r.Status != remediate.Blocked || len(r.Stages) > 0 {
+		t.Fatalf("loopback target %+v", r)
+	}
+	in.Device.Device.Platform = "h3c"
+	in.Device.Device.Vendor = ""
+	in.Params[in.Rules[0]] = map[string]any{"servers": []string{"198.51.100.10", "198.51.100.12"}, "order": "any"}
+	if r := repairvendor.Render(in); r.Status != remediate.Manual || len(r.Stages) != 1 {
+		t.Fatalf("platform-only review %+v", r)
+	}
+	in.Device.Device.Platform = "centec"
+	in.Device.Device.Vendor = "ios"
+	if r := repairvendor.Render(in); r.Status != remediate.Blocked {
+		t.Fatalf("mismatched platform %+v", r)
+	}
+
+	in = input(t, "remediate/campus.txt", "h3c", "aaa.login_remote")
+	in.Subject = assess.NewSubject("aaa", "mgmt")
+	in.Targets[in.Rules[0]] = remediate.Target{Approved: true, ManagementSource: "192.0.2.1", FallbackAccount: "admin", ServerGroup: "rad"}
+	in.Params[in.Rules[0]] = map[string]any{"protocol": "tacacs"}
+	if r := repairvendor.Render(in); r.Status != remediate.Blocked || len(r.Stages) > 0 {
+		t.Fatalf("wrong protocol %+v", r)
 	}
 }
