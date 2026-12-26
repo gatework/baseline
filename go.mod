@@ -3,8 +3,7 @@ module github.com/gatework/baseline
 go 1.26.0
 
 require (
-	github.com/gatework/expect v0.7.0
-	github.com/gatework/net-connector v0.21.0
+	github.com/gatework/net-connector v0.24.0
 	github.com/gatework/netops v0.26.0
 	github.com/gatework/wireless v0.17.0
 	github.com/google/renameio/v2 v2.0.2
@@ -16,11 +15,11 @@ require (
 )
 
 require (
-	github.com/caarlos0/env/v11 v11.4.2 // indirect
 	github.com/charmbracelet/x/ansi v0.12.0 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/gatework/expect v0.10.0 // indirect
 	github.com/gobwas/glob v1.1.0 // indirect
 	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
@@ -45,8 +44,8 @@ require (
 	github.com/tiendc/go-deepcopy v1.7.2 // indirect
 	github.com/xuri/efp v0.0.3-0.20260924042702-217b81952dec // indirect
 	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

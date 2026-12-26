@@ -34,6 +34,9 @@ import (
 // configuration block and awaits the device's acknowledgement.
 type Session interface {
 	Config(ctx context.Context) (string, error)
+	// PreflightStages reviews all non-empty native blocks, lock operations
+	// and persistence before dispatch. No blocks means a save-only retry.
+	PreflightStages(ctx context.Context, stages [][]change.Command) error
 	Apply(ctx context.Context, lines []change.Command) (Ack, error)
 	Save(ctx context.Context) error
 }

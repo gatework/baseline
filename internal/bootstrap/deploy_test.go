@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gatework/expect/record"
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/connectortest"
 	drivers "github.com/gatework/net-connector/vendors"
@@ -71,7 +70,7 @@ func TestRemediationNativeComware(t *testing.T) {
 		show("save force", "Saved the current configuration to mainboard device successfully."),
 		show("display saved-configuration", after), connectortest.Hangup("quit\n"),
 	}
-	dial, err := connector.NewDialer(connector.Options{Transport: connectortest.NewDialer(t, dialogue), Registry: drivers.Builtin(), Credentials: credential.Static{Username: "operator", Password: secret.New("synthetic")}, Recorder: record.Disabled(), Identity: connector.IdentityEnforce})
+	dial, err := connector.NewDialer(connector.Options{Transport: connectortest.NewDialer(t, dialogue), Registry: drivers.Builtin(), Credentials: credential.Static{Username: "operator", Password: secret.New("synthetic")}, Identity: connector.IdentityEnforce})
 	if err != nil {
 		t.Fatal(err)
 	}

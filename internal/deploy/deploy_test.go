@@ -23,6 +23,7 @@ import (
 )
 
 type testDevice struct {
+	preview       func([][]change.Command) error
 	config        string
 	commits       bool
 	accepted      bool
@@ -32,6 +33,12 @@ type testDevice struct {
 	saves, writes int
 }
 
+func (d *testDevice) PreflightStages(_ context.Context, batches [][]change.Command) error {
+	if d.preview != nil {
+		return d.preview(batches)
+	}
+	return nil
+}
 func (d *testDevice) Config(context.Context) (string, error) { return d.config, nil }
 func (d *testDevice) Save(context.Context) error {
 	d.saves++
@@ -215,7 +222,7 @@ func TestProbeCommandRejectsOversizedOrAmbiguousEvidence(t *testing.T) {
 // Migration checks must correlate a secret (never serialized) with the exact
 // reviewed community declaration, even with multiple communities on the box.
 func TestCommunityMigrationIdentityAndPollGate(t *testing.T) {
-	for _, scenario := range []string{"verified", "original_mismatch", "replacement_exists", "poll_failed"} {
+	for _, scenario := range []string{"verified", "original_mismatch", "replacement_exists", "poll_failed", "preflight_denied"} {
 		t.Run(scenario, func(t *testing.T) {
 			p := testPlan()
 			p.Devices = p.Devices[:1]
@@ -238,6 +245,18 @@ func TestCommunityMigrationIdentityAndPollGate(t *testing.T) {
 				initial.Line = 9
 			}
 			native := &migrationDevice{testDevice: testDevice{config: "before"}}
+			previewed := false
+			native.preview = func(batches [][]change.Command) error {
+				if previewed || native.writes != 0 || len(batches) != 2 || len(batches[0]) != 1 || len(batches[1]) != 1 ||
+					!batches[0][0].Sensitive || !batches[1][0].Sensitive || batches[1][0].Text != "undo snmp-agent community orig-private" {
+					t.Fatal("expected both resolved, masked stages before any write")
+				}
+				previewed = true
+				if scenario == "preflight_denied" {
+					return errors.New("second stage denied")
+				}
+				return nil
+			}
 			opt.Open.Open = func(ctx context.Context, _ device.Device, fn func(context.Context, Session) error) (error, error) {
 				return fn(ctx, native), nil
 			}
@@ -278,6 +297,9 @@ func TestCommunityMigrationIdentityAndPollGate(t *testing.T) {
 			case "poll_failed":
 				sent = 1
 			}
+			if !previewed && (scenario == "preflight_denied" || sent > 0) {
+				t.Fatal("native stage preflight skipped")
+			}
 			if (err == nil) != (scenario == "verified") || native.writes != sent || native.saved != (scenario == "verified") {
 				t.Fatalf("run error %v, expected %d stages, got %+v", err, sent, r)
 			}
@@ -316,6 +338,16 @@ func TestSaveOnlyRecoveryRequiresPositiveBusinessAndUnchangedReadback(t *testing
 		t.Fatal("read-only verification attempted to persist", err)
 	}
 	opt.VerifyOnly, opt.Origin = false, ""
+	first.preview = func(batches [][]change.Command) error {
+		if len(batches) != 0 {
+			t.Fatal("save recovery unexpectedly prepared edits")
+		}
+		return errors.New("save denied")
+	}
+	if _, err := Run(t.Context(), p, opt); err == nil || first.saves != 1 || first.writes != 1 {
+		t.Fatal("save recovery bypassed preflight", err)
+	}
+	first.preview = nil
 	r, err := Run(t.Context(), p, opt)
 	if err != nil || !first.saved || first.saves != 2 || first.writes != 1 {
 		t.Fatal("apply did not perform save-only recovery", r, err)

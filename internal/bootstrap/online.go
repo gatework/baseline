@@ -8,12 +8,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-
-	"github.com/gatework/netops/store/environment"
-
 	"time"
 
-	"github.com/gatework/expect/record"
 	ncboot "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/transport/ssh"
@@ -21,11 +17,13 @@ import (
 	"github.com/gatework/netops/batch"
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/collection"
 	"github.com/gatework/netops/device"
 	ninventory "github.com/gatework/netops/inventory"
 	"github.com/gatework/netops/store"
 	"github.com/gatework/netops/store/archive"
 	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/store/environment"
 
 	"github.com/gatework/baseline/internal/inventory"
 	"github.com/gatework/baseline/internal/source"
@@ -59,7 +57,7 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 	}
 	if profile != nil {
 		c.Inventory = profile.Inventory
-		configs, err := ncboot.OpenConfigurations(ctx, env, *profile)
+		configs, err := collection.OpenConfigurations(ctx, env, *profile, ncboot.EnvironmentPort(env, *profile))
 		if err != nil {
 			return nil, Collection{}, err
 		}
@@ -244,5 +242,5 @@ func deviceDialer(ctx context.Context, c Config, env nboot.Env, envFile string, 
 	if err != nil {
 		return nil, err
 	}
-	return connector.NewDialerFromEnv(connector.Options{Transport: tr, Port: int(c.SSH.Port), Registry: drivers.Builtin(), Recorder: record.Disabled(), Identity: identity}, creds)
+	return connector.NewDialerFromEnv(connector.Options{Transport: tr, Port: int(c.SSH.Port), Registry: drivers.Builtin(), Identity: identity}, creds)
 }

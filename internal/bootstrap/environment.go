@@ -13,6 +13,7 @@ import (
 	ncboot "github.com/gatework/net-connector/bootstrap"
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/cache"
+	"github.com/gatework/netops/collection"
 	"github.com/gatework/netops/device"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/inventory"
@@ -105,11 +106,11 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboo
 			return area.Observe(ctx, d, d.Labels["view"], cache.ModeOffline, profile.ConfigTTL, nil)
 		}
 	} else {
-		configs, err := ncboot.OpenConfigurations(ctx, env, profile)
+		configs, err := collection.OpenConfigurations(ctx, env, profile, ncboot.EnvironmentPort(env, profile))
 		if err != nil {
 			return nil, err
 		}
-		source.inventory, source.observe = configs.Inventory, configs.Read
+		source.inventory, source.observe = configs.Inventory(), configs.Read
 	}
 	naming, err := c.namingRules()
 	if err != nil {

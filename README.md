@@ -119,6 +119,8 @@ IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端
 
 表中 “–” 表示厂商未声明支持该维度。实际配置中的未知语句会降低本次检查的覆盖度。`coverage` 另列 SSH 访问入口（`ssh_access`）及管理登录路径（`management_paths`），可按检查项定位到所需证据。
 
+PAN-OS 自动整改仅面向已登记的单系统版本。每个阶段都要核对配置锁和提交锁归属，并在锁内复核配置，详见[共享候选配置的执行条件](docs/remediation.md#pan-os-共享候选配置)。
+
 ## 策略要点
 
 - **分层**：`layers` 由通用到具体，`scope`/`except` 用设备选择器（名称 glob、IP/前缀、`site=`、`role=`、`vendor=`、`region=`、`label:k=`）；后层覆盖前层的启停、严重级与单个参数。
