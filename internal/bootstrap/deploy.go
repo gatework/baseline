@@ -7,9 +7,9 @@ import (
 	"maps"
 	"strings"
 
-	"github.com/gatework/expect/record"
 	ncboot "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/connector"
+	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/transport/ssh"
 	nboot "github.com/gatework/netops/bootstrap"
 	"github.com/gatework/netops/change"
@@ -47,7 +47,7 @@ func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, di
 	if err != nil {
 		return out, err
 	}
-	dial, err := ncboot.SSH(ssh.Options{HostKeys: ssh.Strict, KnownHosts: settings.KnownHosts, Jump: settings.Jump, Timeout: settings.LoginTimeout, Legacy: settings.Legacy}, settings.ConnectRetries, connector.Options{Port: settings.Port, Timeout: settings.CommandTimeout, Identity: connector.IdentityEnforce, Recorder: record.Disabled()}, creds)
+	dial, err := ncboot.SSH(ssh.Options{HostKeys: ssh.Strict, KnownHosts: settings.KnownHosts, Jump: settings.Jump, Timeout: settings.LoginTimeout, Legacy: settings.Legacy}, settings.ConnectRetries, connector.Options{Port: settings.Port, Timeout: settings.CommandTimeout, Identity: connector.IdentityEnforce}, creds)
 	if err != nil {
 		return out, err
 	}
@@ -73,6 +73,7 @@ func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, di
 type nativeSession struct {
 	*connector.Session
 	observed evidence.Digest
+	locks    []candidateLocks
 }
 
 func (s *nativeSession) Config(ctx context.Context) (string, error) {
@@ -83,19 +84,58 @@ func (s *nativeSession) Config(ctx context.Context) (string, error) {
 	return text, err
 }
 
+func (s *nativeSession) PreflightStages(ctx context.Context, stages [][]change.Command) error {
+	s.locks = nil
+	if len(stages) == 0 {
+		return s.Preflight(ctx, nil, "", true)
+	}
+	var locks []candidateLocks
+	for _, lines := range stages {
+		if s.Driver().Platform() == "palo_alto" {
+			if err := s.PreflightSharedCommit(ctx, lines); err != nil {
+				return err
+			}
+			lock, err := preflightLocks(ctx, s.Session, s.Device().Version)
+			if err != nil {
+				return err
+			}
+			locks = append(locks, lock)
+			continue
+		}
+		set := connector.ConfigSet{Lines: lines, OnError: connector.StopOnError}
+		if err := s.PreflightApply(ctx, set); err != nil {
+			return err
+		}
+	}
+	if _, commits := driver.As[driver.Committer](s.Driver()); !commits {
+		if err := s.Preflight(ctx, nil, "", true); err != nil {
+			return err
+		}
+	}
+	s.locks = locks
+	return nil
+}
+
 func (s *nativeSession) Apply(ctx context.Context, lines []change.Command) (deploy.Ack, error) {
 	var ack deploy.Ack
-	apply := func() error {
+	if s.Driver().Platform() != "palo_alto" {
 		result, err := s.Session.Apply(ctx, connector.ConfigSet{Lines: lines, OnError: connector.StopOnError})
-		ack = deploy.Ack{Accepted: len(result.Lines) - result.Rejected, Committed: err == nil && result.Commit != nil && result.Saved}
+		ack = deploy.Ack{Accepted: result.Accepted(), Committed: result.Commit != nil && result.Saved && result.Deadline.IsZero()}
+		return ack, err
+	}
+	if len(s.locks) == 0 {
+		return ack, errors.New("deploy: candidate lock preflight required")
+	}
+	if err := s.PreflightSharedCommit(ctx, lines); err != nil {
+		return ack, err
+	}
+	lock := s.locks[0]
+	s.locks = s.locks[1:]
+	err := lock.withCandidate(ctx, s.Session, s.observed, s.Device().Version, func() error {
+		rec, err := s.CommitShared(ctx, lines)
+		ack.Committed = rec.Evidence == "commit_ok"
 		return err
-	}
-	var err error
-	if s.Driver().Platform() == "palo_alto" {
-		err = withCandidate(ctx, s.Session, s.observed, s.Device().Version, apply)
-	} else {
-		err = apply()
-	}
+	})
 	return ack, err
 }
 

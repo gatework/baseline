@@ -328,6 +328,9 @@ func (s *stageSession) reconcilePersistence(ctx context.Context, digest evidence
 	if committed || !known {
 		return probeErr
 	}
+	if err := s.native.PreflightStages(ctx, nil); err != nil {
+		return s.stop("native save preflight denied")
+	}
 	s.receipt.Problem = ""
 	return s.Save(ctx)
 }
@@ -355,13 +358,18 @@ func (s *stageSession) prepare(ctx context.Context, config string) error {
 	if err := s.probe(ctx, "prepare_persistence", nil); err != nil {
 		return err
 	}
+	batches := make([][]change.Command, 0, len(s.steps))
 	for _, k := range s.steps {
 		st := s.d.Actions[k.action].Stages[k.stage]
 		if st.Monitoring() && len(st.ReviewedEndpoints()) == 0 {
 			return s.stop("monitoring endpoint attributes missing; regenerate the reviewed plan")
 		}
-		if _, err := resolveCommands(ctx, s.resolve, st.Commands); err != nil {
+		lines, err := resolveCommands(ctx, s.resolve, st.Commands)
+		if err != nil {
 			return s.stop("secret reference unavailable or invalid")
+		}
+		if len(lines) != 0 {
+			batches = append(batches, lines)
 		}
 		if st.Name == "add_monitoring_credential" {
 			if err := s.checkCommunity(ctx, k, config, communityBefore); err != nil {
@@ -372,7 +380,10 @@ func (s *stageSession) prepare(ctx context.Context, config string) error {
 			return err
 		}
 	}
-	return nil
+	if err := s.native.PreflightStages(ctx, batches); err != nil {
+		return s.stop("native batch preflight denied")
+	}
+	return ctx.Err()
 }
 
 func (s *stageSession) finish(ctx context.Context) error {
