@@ -24,7 +24,7 @@ type onlineOptions struct {
 
 func (o *onlineOptions) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&o.inventory, "inventory", "", "采集目标清单 YAML 文件")
-	cmd.Flags().StringVar(&o.backupDir, "collection-dir", "", "备份根目录，每次创建独立批次")
+	cmd.Flags().StringVar(&o.backupDir, "collection-dir", "", "旧版备份目录选项，采集批次由当前环境管理")
 }
 
 func (a *app) progressOutput(cmd *cobra.Command) io.Writer {
@@ -35,6 +35,9 @@ func (a *app) progressOutput(cmd *cobra.Command) io.Writer {
 }
 
 func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, progress *onlineProgress) (*bootstrap.App, bootstrap.Collection, error) {
+	if a.runtimeEnv().Managed() && cmd.Flags().Changed("collection-dir") {
+		return nil, bootstrap.Collection{}, usageError("--collection-dir 已停用，请用 netops settings paths --module baseline 查看采集目录")
+	}
 	c, err := a.inspectionSettings(cmd.Context())
 	if err != nil {
 		return nil, bootstrap.Collection{}, err
@@ -76,7 +79,7 @@ func (a *app) collectCmd() *cobra.Command {
 			return err
 		}
 		if cmd.Flags().Changed("snapshot") {
-			return usageError("collect 使用 --collection-dir 指定备份根目录")
+			return usageError("collect 需要在线采集，不能同时指定 --snapshot")
 		}
 		sel, err := ncli.DeviceSelector(cmd)
 		if err != nil {

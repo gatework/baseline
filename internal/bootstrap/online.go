@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -46,9 +47,24 @@ type CollectionEvents struct {
 	Finished func(device.Device, bool)
 }
 
+// BindCollections separates the public view from immutable attempts.
+func (c *Config) BindCollections(paths nboot.ModulePaths) {
+	c.BackupDir = paths.Collections()
+	c.batchesDir = paths.Batches()
+	c.Source = store.LatestDir(c.BackupDir)
+}
+
+// Batches is the directory scanned for the newest terminal attempt.
+func (c *Config) Batches() string {
+	return cmp.Or(c.batchesDir, c.BackupDir)
+}
+
 // Collect wires the SSH running-config reader and builds a new offline check application.
 func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Environment, envFile string, disabled bool, sel device.Selector, now time.Time, events CollectionEvents) (*App, Collection, error) {
-	if root := env.DataRoot(); root != "" {
+	if env.Managed() {
+		c.BindCollections(env.Paths(env.EnvironmentName(profile)))
+	}
+	if root := env.DatabaseTarget(env.EnvironmentName(profile)); root != "" {
 		wallStart := time.Now()
 		events.publish = func(end context.Context, dir string) (string, error) {
 			return environment.PublishBackup(end, root, env.EnvironmentName(profile), "baseline", dir, now, now.Add(time.Since(wallStart)))
@@ -144,7 +160,7 @@ type batchRead struct {
 func collect(ctx context.Context, c Config, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (archive.ReadResult, error)) (*App, Collection, error) {
 	var prior *backup.Directory
 	if c.MaxAge > 0 {
-		path, err := backup.LatestAttempt(ctx, c.BackupDir)
+		path, err := backup.LatestAttempt(ctx, c.Batches())
 		if err == nil {
 			prior, err = backup.Open(ctx, path)
 		}
@@ -167,6 +183,9 @@ func collect(ctx context.Context, c Config, sel device.Selector, now time.Time, 
 
 // EnvironmentCollectionDir isolates the latest batch for each named environment.
 func EnvironmentCollectionDir(env nboot.Env, root, name string) string {
+	if env.Managed() {
+		return env.Paths(name).Collections()
+	}
 	if root == env.ToolDir("") {
 		return env.ToolDir(name)
 	}
@@ -204,7 +223,7 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 	if err := app.Runner.ValidateDevices(ctx, targets); err != nil {
 		return nil, Collection{}, err
 	}
-	files, err := store.NewCollectionBatch(c.BackupDir, now)
+	files, err := store.NewCollectionBatch(c.Batches(), now)
 	if err != nil {
 		return nil, Collection{}, err
 	}
@@ -239,12 +258,31 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 		return nil, result, err
 	}
 	if len(result.Failed) < len(targets) {
-		result.Latest, err = files.Publish(ctx)
+		result.Latest, err = c.publishLatest(ctx, files)
 		if err != nil {
 			return nil, result, err
 		}
 	}
 	return app, result, nil
+}
+
+func (c *Config) publishLatest(ctx context.Context, files *store.CollectionBatch) (string, error) {
+	if c.batchesDir == "" {
+		return files.Publish(ctx)
+	}
+	if err := store.PublishBatchLink(ctx, c.BackupDir, "latest", files.Root()); err != nil {
+		return "", err
+	}
+	latest := store.LatestDir(c.BackupDir)
+	rel, err := os.Readlink(latest)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Join(c.BackupDir, rel) != files.Root() {
+		// A newer completed attempt already owns the view.
+		return "", nil
+	}
+	return latest, nil
 }
 
 func (obs batchRead) save(ctx context.Context, files *store.Store, d device.Device, err error) (backup.FileReceipt, error) {

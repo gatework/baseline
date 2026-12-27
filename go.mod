@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/gatework/net-connector v0.30.0
-	github.com/gatework/netops/v2 v2.1.0
+	github.com/gatework/netops/v2 v2.4.0
 	github.com/gatework/netparse v0.4.0
 	github.com/google/renameio/v2 v2.0.2
 	github.com/spf13/cobra v1.10.2
@@ -51,6 +51,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
+	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

@@ -199,7 +199,7 @@ func (s *stageSession) stop(reason string) error {
 func (s *stageSession) record(ctx context.Context) error {
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), apply.DefaultPersistTimeout)
 	defer cancel()
-	ack, err := s.files.WriteJSONLimit(persist, "runs/"+s.run+"/devices/"+store.Name(s.d.Device.ID)+".json", s.receipt, store.DefaultLimit)
+	ack, err := s.files.WriteJSONLimit(persist, deviceReceiptPath(s.files.Root(), s.run, s.d.Device.ID), s.receipt, store.DefaultLimit)
 	if err != nil || !ack.Durable {
 		return failure.Wrap(failure.CodeStorage, "deploy: device receipt not durable", err)
 	}

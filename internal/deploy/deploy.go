@@ -121,7 +121,8 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 	defer j.Close()
 	r.Run, r.Status = j.ID, "running"
 	r.initialize(p)
-	if _, err := files.WriteJSONLimit(ctx, reportPath(r.Run), r, store.DefaultLimit); err != nil {
+	path := reportPath(files.Root(), r.Run)
+	if _, err := files.WriteJSONLimit(ctx, path, r, store.DefaultLimit); err != nil {
 		r.Status, r.Failure = "incomplete", failure.CodeStorage
 		return r, failure.Wrap(failure.CodeStorage, "deploy: start report", err)
 	}
@@ -129,7 +130,7 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 	if err == nil && r.outstanding() {
 		err = failure.New(failure.CodeIncomplete, "deploy: plan has unresolved actions")
 	}
-	return finishReport(ctx, r, err, func(ctx context.Context, path string, value any) (store.Receipt, error) {
+	return finishReport(ctx, path, r, err, func(ctx context.Context, path string, value any) (store.Receipt, error) {
 		return files.WriteJSONLimit(ctx, path, value, store.DefaultLimit)
 	})
 }

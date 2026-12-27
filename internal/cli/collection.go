@@ -77,11 +77,13 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 	if err != nil {
 		return backup.Observations{}, err
 	}
-	if profile != nil {
+	if profile != nil && a.runtimeEnv().Managed() {
+		c.BindCollections(a.runtimeEnv().Paths(profile.Name))
+	} else if profile != nil {
 		c.BackupDir = bootstrap.EnvironmentCollectionDir(a.runtimeEnv(), c.BackupDir, profile.Name)
 	}
 	if latest || profile != nil {
-		path, err := backup.LatestAttempt(ctx, c.BackupDir)
+		path, err := backup.LatestAttempt(ctx, c.Batches())
 		switch {
 		case err == nil:
 			c.Source = path

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,7 +43,7 @@ func TestFinishReportStorageFailure(t *testing.T) {
 				}
 				return store.Receipt{Committed: tc.committed}, fault
 			}
-			got, err := finishReport(ctx, r, tc.runErr, write)
+			got, err := finishReport(ctx, reportPath("", r.Run), r, tc.runErr, write)
 			if !errors.Is(err, fault) || tc.runErr != nil && !errors.Is(err, tc.runErr) || failure.Primary(err) != failure.CodeStorage {
 				t.Fatalf("lost original errors: %v", err)
 			}
@@ -88,7 +89,7 @@ func TestShowNeedsFinalDeviceJournal(t *testing.T) {
 	r.Run = empty.ID
 	for _, status := range []string{"running", "complete"} {
 		r.Status = status
-		if _, err := files.WriteJSON(ctx, reportPath(r.Run), r); err != nil {
+		if _, err := files.WriteJSON(ctx, reportPath(files.Root(), r.Run), r); err != nil {
 			t.Fatal(err)
 		}
 		shown, err := Show(ctx, opt.StateDir, r.Run)
@@ -105,6 +106,7 @@ func TestConflictingOrMissingReceiptDoesNotConfirmExecution(t *testing.T) {
 	id := p.Devices[0].Device.ID
 	ctx := t.Context()
 	opt, ds := harness(t, p)
+	opt.StateDir = filepath.Join(t.TempDir(), "environments", "lab", "data", "changes", "baseline")
 	r, err := Run(ctx, p, opt)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +115,10 @@ func TestConflictingOrMissingReceiptDoesNotConfirmExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "runs/" + r.Run + "/devices/" + store.Name(id) + ".json"
+	if _, err := files.Read(ctx, filepath.Join("attempts", r.Run, "report.json"), store.DefaultLimit); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("attempts", r.Run, "devices", store.Name(id)+".json")
 	d := r.Devices[id]
 	d.Stages = append(d.Stages, d.Stages[0])
 	if _, err := files.WriteJSON(ctx, path, d); err != nil {

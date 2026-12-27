@@ -115,6 +115,12 @@ func (s scope) metadata(ctx context.Context, environment string) (app.Config, er
 	}
 	home, _ := os.UserHomeDir()
 	env := bootstrap.Env{App: app.Name, Home: home, Environ: bootstrap.Environ(os.Environ())}
+	if env.Managed() && env.Environ["GATEWORK_ENVIRONMENT"] == "" {
+		env.Environ["GATEWORK_ENVIRONMENT"] = environment
+		if s.bound {
+			env.Environ["GATEWORK_ENVIRONMENT"] = s.environment
+		}
+	}
 	cfg, err := app.LoadSettings(ctx, "", env.Environ, home, false)
 	if err != nil {
 		return app.Config{}, err

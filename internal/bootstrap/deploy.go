@@ -45,7 +45,7 @@ func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, di
 	}
 	creds, pinned := nboot.PinnedCredentials(ctx)
 	if !pinned {
-		creds, err = env.LoadCredentials(ctx, c.settingsPath, envFile, disabled)
+		creds, err = env.LoadCredentials(ctx, c.settingsPath, envFile, env.SkipCredentialDiscovery(disabled))
 		if err != nil {
 			return out, err
 		}

@@ -36,6 +36,10 @@ func (a *app) bindSettings(c bootstrap.Config) bootstrap.Config {
 	// policy, vendor aliases, naming rules and worker defaults carry over.
 	c.Environment = a.env.OperatorEnvironment
 	c.Inventory, c.SSH.Port, c.SSH.KnownHosts = "", 0, ""
+	if layout.Managed() {
+		c.BindCollections(layout.Paths(c.Environment))
+		return c
+	}
 	c.BackupDir = layout.ToolDir("")
 	c.Source = store.LatestDir(layout.ToolDir(c.Environment))
 	return c

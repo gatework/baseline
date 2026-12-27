@@ -33,7 +33,11 @@ import (
 )
 
 func (a *app) remediationState() string {
-	if base := a.runtimeEnv().ToolDir(a.stateEnvironment); base != "" {
+	layout := a.runtimeEnv()
+	if layout.Managed() {
+		return layout.Paths(a.stateEnvironment).Changes()
+	}
+	if base := layout.ToolDir(a.stateEnvironment); base != "" {
 		return filepath.Join(base, "remediation")
 	}
 	return ""
@@ -243,7 +247,7 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if err := repairfile.Write(cmd.Context(), o.output, a.remediationState(), p); err != nil {
 		return runError(err)
 	}
-	if err := envindex.IndexChange(cmd.Context(), a.runtimeEnv().DataRoot(), environment, "baseline", p.Digest, "", ""); err != nil {
+	if err := envindex.IndexChange(cmd.Context(), a.runtimeEnv().DatabaseTarget(environment), environment, "baseline", p.Digest, "", ""); err != nil {
 		return runError(err)
 	}
 	return a.repairSummary(cmd, p, o.output, binding)
@@ -393,7 +397,7 @@ func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm
 func (a *app) finishRepair(cmd *cobra.Command, environment string, result deploy.Report, err error) error {
 	if result.Run != "" {
 		persist, cancel := context.WithTimeout(context.WithoutCancel(cmd.Context()), apply.DefaultPersistTimeout)
-		err = errors.Join(err, envindex.IndexChange(persist, a.runtimeEnv().DataRoot(), environment, "baseline", result.Plan, result.Run, result.Status))
+		err = errors.Join(err, envindex.IndexChange(persist, a.runtimeEnv().DatabaseTarget(environment), environment, "baseline", result.Plan, result.Run, result.Status))
 		cancel()
 	}
 	if a.json {

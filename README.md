@@ -1,6 +1,14 @@
 # baseline
 
-升级前先读[NetOps v2 迁移步骤](docs/migration-v2.md)。旧库封存，正式复查和整改使用新证据。
+## Gatework 目录布局 v3
+
+默认根目录为 `~/.gatework`，主配置为 `gatework.yml`，可用绝对路径 `GATEWORK_HOME` 更换整个根目录。首次安装可执行 `netops settings init --environment lab`。已有旧版配置时，先停写并核对未决执行，运行 `netops settings migrate --from-config ~/.gatework --dry-run --json` 预览，单独归档旧目录后再全新初始化。历史只用原工具只读查阅，凭据单独交付，缓存重新采集。
+
+以下路径相对 `environments/<环境>/`。共享配置在 `config/environment.yml`，本模块设置在 `config/baseline.yml`。选择环境使用 `--environment lab` 或 `GATEWORK_ENVIRONMENT=lab`。设置文件及其策略、清单等引用须保留在当前环境的 `config/`。相对路径按所在文件解析，私密凭据另存 `secrets/`。
+
+执行 `netops settings paths --module baseline --environment lab --json` 核对位置。可选诊断日志保存到 `logs/baseline/`，与业务证据分开保留。变更计划保存在 `data/changes/baseline/plans/`，执行摘要与附件保存在 `data/changes/baseline/attempts/<执行 ID>/`。
+
+[NetOps v2 迁移步骤](docs/migration-v2.md)仅供查阅历史版本。正式复查和整改使用新证据。
 
 多厂商网络设备配置基线检查。把每台设备的配置提取成厂商无关的**管理面模型**，再按**可分层、可例外、可自举**的策略检查：
 
@@ -12,14 +20,16 @@
 
 ## 快速开始
 
-本版本使用 netops/v2 v2.1.0 和 net-connector v0.30.0。在仓库根目录运行以下示例，需要 Go、make 和 jq。请用 `go version` 确认 Go 版本至少为 1.27。示例把三台设备的合成备份导入独立的临时环境，后续命令使用同一份快照。
+在仓库根目录运行以下示例，需要 Go、make 和 jq。请用 `go version` 确认 Go 版本至少为 1.27。示例把三台设备的合成备份导入独立的临时环境，后续命令使用同一份快照。
 
 ```sh
-make build GOWORK=off
+go build -o bin/baseline ./cmd/baseline
 demo=$(mktemp -d)
-mkdir -p "$demo/.gatework/environments"
-cp examples/lab-inventory.yml "$demo/.gatework/environments/"
-printf 'inventory: lab-inventory.yml\n' > "$demo/.gatework/environments/lab.yml"
+umask 077
+mkdir -p "$demo/.gatework/environments/lab/config"
+printf 'layout_version: 3\n' > "$demo/.gatework/gatework.yml"
+cp examples/lab-inventory.yml "$demo/.gatework/environments/lab/config/"
+printf 'inventory: lab-inventory.yml\n' > "$demo/.gatework/environments/lab/config/environment.yml"
 baseline_lab() {
   env -i PATH="$PATH" HOME="$demo" "$PWD/bin/baseline" --no-settings "$@"
 }
@@ -33,7 +43,7 @@ baseline_lab explain ntp.servers --environment lab --snapshot "$snapshot" --offl
 
 清单中的 `192.0.2.99` 刻意缺少备份。去掉导入命令的 `--exclude 192.0.2.99` 可演练部分缺失，导入会保留回执、返回快照 ID 并以 1 退出。后续常规用法假定已将 `bin` 加入 PATH 并配置了对应环境。
 
-配置文件按 `$BASELINE_CONFIG` → `./baseline.yml` → `~/.gatework/baseline.yml` 查找（gatework 各工具统一布局，见 netops `bootstrap`）。`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里。`--settings` 选择正式设置文件。`-p` 或 `--policy` 仅用于离线试算和查看候选规则。试算报告带有 `policy_basis=trial` 和策略摘要，不能用于整改或正式复验。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
+`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里。`--settings` 选择正式设置文件。`-p` 或 `--policy` 仅用于离线试算和查看候选规则。试算报告带有 `policy_basis=trial` 和策略摘要，不能用于整改或正式复验。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
 
 数据源是配置备份目录：`plan.json`（含 host/name/vendor/backup_filename）加 `<名称>-<IP>.txt`；没有 `plan.json` 时按文件名扫描并按内容识别厂商。
 
@@ -51,7 +61,7 @@ baseline check --select site=LAB1 --export LAB1-基线.xlsx
 baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
 ```
 
-`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。默认采集入口位于 `$GATEWORK_DATA_HOME/environments/NAME/tools/baseline/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
+`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。默认采集入口位于 `$GATEWORK_HOME/environments/NAME/data/collections/baseline/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
 
 使用 `baseline cache import DIR --environment NAME --dry-run` 预览所选设备的归档更新。去掉 `--dry-run` 会导入目录中的配置备份或运行回显。`baseline cache status --environment NAME` 显示同一选区的缓存覆盖和最近采集状态。加 `--collection` 查看配置采集回执，加 `--snapshot ID` 查看固定成员及可用配置数。运行态成员的 `not_in_source` 表示导入时缺席，`configuration_missing` 表示已导入的回显中缺少完整配置命令。两种情况都计入缺失。
 
@@ -149,11 +159,11 @@ PAN-OS 自动整改仅面向已登记的单系统版本。每个阶段都要核�
 
 ## 工具设置
 
-设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v0.26.0/docs/cli-contract.md)。
+设备选择、缓存与快照、输出格式和退出码遵循[网络运维 CLI 契约](https://github.com/gatework/netops/blob/v2.4.0/docs/cli-contract.md)。
 
 `baseline settings show --json` 显示配置来源和路径。用 `baseline settings validate FILE` 检查 YAML 字段及类型。
 
-`baseline settings import FILE --dry-run` 预览默认位置；去掉 `--dry-run` 后，命令在 `~/.gatework/baseline.yml` 建立指向源文件的符号链接。源文件须保留在原处，重复导入同一文件可直接成功，替换已有配置需要 `--replace`。
+`baseline settings import FILE --dry-run` 预览目标，去掉 `--dry-run` 后原子复制到环境的 `config/baseline.yml`。请先准备引用的策略文件。覆盖已有设置需要 `--replace`。
 
 ## 在线采集、备份和检查
 
@@ -166,12 +176,12 @@ devices:
   - {name: LAB2-LEF01, mgmt: 192.0.2.21, platform: cisco_nxos, role: leaf}
 ```
 
-准备设备 SSH 主机密钥（~/.ssh/known_hosts）和登录凭据。共享凭据使用
+准备设备 SSH 主机密钥（config/known_hosts）和登录凭据。共享凭据使用
 NC_DEVICE_USERNAME、NC_DEVICE_PASSWORD，也支持按平台设置。可使用进程环境，
-或在设置文件旁放置权限为 0600 的 .env。
+或在环境配置中用 `env_file: ../secrets/devices.env` 引用 0600 凭据文件。
 
 ```sh
-baseline check --collect --inventory devices.yml --collection-dir ./backups
+baseline check --collect --inventory devices.yml
 # 在 baseline.yml 配置 inventory 和 policy 后
 baseline check --collect
 # 仅采集选中设备，稍后离线重放
@@ -184,7 +194,7 @@ baseline check
 
 在线检查先按选择器筛选设备，再通过 SSH 读取运行配置。每次生成一个私有批次目录，
 原始配置按 `hostname-IP.txt` 命名，缺少主机名时使用 `config-IP.txt`。批次还写入设备清单、plan.json 和含 SHA-256 的 summary.json。备份可能含凭据。
-默认环境的采集入口是 `~/.local/share/gatework/environments/default/tools/baseline/latest`。`baseline check` 从这里读取最近一次已结束且取得配置的采集。目录中的设备范围与该次选择器一致。取消或整批失败会保留上次入口，部分失败的批次保留逐设备回执。用 `GATEWORK_COLLECTIONS_DIR` 更改公共根目录，或用 `--snapshot ID` 复核导入的备份。进度写到 stderr。
+环境采集批次位于 `data/collections/baseline/batches/`。相邻的 `latest` 通过相对链接指向最近一次取得配置的批次。取消或整批失败会保留原入口，备份状态仍报告最新失败尝试。移除旧版 `backup_dir` 和 `--collection-dir`。整改证据在 `data/changes/baseline/`，包含私有计划、签发证明及执行回执。
 JSON 报告的 `result.collection.path` 指向本次独立批次，可用于日后重放。部分设备失败时仍检查成功设备并返回退出码 1。
 
 在线运行期间按 Ctrl+C，终端用一行汇总当前阶段成功、执行中断、未开始和此前失败的设备数量。程序收尾后以 130 退出；已保存的配置可从本批目录离线读取。

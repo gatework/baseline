@@ -26,9 +26,12 @@ func (s *stageSession) recovery(ctx context.Context) error {
 	if s.pending.Plan == s.plan && s.pending.Run != "" {
 		origin = s.pending.Run
 	}
+	if origin == "" {
+		return nil
+	}
 	s.receipt.PreviousRun = origin
 	var prev DeviceReceipt
-	path := "runs/" + origin + "/devices/" + store.Name(s.d.Device.ID) + ".json"
+	path := deviceReceiptPath(s.files.Root(), origin, s.d.Device.ID)
 	err := s.files.ReadJSON(ctx, path, 0, &prev)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil

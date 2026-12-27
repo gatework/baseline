@@ -415,3 +415,58 @@ func TestInspectionSettingsFrozenWithoutSnapshot(t *testing.T) {
 		t.Fatal("settings cache escaped invocation")
 	}
 }
+
+func TestManagedLinkedSettingsUseRequestEnvironment(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GATEWORK_HOME", root)
+	t.Setenv("GATEWORK_ENVIRONMENT", "")
+	dir := filepath.Join(root, "environments", "lab", "config")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for file, body := range map[string]string{
+		"environment.yml": "inventory: inventory.yml\n",
+		"inventory.yml":   "devices: [{id: ac, mgmt: 192.0.2.1, platform: h3c_wireless}]\n",
+		"baseline.yml":    "parallel: 2\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bound := range []string{"", "lab"} {
+		var out, diag bytes.Buffer
+		args := []string{"settings", "show", "--environment=lab", "--json"}
+		code := RunOperatorEnvironment(t.Context(), bound, args, &out, &diag)
+		var doc struct{ Result struct{ Path string } }
+		if code != 0 || json.Unmarshal(out.Bytes(), &doc) != nil || doc.Result.Path != filepath.Join(dir, "baseline.yml") {
+			t.Fatalf("bound %q selected %q, exit %d: %s %s", bound, doc.Result.Path, code, &out, &diag)
+		}
+	}
+	if os.Getenv("GATEWORK_ENVIRONMENT") != "" {
+		t.Fatal("operation changed process environment")
+	}
+}
+
+func TestManagedWorkbookUsesPrivateStaging(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	a := app{env: Env{Environ: map[string]string{"GATEWORK_HOME": root}}}
+	path := filepath.Join(t.TempDir(), "report.xlsx")
+	if err := a.exportWorkbook(t.Context(), path, report.Report{}); err != nil {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(root, "environments", "default", "run", "baseline", "tmp")
+	files, err := os.ReadDir(staging)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("staging: %v %v", files, err)
+	}
+	if err := os.Remove(staging); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), staging); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.exportWorkbook(t.Context(), path, report.Report{}); err == nil {
+		t.Fatal("accepted a linked staging directory")
+	}
+}

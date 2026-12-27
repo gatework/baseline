@@ -41,10 +41,8 @@ import (
 // Name is the tool name in the shared gatework layout.
 const Name = "baseline"
 
-// Config is the tool configuration file baseline.yml, found as
-// $BASELINE_CONFIG, ./baseline.yml, then ~/.gatework/baseline.yml. Relative
-// paths resolve against the file's directory, "~" against the home
-// directory.
+// Config holds the resolved baseline.yml of the selected environment.
+// Relative references are resolved against the document directory.
 type Config struct {
 	Logger     *slog.Logger `yaml:"-"`
 	NoSettings bool         `yaml:"-"`
@@ -67,6 +65,7 @@ type Config struct {
 		KnownHosts string `yaml:"known_hosts,omitempty"`
 	} `yaml:"ssh,omitempty"`
 	settingsPath string
+	batchesDir   string
 	// Policy is the baseline policy: a file path, or the policy document
 	// itself written inline under the key.
 	Policy Policy `yaml:"policy,omitempty"`
@@ -167,9 +166,25 @@ func ParseSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) (Config
 	c.settingsPath = document.Path
 	c.SSH.KnownHosts = nbootstrap.ResolvePath(c.SSH.KnownHosts, dir, home)
 	c.Inventory = nbootstrap.ResolvePath(c.Inventory, dir, home)
-	c.BackupDir = cmp.Or(nbootstrap.ResolvePath(c.BackupDir, dir, home), env.CollectionDir())
-	c.Source = cmp.Or(nbootstrap.ResolvePath(c.Source, dir, home), store.LatestDir(c.BackupDir))
 	c.Policy.Path = nbootstrap.ResolvePath(c.Policy.Path, dir, home)
+	if env.Managed() {
+		if c.BackupDir != "" || c.Environment != "" {
+			return Config{}, fmt.Errorf("%w: remove backup_dir and environment, use netops settings paths --module baseline", nbootstrap.ErrConfig)
+		}
+		c.SSH.KnownHosts, err = env.ManagedKnownHosts(c.SSH.KnownHosts)
+		if err != nil {
+			return Config{}, err
+		}
+		for _, path := range []string{c.Policy.Path, c.Inventory} {
+			if err := env.CheckConfigPath(path); err != nil {
+				return Config{}, err
+			}
+		}
+		c.BindCollections(env.Paths(""))
+	} else {
+		c.BackupDir = cmp.Or(nbootstrap.ResolvePath(c.BackupDir, dir, home), env.CollectionDir())
+		c.Source = cmp.Or(nbootstrap.ResolvePath(c.Source, dir, home), store.LatestDir(c.BackupDir))
+	}
 	return c, nil
 }
 

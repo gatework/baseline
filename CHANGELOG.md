@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## v0.21.0（2026-12-27）
+
+- 按环境隔离采集批次、固定快照和整改记录。工作簿暂存归入模块运行目录。
+- 固定证据和最新尝试分别读取，配置、凭据及 SSH 信任文件遵循环境边界。
+
+**目录切换要求**：默认根为 `~/.gatework`，可通过 `GATEWORK_HOME` 选择全新绝对路径。先停止旧写入者并保留只读副本。用新版 NetOps CLI 执行 `netops settings migrate --from-config DIR --dry-run --json` 预览配置。重新部署凭据并重建缓存，旧记录只用原工具查看。参阅[布局和迁移步骤](https://github.com/gatework/netops/blob/v2.4.0/docs/layout-v3.md)。
+
 ## v0.20.0（2026-12-26）
 
 - 迁入 NetOps v2。统一 JSON、只读证据和复查入口，严格校验报告版本与重复字段。

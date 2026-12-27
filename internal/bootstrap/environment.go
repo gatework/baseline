@@ -129,7 +129,7 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboo
 func environmentPort(c Config, env nboot.Env, profile nboot.Environment) ops.Dialer {
 	target := recording.Target{Root: env.DataRoot(), Home: env.Home, Module: Name, Environment: profile.Name}
 	return ncboot.EnvironmentPort(env, profile, ncboot.WithLogger(c.Logger),
-		ncboot.WithCredentialSettings(c.settingsPath, c.NoSettings), ncboot.WithRecorderProvider(target.Recorder))
+		ncboot.WithCredentialSettings(c.settingsPath, env.SkipCredentialDiscovery(c.NoSettings)), ncboot.WithRecorderProvider(target.Recorder))
 }
 
 // Deployments retain only native receipts, even when normal inspection

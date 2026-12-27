@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/gatework/netops/v2/apply"
@@ -28,6 +29,7 @@ func TestLostACKDoesNotAdoptUnboundReadback(t *testing.T) {
 	t.Parallel()
 	p := oneDevicePlan()
 	opt, ds := harness(t, p)
+	opt.StateDir = filepath.Join(t.TempDir(), "environments", "lab", "data", "changes", "baseline")
 	id := p.Devices[0].Device.ID
 	d := ds[id]
 	opt.Open.Open = func(ctx context.Context, _ device.Device, fn func(context.Context, Session) error) (error, error) {
@@ -97,7 +99,7 @@ func TestHistoricalPlanIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := Report{Operation: "apply", Run: attempt.ID, Plan: p.Digest, Status: "incomplete"}
-	if _, err := files.WriteJSON(ctx, reportPath(old.Run), old); err != nil {
+	if _, err := files.WriteJSON(ctx, reportPath(files.Root(), old.Run), old); err != nil {
 		t.Fatal(err)
 	}
 	d := ds[p.Devices[0].Device.ID]
