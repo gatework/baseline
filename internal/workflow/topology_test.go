@@ -9,9 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/config"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
@@ -31,6 +34,7 @@ type topologyDevice struct {
 	role           baseline.WiredRole
 	ports          []baseline.Interface
 	missing        bool
+	customize      func(*report.Source)
 	reads          atomic.Int32
 	live           atomic.Int32
 }
@@ -45,7 +49,10 @@ func (s *topologySource) Scan(context.Context) ([]workflow.Target, error) {
 	var targets []workflow.Target
 	for i, row := range s.rows {
 		d := device.Device{Mgmt: netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)}), Name: row.name}.Normalize()
-		src := report.Source{Status: backup.StatusAvailable}
+		src := report.Source{Status: backup.StatusAvailable, CapturedAt: time.Unix(1000, 0).UTC(), Origin: cache.SourceStored, Identity: cache.IdentityMatched}
+		if row.customize != nil {
+			row.customize(&src)
+		}
 		if row.missing {
 			src.Status = backup.StatusMissing
 		}
@@ -73,6 +80,57 @@ type topologyExtractor struct {
 func (e topologyExtractor) Extract(_ context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc, Hostname: e.row.hostname, NAC: baseline.NAC{Wired: e.row.role}, Interfaces: slices.Clone(e.row.ports)}
 	return baseline.NewTally(d.ID, "fake", e.Facets()...).Result(p), nil
+}
+
+func TestGuardChecksFinalSelectionBeforeReading(t *testing.T) {
+	t.Parallel()
+	src := &topologySource{rows: []*topologyDevice{{name: "A-SW01"}, {name: "A-SW02"}}}
+	catalog, err := check.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := policy.Decode([]byte("layers: [{name: default}]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := workflow.New(src, src, pol, catalog, workflow.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel, err := device.ParseSelector("192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := errors.New("target identity changed")
+	ctx := collection.WithTargetGuard(t.Context(), func(ds []device.Device) error {
+		if len(ds) != 1 || ds[0].Name != "A-SW01" {
+			t.Fatalf("guard saw unfiltered inventory: %+v", ds)
+		}
+		return denied
+	})
+	if _, err := r.Extract(ctx, sel); !errors.Is(err, denied) {
+		t.Fatalf("extract: %v", err)
+	}
+	if _, err := r.Check(ctx, sel); !errors.Is(err, denied) {
+		t.Fatalf("check: %v", err)
+	}
+	if _, err := r.CheckDevice(ctx, device.Selector{}, "A-SW01"); !errors.Is(err, denied) {
+		t.Fatalf("single device: %v", err)
+	}
+	selection, err := r.Select(ctx, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReviewEach(ctx, selection, nil, func(report.Device, *baseline.Posture, []report.Check) error {
+		return errors.New("unexpected review")
+	}); !errors.Is(err, denied) {
+		t.Fatalf("review: %v", err)
+	}
+	for _, row := range src.rows {
+		if row.reads.Load() != 0 || row.live.Load() != 0 {
+			t.Fatalf("read %s despite rejection", row.name)
+		}
+	}
 }
 
 func TestCheckReciprocalSwitchLinks(t *testing.T) {
@@ -191,4 +249,68 @@ func TestCheckReciprocalSwitchLinks(t *testing.T) {
 		}
 	}
 
+}
+
+func TestPeerEvidenceRequiresProvenanceAndCompatibleSamples(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		change    func(*report.Source)
+		confirmed bool
+	}{
+		{"five minutes", func(s *report.Source) { s.CapturedAt = s.CapturedAt.Add(5 * time.Minute) }, true},
+		{"older", func(s *report.Source) { s.CapturedAt = s.CapturedAt.Add(-5*time.Minute - time.Nanosecond) }, false},
+		{"stale", func(s *report.Source) { s.Stale = true }, false},
+		{"undated", func(s *report.Source) { s.CapturedAt = time.Time{} }, false},
+		{"fallback", func(s *report.Source) { s.Origin = cache.SourceFallback }, false},
+		{"wrong device", func(s *report.Source) { s.Identity = cache.IdentityMismatch }, false},
+		{"other snapshot", func(s *report.Source) { s.Snapshot = evidence.DigestString("prior") }, false},
+		{"other environment", func(s *report.Source) { s.Environment = "another" }, false},
+		{"failed latest attempt", func(s *report.Source) { s.Reason = "failed" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			port := func(desc string) []baseline.Interface {
+				return []baseline.Interface{{Name: "Ethernet1/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Description: desc, DescriptionLine: 5}}
+			}
+			src := &topologySource{rows: []*topologyDevice{
+				{name: "A-SW01", role: baseline.WiredSwitch, ports: port("to A-SW02 Eth1/1")},
+				{name: "A-SW02", role: baseline.WiredSwitch, ports: port("to A-SW01 Eth1/1"), customize: func(s *report.Source) { s.BatchID = "peer"; tc.change(s) }},
+			}}
+			cat, err := check.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			pol, err := policy.Decode([]byte("layers: [{name: default}]"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var link baseline.PortLink
+			r, err := workflow.New(src, src, pol, cat, workflow.Options{Observed: func(p *baseline.Posture, _ evidence.Coverage) map[assess.RuleID][]string {
+				link = p.Interfaces[0].Link
+				return nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sel, err := device.ParseSelector("192.0.2.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep, err := r.CheckRules(t.Context(), sel, []assess.RuleID{"iface.edge"}, batch.Events[report.Device]{})
+			if err != nil || len(rep.Devices) != 1 || link.Confirmed() != tc.confirmed || src.rows[1].live.Load() != 0 || src.rows[1].reads.Load() != 1 {
+				t.Fatalf("peer %+v, %v", link, err)
+			}
+			if tc.confirmed {
+				if link.PeerCapturedAt.IsZero() || !slices.Equal(rep.Devices[0].PeerCollections, []string{"peer"}) {
+					t.Fatal("peer provenance not retained")
+				}
+			} else if link.Kind != baseline.LinkHint || len(rep.Devices[0].PeerCollections) != 0 || link.PeerEvidence != nil {
+				t.Fatalf("invalid corroboration %+v", link)
+			}
+			if _, err := r.CheckRules(t.Context(), sel, []assess.RuleID{"ntp.servers"}, batch.Events[report.Device]{}); err != nil || src.rows[1].reads.Load() != 1 {
+				t.Fatalf("unrelated rule consulted peer %v", err)
+			}
+		})
+	}
 }

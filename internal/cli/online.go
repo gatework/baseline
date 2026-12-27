@@ -19,10 +19,15 @@ import (
 
 type onlineOptions struct {
 	maxAge               time.Duration
+	all, preview         bool
+	dimensions           []string
 	inventory, backupDir string
 }
 
 func (o *onlineOptions) flags(cmd *cobra.Command) {
+	if cmd.Name() != "recheck" {
+		cmd.Flags().BoolVar(&o.all, "all", false, "明确采集清单内全部设备，可配合 --exclude")
+	}
 	cmd.Flags().StringVar(&o.inventory, "inventory", "", "采集目标清单 YAML 文件")
 	cmd.Flags().StringVar(&o.backupDir, "collection-dir", "", "旧版备份目录选项，采集批次由当前环境管理")
 }
@@ -35,6 +40,14 @@ func (a *app) progressOutput(cmd *cobra.Command) io.Writer {
 }
 
 func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, progress *onlineProgress) (*bootstrap.App, bootstrap.Collection, error) {
+	if cmd.Name() != "recheck" && (o.all && cmd.Flags().Changed("select") || !o.preview && !o.all && !cmd.Flags().Changed("select")) {
+		return nil, bootstrap.Collection{}, usageError("采集需要明确指定 --select 或 --all，二者互斥")
+	}
+	for _, dim := range o.dimensions {
+		if dim != "configuration" {
+			return nil, bootstrap.Collection{}, usageError("--dimension 仅支持 configuration")
+		}
+	}
 	if a.runtimeEnv().Managed() && cmd.Flags().Changed("collection-dir") {
 		return nil, bootstrap.Collection{}, usageError("--collection-dir 已停用，请用 netops settings paths --module baseline 查看采集目录")
 	}
@@ -65,8 +78,10 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 			c.BackupDir = bootstrap.EnvironmentCollectionDir(a.runtimeEnv(), c.BackupDir, profile.Name)
 		}
 	}
-	app, result, err := bootstrap.Collect(cmd.Context(), c, a.runtimeEnv(), profile, a.envFile, a.noSettings, sel, a.env.Now(), progress.collectionEvents())
-	if result.ID != "" {
+	events := progress.collectionEvents()
+	events.Preview = o.preview
+	app, result, err := bootstrap.Collect(cmd.Context(), c, a.runtimeEnv(), profile, a.envFile, a.noSettings, sel, a.env.Now(), events)
+	if result.ID != "" || o.preview {
 		result.Environment = a.runtimeEnv().EnvironmentName(profile)
 	}
 	return app, result, err
@@ -75,6 +90,9 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 func (a *app) collectCmd() *cobra.Command {
 	var o onlineOptions
 	cmd := &cobra.Command{Use: "collect", Short: "采集当前运行配置并保存为离线备份", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if o.preview {
+			ncli.SetResultSchema(cmd, "baseline.collect.preview.v1")
+		}
 		if err := ncli.ValidateCollection(true, o.maxAge); err != nil {
 			return err
 		}
@@ -88,31 +106,11 @@ func (a *app) collectCmd() *cobra.Command {
 		progress := newOnlineProgress(cmd.Context(), a.progressOutput(cmd), a.env.Environ["TERM"] == "dumb")
 		_, result, err := a.collect(cmd, o, sel, progress)
 		progress.Close()
-		printCollectionFailures(cmd, result)
-		if a.json && errors.Is(err, inventory.ErrNoTargets) {
-			if err := writeResult(cmd, result); err != nil {
-				return err
-			}
-			return errIncomplete
-		}
-		if err != nil {
-			return err
-		}
-		if a.json {
-			if err := writeResult(cmd, result); err != nil {
-				return err
-			}
-		} else {
-			if _, err := fmt.Fprintln(cmd.OutOrStdout(), sanitize(cmp.Or(result.Latest, result.Path))); err != nil {
-				return runError(err)
-			}
-		}
-		if len(result.Failed) > 0 {
-			return errIncomplete
-		}
-		return nil
+		return a.finishCollection(cmd, o.preview, result, err)
 	}}
 	o.flags(cmd)
+	cmd.Flags().BoolVar(&o.preview, "dry-run", false, "只解析目标与采集范围，不连接设备也不写入批次")
+	cmd.Flags().StringArrayVar(&o.dimensions, "dimension", nil, "采集维度 configuration")
 	ncli.CollectionFlags(cmd.Flags(), nil, &o.maxAge)
 	return cmd
 }
@@ -124,6 +122,9 @@ func (a *app) checkSource(cmd *cobra.Command, opts onlineOptions, sel device.Sel
 		}
 		app, result, err := a.collect(cmd, opts, sel, progress)
 		return app, &result, err
+	}
+	if opts.all {
+		return nil, nil, usageError("--all 仅用于采集")
 	}
 	if cmd.Flags().Changed("inventory") || cmd.Flags().Changed("collection-dir") {
 		return nil, nil, usageError("--inventory 和 --collection-dir 用于 --collect 模式")
@@ -139,4 +140,42 @@ func printCollectionFailures(cmd *cobra.Command, result bootstrap.Collection) {
 	for _, failure := range result.Failed {
 		fmt.Fprintf(cmd.ErrOrStderr(), "采集失败：%s\n", failure)
 	}
+}
+
+func (a *app) finishCollection(cmd *cobra.Command, preview bool, result bootstrap.Collection, err error) error {
+	printCollectionFailures(cmd, result)
+	if publication := exporting(cmd.Context()); publication != nil && result.ID != "" {
+		if err == nil {
+			err = a.protect(cmd.Context(), result.Environment, "baseline-export", result.ID, []string{result.ID})
+		}
+		if err != nil {
+			publication.Blocked = true
+			result.Export = "hold_failed"
+		}
+	}
+	if err != nil && result.ID == "" && !(a.json && errors.Is(err, inventory.ErrNoTargets)) {
+		return err
+	}
+	switch {
+	case a.json:
+		if e := writeResult(cmd, result); e != nil {
+			return e
+		}
+	case err != nil:
+		fmt.Fprintln(cmd.ErrOrStderr(), "已保存批次", result.ID)
+	case preview:
+		for _, d := range result.Targets {
+			if _, e := fmt.Fprintln(cmd.OutOrStdout(), sanitize(d.ID), d.Mgmt, "configuration"); e != nil {
+				return runError(e)
+			}
+		}
+	default:
+		if _, e := fmt.Fprintln(cmd.OutOrStdout(), sanitize(cmp.Or(result.Latest, result.Path))); e != nil {
+			return runError(e)
+		}
+	}
+	if err != nil || len(result.Failed) > 0 {
+		return errIncomplete
+	}
+	return nil
 }

@@ -99,6 +99,10 @@ func BuildStream(ctx context.Context, saved *report.Report, targets Targets, ren
 		}
 		mu.Lock()
 		plan.Devices = append(plan.Devices, dp)
+		if d.Source.BatchID != "" {
+			plan.Collections = append(plan.Collections, d.Source.BatchID)
+		}
+		plan.Collections = append(plan.Collections, d.PeerCollections...)
 		mu.Unlock()
 		return nil
 	})
@@ -114,6 +118,8 @@ func BuildStream(ctx context.Context, saved *report.Report, targets Targets, ren
 	if err := validateTargets(targets, plan.Devices, index.decl); err != nil {
 		return Plan{}, err
 	}
+	slices.Sort(plan.Collections)
+	plan.Collections = slices.Compact(plan.Collections)
 	slices.SortFunc(plan.Devices, func(a, b DevicePlan) int { return cmp.Compare(a.Device.ID, b.Device.ID) })
 	waves, err := schedule(plan.Devices)
 	if err != nil {

@@ -112,19 +112,10 @@ func (a *app) check(cmd *cobra.Command, o checkOptions) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "采集目录：%s\n", sanitize(cmp.Or(r.Collection.Latest, r.Collection.Path)))
 	}
 	if err != nil {
-		return err
+		return a.committedFailure(cmd, r, err)
 	}
-	if err := a.recordAssessment(cmd.Context(), r); err != nil {
-		return err
-	}
-	r.Summary = r.Report.Summary()
-	if o.excel != "" {
-		if err := a.exportWorkbook(cmd.Context(), o.excel, r.Report); err != nil {
-			return fmt.Errorf("%w：写入 Excel %q 失败：%w", errRuntime, o.excel, err)
-		}
-		if !a.quiet {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Excel 报告已保存到 %s\n", sanitize(o.excel))
-		}
+	if err := a.publishCheck(cmd, o, &r); err != nil {
+		return a.committedFailure(cmd, r, err)
 	}
 	targets := make([]receipt, 0, len(r.Devices))
 	for _, d := range r.Devices {
@@ -145,6 +136,24 @@ func (a *app) check(cmd *cobra.Command, o checkOptions) error {
 		return errFindings
 	}
 	return nil
+}
+
+func (a *app) committedFailure(cmd *cobra.Command, r checkResult, err error) error {
+	if linked := exporting(cmd.Context()); linked != nil {
+		linked.Blocked = true
+	}
+	if r.Collection == nil || r.Collection.ID == "" {
+		return err
+	}
+	if a.json {
+		r.Summary = r.Report.Summary()
+		if e := writeResult(cmd, r); e != nil {
+			return e
+		}
+	} else {
+		fmt.Fprintln(cmd.ErrOrStderr(), "已保存批次", r.Collection.ID, sanitize(err.Error()))
+	}
+	return errIncomplete
 }
 
 func (a *app) checkIDs(ctx context.Context, o checkOptions) ([]assess.RuleID, error) {
@@ -188,6 +197,11 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 	result.Report, err = app.Runner.CheckSelection(cmd.Context(), selection, ids, events)
 	if err != nil {
 		return result, err
+	}
+	if collected != nil && collected.ID != "" {
+		for i := range result.Devices {
+			result.Devices[i].Source.BatchID = collected.ID
+		}
 	}
 	if len(result.Devices) > 0 {
 		result.Environment = result.Devices[0].Source.Environment
@@ -249,4 +263,47 @@ func (a *app) exportWorkbook(ctx context.Context, path string, rep report.Report
 		}
 	}
 	return workbook.WriteWithTempDir(ctx, path, dir, rep)
+}
+
+func (a *app) publishCheck(cmd *cobra.Command, o checkOptions, r *checkResult) error {
+	if err := a.recordAssessment(cmd.Context(), *r); err != nil {
+		if r.Collection != nil {
+			r.Collection.Assessment = "failed"
+		}
+		return err
+	}
+	if r.Collection != nil && r.Collection.ID != "" {
+		r.Collection.Assessment = "published"
+	}
+	r.Summary = r.Report.Summary()
+	linked := exporting(cmd.Context())
+	if o.excel != "" || linked != nil || cmd.Name() == "report" && o.collect {
+		if err := a.protectReport(cmd.Context(), &r.Report); err != nil {
+			if r.Collection != nil {
+				r.Collection.Export = "hold_failed"
+			}
+			return err
+		}
+	}
+	if linked != nil {
+		linked.ReportID = r.ReportID
+		if r.Collection != nil {
+			r.Collection.Path, r.Collection.Latest = "", ""
+		}
+	}
+	if o.excel != "" {
+		if err := a.exportWorkbook(cmd.Context(), o.excel, r.Report); err != nil {
+			if r.Collection != nil {
+				r.Collection.Export = "failed"
+			}
+			return fmt.Errorf("%w：写入 Excel %q 失败：%w", errRuntime, o.excel, err)
+		}
+		if r.Collection != nil {
+			r.Collection.Export = "published"
+		}
+		if !a.quiet {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Excel 报告已保存到 %s\n", sanitize(o.excel))
+		}
+	}
+	return nil
 }

@@ -44,6 +44,10 @@ func rejectedReport(code, message string) error {
 }
 
 func (b *reportBinding) check(d device.Device, environment string) error {
+	return b.checkRow(d, environment, true)
+}
+
+func (b *reportBinding) checkRow(d device.Device, environment string, selected bool) error {
 	if b.environment == "" {
 		return nil
 	}
@@ -51,14 +55,14 @@ func (b *reportBinding) check(d device.Device, environment string) error {
 		return rejectedReport("report_environment_mismatch", "报告包含其他环境的设备证据")
 	}
 	b.unknown = b.unknown || environment == ""
-	if !b.historical && !currentDevice(b.members, d) {
+	if selected && !b.historical && !currentDevice(b.members, d) {
 		return rejectedReport("report_device_mismatch", "报告设备与当前清单身份不符")
 	}
 	return nil
 }
 
 func (b *reportBinding) validate(r *report.Report) error {
-	if !b.historical && r.PolicyBasis == policyTrial {
+	if !b.historical && (r.PolicyBasis == policyTrial || r.PolicyDigest != "") {
 		return rejectedReport("trial_report_read_only", "候选策略试算仅供历史审阅")
 	}
 	if b.environment == "" {

@@ -1,6 +1,10 @@
 package baseline
 
-import "github.com/gatework/netops/v2/evidence"
+import (
+	"time"
+
+	"github.com/gatework/netops/v2/evidence"
+)
 
 // PortMode is the layer-2 role of an interface.
 type PortMode string
@@ -64,7 +68,7 @@ type Interface struct {
 // EndHost reports a port that faces end hosts: a physical access
 // or hybrid port that is up and not part of an aggregate.
 func (i Interface) EndHost() bool {
-	return !i.Link.Confirmed() && i.Kind == InterfacePhysical && (i.Mode == PortAccess || i.Mode == PortHybrid) && !i.Shutdown && !i.Member
+	return i.Link.Kind == "" && i.Kind == InterfacePhysical && (i.Mode == PortAccess || i.Mode == PortHybrid) && !i.Shutdown && !i.Member
 }
 
 // NAC is the network access control (802.1X and MAC authentication)
@@ -141,11 +145,13 @@ const (
 
 // PortLink records configuration evidence for a switch interconnect or a one-sided hint.
 type PortLink struct {
-	Kind         string              `json:"kind,omitempty"`
-	Peer         string              `json:"peer,omitempty"`
-	RemotePort   string              `json:"remote_port,omitempty"`
-	Line         int                 `json:"line,omitempty"`
-	PeerEvidence *evidence.SourceRef `json:"peer_evidence,omitempty"`
+	PeerBatchID    string              `json:"peer_collection_id,omitempty"`
+	Kind           string              `json:"kind,omitempty"`
+	Peer           string              `json:"peer,omitempty"`
+	RemotePort     string              `json:"remote_port,omitempty"`
+	Line           int                 `json:"line,omitempty"`
+	PeerEvidence   *evidence.SourceRef `json:"peer_evidence,omitempty"`
+	PeerCapturedAt time.Time           `json:"peer_captured_at,omitzero"`
 }
 
 // Interconnect evidence kinds.

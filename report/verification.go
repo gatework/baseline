@@ -17,6 +17,9 @@ import (
 
 // Source describes the selected backup and the receipt used to verify it.
 type Source struct {
+	Stale bool `json:"stale,omitempty"`
+	// BatchID identifies the immutable environment collection, never a command session.
+	BatchID     string               `json:"collection_id,omitempty"`
 	Identity    cache.IdentityStatus `json:"identity,omitempty"`
 	Snapshot    evidence.Digest      `json:"snapshot_id,omitempty"`
 	Attempt     *cache.Status        `json:"attempt,omitempty"`
@@ -34,7 +37,7 @@ type Source struct {
 // VerifiedForClosure requires a verified live identity or a pinned snapshot.
 // A configuration import proves what was stored, not a physical session.
 func (s Source) VerifiedForClosure() bool {
-	if s.Status != backup.StatusAvailable || !s.Digest.Valid() || s.Cached || s.Reason != "" || s.CapturedAt.IsZero() || s.Attempt != nil && s.Attempt.Failed() {
+	if s.Status != backup.StatusAvailable || !s.Digest.Valid() || s.Cached || s.Incomplete() || s.CapturedAt.IsZero() {
 		return false
 	}
 	switch s.Origin {
@@ -48,8 +51,44 @@ func (s Source) VerifiedForClosure() bool {
 	return false
 }
 
-func (s Source) identityIncomplete() bool {
+// Incomplete reports a known gap in a source, including failed refreshes
+// that still supplied readable history. Legacy local imports may have no
+// origin or identity. Closing a finding requires stronger positive proof.
+func (s Source) Incomplete() bool {
+	if s.Stale || s.Reason != "" || s.Attempt != nil && s.Attempt.Failed() {
+		return true
+	}
+	if s.Attempt != nil && s.Attempt.Receipt != nil {
+		r := s.Attempt.Receipt
+		if r.Failure != "" || r.CloseFailure != "" || r.StorageFailure != "" || r.Identity == cache.IdentityMismatch {
+			return true
+		}
+		if incompleteSource(r.Source) || slices.ContainsFunc(r.Dimensions, incompleteConfiguration) {
+			return true
+		}
+	}
+	if s.Status != "" && s.Status != backup.StatusAvailable || incompleteSource(s.Origin) {
+		return true
+	}
 	return (s.Identity != "" || s.Origin == cache.SourceCollected) && s.Identity != cache.IdentityMatched
+}
+
+// A summary can predate command-level failures. Ignore other dimensions
+// when assessing the configuration that supplied this report.
+func incompleteConfiguration(d cache.DimensionReceipt) bool {
+	if d.Dimension != "configuration" {
+		return false
+	}
+	if !d.Status.Complete() || d.Identity == cache.IdentityMismatch || incompleteSource(d.Source) {
+		return true
+	}
+	return slices.ContainsFunc(d.Commands, func(c cache.CommandReceipt) bool {
+		return c.Failure != "" || c.Identity == cache.IdentityMismatch || incompleteSource(c.Source)
+	})
+}
+
+func incompleteSource(s cache.Source) bool {
+	return s != "" && (!s.Available() || s == cache.SourceFallback)
 }
 
 // Verification distinguishes a known violation from an incomplete inspection.
@@ -69,7 +108,7 @@ const (
 
 func (d Device) verification(checks []Check) Verification {
 	h := d.Health(checks)
-	v := Verification{Compliance: NotApplicable, Complete: d.Error == "" && !d.Source.identityIncomplete() && h.Errors == 0 && h.MissingEvidence == 0 && h.PartialFailures == 0}
+	v := Verification{Compliance: NotApplicable, Complete: d.Error == "" && !d.Source.Incomplete() && h.Errors == 0 && h.MissingEvidence == 0 && h.PartialFailures == 0}
 	// A report may include outcomes outside the displayed check selection.
 	for _, o := range d.Rules {
 		if status := d.outcome(o); status == StatusIncomplete || status == StatusError {
@@ -247,7 +286,7 @@ func Observations(path string, checked []Device) backup.Observations {
 // RuleIncomplete reports incomplete observations for an executed check even
 // when a separate binding on the same device proves a violation.
 func (d Device) RuleIncomplete(id assess.RuleID) bool {
-	if d.Source.identityIncomplete() || slices.ContainsFunc(d.Objects[id], func(o Object) bool { return o.Status == StatusIncomplete }) {
+	if d.Source.Incomplete() || slices.ContainsFunc(d.Objects[id], func(o Object) bool { return o.Status == StatusIncomplete }) {
 		return true
 	}
 	switch id {

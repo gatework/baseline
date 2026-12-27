@@ -126,10 +126,11 @@ func decodeRecheckReport(ctx context.Context, input io.Reader, sel device.Select
 				return rejectedReport("invalid_report_device", errReport)
 			}
 			seen[row.Device.ID] = true
-			if err := scope.check(row.Device, row.Source.Environment); err != nil {
+			selected := sel.Match(row.Device)
+			if err := scope.checkRow(row.Device, row.Source.Environment, selected); err != nil {
 				return err
 			}
-			if sel.Match(row.Device) {
+			if selected {
 				*devices = append(*devices, row.review(wanted))
 			}
 		}

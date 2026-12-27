@@ -60,3 +60,43 @@ func TestPortOutcomesRequirePositiveEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestIncompleteSourcesCannotEstablishCompliance(t *testing.T) {
+	t.Parallel()
+	const id = "ntp.servers"
+	attempt := func(status evidence.Status, cmd cache.CommandReceipt) report.Source {
+		d := cache.DimensionReceipt{Dimension: "configuration", Status: status, Commands: []cache.CommandReceipt{cmd}}
+		r := cache.Receipt{Dimensions: []cache.DimensionReceipt{d}}
+		return report.Source{Attempt: &cache.Status{Receipt: &r}}
+	}
+	for _, tc := range []struct {
+		name   string
+		source report.Source
+	}{
+		{"stale", report.Source{Stale: true}},
+		{"partial configuration", attempt(evidence.StatusPartial, cache.CommandReceipt{})},
+		{"command mismatch", attempt(evidence.StatusComplete, cache.CommandReceipt{Identity: cache.IdentityMismatch})},
+		{"command failure", attempt(evidence.StatusComplete, cache.CommandReceipt{Failure: "timeout"})},
+		{"fallback", report.Source{Origin: cache.SourceFallback}},
+		{"command fallback", attempt(evidence.StatusComplete, cache.CommandReceipt{Source: cache.SourceFallback})},
+		{"receipt fallback", report.Source{Attempt: &cache.Status{Receipt: &cache.Receipt{Source: cache.SourceFallback}}}},
+		{"failed refresh", report.Source{Attempt: &cache.Status{Failure: "timeout"}}},
+		{"missing", report.Source{Status: backup.StatusMissing}},
+		{"storage failure", report.Source{Attempt: &cache.Status{Receipt: &cache.Receipt{StorageFailure: "storage"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := report.Device{Source: tc.source, Rules: []assess.RuleOutcome{{Rule: id, State: assess.RuleRan}}}
+			checks := []report.Check{{ID: id}}
+			r := report.NewWithChecks(time.Now(), checks, []report.Device{d})
+			if r.Compliant() != 0 || r.Incomplete() != 1 || r.Devices[0].Verification.Compliance != report.Unknown || d.Status(id) != report.StatusIncomplete {
+				t.Errorf("untrusted source reported as compliant: %+v", r.Devices[0].Verification)
+			}
+			d.Results = []report.Result{{Finding: assess.Finding{Rule: id}}}
+			r = report.NewWithChecks(time.Now(), checks, []report.Device{d})
+			if r.Incomplete() != 1 || r.Devices[0].Verification.Compliance != report.Noncompliant || d.Status(id) != report.StatusFail {
+				t.Errorf("known violation must remain visible with incomplete evidence: %+v", r.Devices[0].Verification)
+			}
+		})
+	}
+}

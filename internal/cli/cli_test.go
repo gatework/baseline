@@ -255,6 +255,16 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		}
 		return out.Bytes()
 	}
+	var previewCollect struct {
+		Result struct {
+			Targets    []device.Device
+			Dimensions []string
+			ID         string `json:"collection_id"`
+		}
+	}
+	if err := json.Unmarshal(execute("collect", "--dry-run", "--dimension", "configuration"), &previewCollect); err != nil || len(previewCollect.Result.Targets) != 1 || previewCollect.Result.Targets[0].ID != "north1" || len(previewCollect.Result.Dimensions) != 1 || previewCollect.Result.ID != "" {
+		t.Fatalf("previewCollect: %+v %v", previewCollect, err)
+	}
 	var checked struct {
 		Result struct {
 			report.Report
@@ -293,6 +303,27 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	var formal struct {
+		Result struct {
+			report.Report
+			Collection struct {
+				ID                      string `json:"collection_id"`
+				Publication, Assessment string
+			}
+		}
+	}
+	if err := json.Unmarshal(execute("report", "--collect", "--max-age", "5m", "--check", "nac.dot1x"), &formal); err != nil {
+		t.Fatal(err)
+	}
+	fr := formal.Result
+	if !fr.ReportID.Valid() || fr.Collection.ID == "" || fr.Collection.Publication != "committed" || fr.Collection.Assessment != "published" || len(fr.Devices) != 1 || fr.Devices[0].Source.BatchID != fr.Collection.ID {
+		t.Fatalf("formal report lost original publication %+v", fr.Collection)
+	}
+	history, err := environment.PreviewHistory(t.Context(), path, "lab", environment.Retention{Modules: []string{"baseline"}, FullDays: 7, DailyDays: 30}, time.Now())
+	if err != nil || history.Held != 1 {
+		t.Fatalf("published report not protected %+v %v", history, err)
 	}
 
 	var batch struct {

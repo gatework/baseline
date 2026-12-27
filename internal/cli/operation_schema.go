@@ -53,12 +53,14 @@ func OperationSchema(id, effect string) map[string]any {
 }
 
 type renderedReport struct {
-	Format      string `json:"format"`
-	Path        string `json:"path,omitempty"`
-	Report      string `json:"report,omitempty"`
-	Basis       string `json:"policy_basis,omitempty"`
-	Digest      string `json:"policy_sha256,omitempty"`
-	Environment string `json:"environment,omitempty"`
+	CollectionID string `json:"collection_id,omitempty"`
+	ReportID     string `json:"report_id,omitempty"`
+	Format       string `json:"format"`
+	Path         string `json:"path,omitempty"`
+	Report       string `json:"report,omitempty"`
+	Basis        string `json:"policy_basis,omitempty"`
+	Digest       string `json:"policy_sha256,omitempty"`
+	Environment  string `json:"environment,omitempty"`
 }
 
 type collectionDocument struct {

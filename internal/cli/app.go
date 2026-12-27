@@ -160,7 +160,8 @@ func (a *app) validateFlags(cmd *cobra.Command, _ []string) error {
 	if collect && a.snapshotID != "" {
 		return ncli.WithIssue(usageError("--snapshot 与 --collect 冲突"), "snapshot", "conflict")
 	}
-	if a.read.Offline && (cmd.Name() == "collect" || collect) {
+	preview, _ := cmd.Flags().GetBool("dry-run")
+	if a.read.Offline && (cmd.Name() == "collect" && !preview || collect) {
 		return fmt.Errorf("%w：--offline 不能与采集同时使用", ncli.ErrUsage)
 	}
 	return nil

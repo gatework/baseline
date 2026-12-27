@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/gatework/net-connector v0.30.0
-	github.com/gatework/netops/v2 v2.4.0
+	github.com/gatework/netops/v2 v2.5.0
 	github.com/gatework/netparse v0.4.0
 	github.com/google/renameio/v2 v2.0.2
 	github.com/spf13/cobra v1.10.2

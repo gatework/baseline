@@ -19,20 +19,21 @@ import (
 
 // RecheckReceipt is the configuration evidence for one previously open object.
 type RecheckReceipt struct {
-	Device      string          `json:"device"`
-	Rule        assess.RuleID   `json:"rule"`
-	Subject     assess.Subject  `json:"subject"`
-	Port        string          `json:"interface,omitempty"`
-	Binding     string          `json:"binding,omitempty"`
-	Before      evidence.Digest `json:"before,omitempty"`
-	After       evidence.Digest `json:"after,omitempty"`
-	State       string          `json:"state"`
-	Deviation   string          `json:"deviation,omitempty"`
-	Endpoint    string          `json:"endpoint,omitempty"`
-	Reason      string          `json:"reason,omitempty"`
-	PriorCount  int             `json:"prior_count"`
-	OpenCount   int             `json:"open_count,omitempty"`
-	WaivedCount int             `json:"waived_count,omitempty"`
+	CollectionID string          `json:"collection_id,omitempty"`
+	Device       string          `json:"device"`
+	Rule         assess.RuleID   `json:"rule"`
+	Subject      assess.Subject  `json:"subject"`
+	Port         string          `json:"interface,omitempty"`
+	Binding      string          `json:"binding,omitempty"`
+	Before       evidence.Digest `json:"before,omitempty"`
+	After        evidence.Digest `json:"after,omitempty"`
+	State        string          `json:"state"`
+	Deviation    string          `json:"deviation,omitempty"`
+	Endpoint     string          `json:"endpoint,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
+	PriorCount   int             `json:"prior_count"`
+	OpenCount    int             `json:"open_count,omitempty"`
+	WaivedCount  int             `json:"waived_count,omitempty"`
 }
 
 // Recheck compares old findings with a fresh assessment. A nil current catalog
@@ -73,7 +74,7 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 				return nil, err
 			}
 			counts := index.observed[key]
-			receipt := RecheckReceipt{Device: old.Device.ID, Rule: c.ID, Subject: index.subjects[key.subject], Port: key.port, Binding: key.binding, Deviation: key.deviation, Endpoint: key.endpoint, PriorCount: index.prior[key], Before: old.Source.Digest, After: now.Source.Digest, State: state}
+			receipt := RecheckReceipt{CollectionID: now.Source.BatchID, Device: old.Device.ID, Rule: c.ID, Subject: index.subjects[key.subject], Port: key.port, Binding: key.binding, Deviation: key.deviation, Endpoint: key.endpoint, PriorCount: index.prior[key], Before: old.Source.Digest, After: now.Source.Digest, State: state}
 			if after != nil && !found {
 				receipt.Reason = "rule_retired"
 			}
@@ -249,12 +250,13 @@ func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool 
 }
 
 func usableSource(src report.Source) bool {
-	return src.Status == backup.StatusAvailable && src.Digest.Valid() && src.Origin != cache.SourceFallback && src.Origin != cache.SourceUnavailable && (src.Identity == "" || src.Identity == cache.IdentityMatched) && src.Reason == "" && (src.Attempt == nil || !src.Attempt.Failed())
+	return src.Status == backup.StatusAvailable && src.Digest.Valid() && !src.Incomplete()
 }
 
 // Old observations can demonstrate a remaining deviation, never its resolution.
 func freshForClosure(before, after report.Source) bool {
 	return !before.CapturedAt.IsZero() && after.CapturedAt.After(before.CapturedAt) && after.VerifiedForClosure() &&
+		(before.BatchID == "" || before.BatchID != after.BatchID) &&
 		(before.Identity == "" || before.Identity == cache.IdentityMatched) && (!before.Snapshot.Valid() || after.Snapshot != before.Snapshot)
 }
 

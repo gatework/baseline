@@ -48,7 +48,8 @@ func routes() []op.Route {
 		{Path: "cache.import", Effect: "collect"},
 		{Path: "cache.import", Action: "preview", Effect: "read", Fixed: []string{"--dry-run"}},
 		{Path: "snapshot.list", Effect: "read", Flags: "kind"}, {Path: "snapshot.show", Effect: "read", Operands: "target"},
-		{Path: "collect", Effect: "collect", Flags: "max-age parallel quiet"},
+		{Path: "collect", Effect: "collect", Flags: "all dimension max-age parallel quiet"},
+		{Path: "collect", Action: "preview", Effect: "read", Flags: "all dimension max-age parallel quiet", Fixed: []string{"--dry-run"}},
 		{Path: "checks", Effect: "read", Flags: "topic topics"}, {Path: "capabilities", Effect: "read"},
 		{Path: "recheck", Effect: "read", Flags: "check snapshot parallel quiet"},
 		{Path: "recheck", Action: "collect", Effect: "collect", Flags: "check parallel quiet", Fixed: []string{"--collect"}},
@@ -66,7 +67,7 @@ func routes() []op.Route {
 	}
 	for _, path := range []string{"check", "report"} {
 		routes = append(routes, op.Route{Path: path, Effect: "read", Flags: common + " snapshot"},
-			op.Route{Path: path, Action: "collect", Effect: "collect", Flags: common + " max-age", Fixed: []string{"--collect"}},
+			op.Route{Path: path, Action: "collect", Effect: "collect", Flags: common + " all max-age", Fixed: []string{"--collect"}},
 			op.Route{Path: path, Action: "live", Effect: "collect", Flags: common, Fixed: []string{"--live"}},
 			op.Route{Path: path, Action: "export", Effect: "plan", Flags: common + " snapshot", Fixed: []string{"--offline"}})
 	}
@@ -282,6 +283,9 @@ func declare(item *op.Operation, id string, props fields) {
 		if id != "survey.draft" {
 			props["draft"] = fields{"type": "boolean", "description": "内联返回 YAML 草案"}
 		}
+	}
+	if dim, ok := props["dimension"].(fields); ok {
+		dim["items"] = fields{"type": "string", "enum": []string{"configuration"}}
 	}
 	switch id {
 	case "change.plan", "collect":
