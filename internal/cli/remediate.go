@@ -244,6 +244,9 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	} else if binding != nil {
 		return runError(binding)
 	}
+	if err := a.protect(cmd.Context(), environment, "baseline-plan", p.Digest, p.Collections); err != nil {
+		return runError(err)
+	}
 	if err := repairfile.Write(cmd.Context(), o.output, a.remediationState(), p); err != nil {
 		return runError(err)
 	}

@@ -313,3 +313,18 @@ func TestBuildStreamBindsSourceAndSchedule(t *testing.T) {
 		t.Fatalf("cancellation: %v", err)
 	}
 }
+
+func TestPlanDigestIncludesOnlyReviewedBatches(t *testing.T) {
+	t.Parallel()
+	rep, models := sample(t)
+	rep.Devices[0].Source.BatchID = "local"
+	rep.Devices[0].PeerCollections = []string{"peer", "local", "peer"}
+	p, err := remediate.Build(nil, rep, models, nil)
+	if err != nil || !slices.Equal(p.Collections, []string{"local", "peer"}) {
+		t.Fatalf("collections %v %v", p.Collections, err)
+	}
+	p.Collections[0] = "another"
+	if !errors.Is(p.Validate(), remediate.ErrInvalid) {
+		t.Fatal("substituted batch accepted")
+	}
+}

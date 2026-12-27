@@ -26,6 +26,7 @@ import (
 
 type invocation struct {
 	scope
+	publication                   cli.ExportPublication
 	files                         *artifact.Workspace
 	id, format, out, policyDigest string
 	flags, operands               []string
@@ -262,6 +263,9 @@ func (c *invocation) exports(args fields) error {
 }
 
 func (c *invocation) run(ctx context.Context, args []string, out, errOut io.Writer) int {
+	if c.out != "" {
+		ctx = cli.WithArtifactExport(ctx, &c.publication)
+	}
 	args = op.NativeArguments(args, c.flags, c.operands)
 	if c.format != "" && (c.format != "json" || c.out != "") {
 		return c.render(ctx, args, out, errOut)

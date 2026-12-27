@@ -15,10 +15,14 @@
 
 在合成配置 `testdata/comware-wlan.txt` 中，有两项生效的绑定。第一项为 WLAN MAC 认证，域声明、模板启用、射频绑定分别位于第 6、7、25 行。三项均引用该备份的同一 `observation_id`。该样例只发布了配置备份，因此最后一次查询应报告 `not_assessed`。另一个测试 `TestModelReplaysOnlySavedCompliance` 在独立临时库中演示已有合规结果。
 
-- 统一入口 `/mcp` 可用 `netops_operation_search` 查找 `baseline.model`，再经 `netops_operation_read` 传入 `{"operation":"baseline.model","arguments":{...}}`。HTTP 服务绑定单一环境，四项原生操作都要求全环境的相应权限，模型需 `sensitive_read`。非绑定的 `operator.Operations()` 可传 `environment`。
+- 统一入口 `/mcp` 可用 `netops_operation_search` 查找 `baseline.model`，再经 `netops_operation_read` 传入 `{"operation":"baseline.model","arguments":{...}}`。HTTP 服务绑定单一环境，原生操作按目录声明的范围授权，模型需 `sensitive_read`。非绑定的 `operator.Operations()` 可传 `environment`。
 - `collections` 按完成时间排序，缺失时用开始时间。将 `next_before` 传给 `before` 继续。按设备比较新旧要核对 `observed_at` 与 `source`。
 - `members` 和 `model` 从 `offset=0` 起，沿用原范围，将 `next_offset` 传给下一页。三项查询默认 `limit=50`，范围 1–100。
-- `refresh` 需要显式 `select`，例如 `{"select":["id=switch"]}`，可传 `exclude`。它重新采集配置，返回已发布的采集批次 ID。检查返回状态与失败成员后再用。允许按年龄复用时用 `collect`。需要同时检查并保存结论时用 `check.collect`。
+- `collect.preview` 接受 `{"select":["id=LAB1-10-SW01"],"dimension":["configuration"]}`，返回 `targets`、`dimensions`、`max_age` 和并发设置。预览使用只读权限，不访问设备，不提交批次。普通采集可按相同选择器执行或用 `all: true` 明确选择清单全部设备。
+- `current` 接受可选的 `device_key` 和 `dimension` 数组，返回最近尝试与最近有效采样的独立标识。存在 `fallback` 时先检查最近失败和原始采样时间。
+- `refresh` 需要显式 `select`，例如 `{"select":["id=switch"]}`，可传 `exclude` 与 `dimension: ["configuration"]`。它重新采集配置，返回已发布的采集批次 ID。检查返回状态与失败成员后再用。允许按年龄复用时用 `collect`。需要同时检查并保存结论时用 `check.collect`。
+
+受管导出在发布前保护引用的真实批次。返回的 `collection_id` 对应环境库，命令会话 ID 不可用于 `members`。试算结果不更新正式判断。详见[证据和保留边界](observation-migration.md)。
 
 ## 模型覆盖
 
@@ -54,11 +58,11 @@ Comware 无线绑定需要合法的 VLAN 和无冲突的 AP、组及射频声明
 
 ## 操作清单
 
-`operator.OperationsForEnvironment` 声明 42 项。网关仅发布其中的 41 项。正式导入由本机 CLI 完成，其余操作按 HTTP 权限分组。表中省略 `baseline.` 前缀，可见范围由服务和调用身份共同决定。
+`operator.OperationsForEnvironment` 声明 44 项。网关发布其中的 43 项。正式导入由本机 CLI 完成，其余操作按 HTTP 权限分组。表中省略 `baseline.` 前缀，可见范围由服务和调用身份共同决定。
 
 | 权限 | 操作 |
 | --- | --- |
-| `read` | `collections`、`members`、`cache.status`、`capabilities`、`checks`、`coverage`、`snapshot.list` |
+| `read` | `collect.preview`、`current`、`collections`、`members`、`cache.status`、`capabilities`、`checks`、`coverage`、`snapshot.list` |
 | `sensitive_read` | `model`、`check`、`check.trial`、`explain`、`recheck`、`report`、`survey`、`cache.import.preview`、`change.show`、`change.show_file`、`settings.import.preview`、`settings.show`、`settings.validate`、`snapshot.show` |
 | `collect` | `refresh`、`collect`、`check.collect`、`check.live`、`coverage.live`、`explain.live`、`recheck.collect`、`recheck.live`、`report.collect`、`report.live`、`survey.live` |
 | `plan` | `change.plan` |

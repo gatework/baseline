@@ -20,6 +20,7 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 	rep, models := sample(t)
 	old := rep.Devices[0]
 	old.Source.Environment = "lab"
+	old.Source.BatchID = "previous"
 	model := models[old.Device.ID]
 	model.SNMP.State = baseline.StateEnabled
 	const id = "snmp.trap_hosts"
@@ -30,6 +31,7 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 		"verified":          func(*report.Device) {},
 		"unbound_model":     func(d *report.Device) { d.Source.Digest = evidence.DigestString("other configuration") },
 		"missing_time":      func(d *report.Device) { d.Source.CapturedAt = time.Time{} },
+		"same_batch":        func(d *report.Device) { d.Source.BatchID = old.Source.BatchID },
 		"same_time":         func(d *report.Device) { d.Source.CapturedAt = old.Source.CapturedAt },
 		"loose":             func(d *report.Device) { d.Source.Origin = "" },
 		"reused":            func(d *report.Device) { d.Source.Origin = cache.SourceReused },
@@ -51,6 +53,7 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			now := old
+			now.Source.BatchID = "current"
 			now.Source.CapturedAt = old.Source.CapturedAt.Add(time.Hour)
 			now.Results = nil
 			update(&now)
@@ -174,5 +177,21 @@ func TestBindingAndInterfaceClosureNeedsPositiveObjectEvidence(t *testing.T) {
 	rows = remediate.Recheck(old, now, models[old.Device.ID], checks, checks)
 	if rows[2].State != "insufficient_evidence" {
 		t.Errorf("unrecorded scope: %+v", rows)
+	}
+}
+
+func TestPlanRejectsStaleSource(t *testing.T) {
+	t.Parallel()
+	r, models := sample(t)
+	r.Devices[0].Source.Stale = true
+	plan, err := remediate.Build(nil, r, models, func(remediate.RenderInput) remediate.RenderResult {
+		t.Fatal("stale evidence reached the renderer")
+		return remediate.RenderResult{}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Waves) > 0 || len(plan.Devices) == 0 || plan.Devices[0].Actions[0].Reason != "backup_unavailable" {
+		t.Fatalf("stale source accepted: %+v", plan.Devices)
 	}
 }

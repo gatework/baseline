@@ -262,3 +262,59 @@ func TestFailureDoesNotPublishOrRenewEarlierConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedPeerReadChecksArchiveWithoutExpandingSelection(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root := t.TempDir()
+	profile := nboot.Environment{Name: "lab", Inventory: filepath.Join(root, "devices.yml"), CacheDir: filepath.Join(root, "cache"), ConfigTTL: time.Minute}
+	if err := os.WriteFile(profile.Inventory, []byte("devices:\n  - {id: a, name: LAB1-SW01, mgmt: 192.0.2.1, platform: h3c}\n  - {id: b, name: LAB1-SW02, mgmt: 192.0.2.2, platform: h3c}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := nboot.Env{App: Name, Home: root}
+	configs, err := collection.OpenConfigurationsWithOptions(ctx, env, profile, nil, collection.RequireIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := archive.Open(filepath.Join(profile.CacheDir, "configurations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, d := range configs.Inventory().All() {
+		if _, err := st.ObserveSession(ctx, d, "", cache.ModeLive, time.Hour, func(context.Context) (archive.ReadResult, error) {
+			r := observed("sysname " + d.Name + "\n")
+			r.ObservedAt = now
+			return r, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peers := &networkSource{environment: "lab", inventory: configs.Inventory(), mode: cache.ModeLive, peerTTL: profile.ConfigTTL, now: func() time.Time { return now }, observe: func(ctx context.Context, d device.Device, mode cache.Mode) (archive.Observation, error) {
+		if mode != cache.ModeOffline || d.ID != "b" {
+			t.Fatalf("peer attempted live or unrelated read %s %v", d.ID, mode)
+		}
+		return configs.Read(ctx, d, mode)
+	}}
+	cfg := Config{Environment: "lab", Inventory: profile.Inventory, BackupDir: filepath.Join(root, "batches"), MaxAge: time.Hour, Workers: 1}
+	sel, err := device.ParseSelector("id=a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, col, err := collectManaged(ctx, cfg, configs, sel, now.Add(time.Second), CollectionEvents{peers: peers})
+	if err != nil || len(col.Receipts) != 1 || len(col.Targets) != 1 || col.Targets[0].ID != "a" {
+		t.Fatalf("bad batch %+v %v", col, err)
+	}
+	ds, err := app.Runner.Devices(ctx, device.Selector{})
+	if err != nil || len(ds) != 1 || ds[0].ID != "a" {
+		t.Fatalf("peer became target %v %v", ds, err)
+	}
+	peer := configs.Inventory().All()[1]
+	if body, _, err := peers.readPeer(ctx, peer); err != nil || body == "" {
+		t.Fatalf("fresh archive rejected: %v", err)
+	}
+	now = now.Add(2 * time.Minute)
+	if body, _, err := peers.readPeer(ctx, peer); err == nil || body != "" {
+		t.Fatal("stale peer permitted")
+	}
+}

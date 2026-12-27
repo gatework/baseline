@@ -31,6 +31,8 @@ type networkSource struct {
 	inventory   *device.Inventory
 	observe     func(context.Context, device.Device, cache.Mode) (archive.Observation, error)
 	mode        cache.Mode
+	peerTTL     time.Duration
+	now         func() time.Time
 }
 
 func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
@@ -41,15 +43,34 @@ func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
 		targets = append(targets, workflow.Target{Device: d, Source: src, Read: func(ctx context.Context) (string, report.Source, error) {
 			return s.read(ctx, d, s.mode)
 		}, ReadArchived: func(ctx context.Context) (string, report.Source, error) {
-			return s.read(ctx, d, cache.ModeOffline)
+			return s.readPeer(ctx, d)
 		}})
 	}
 	return targets, nil
 }
 
 func (s *networkSource) read(ctx context.Context, d device.Device, mode cache.Mode) (string, report.Source, error) {
-	src := report.Source{Environment: s.environment, Status: backup.StatusAvailable}
 	obs, err := s.observe(ctx, d, mode)
+	return s.fromObservation(mode, obs, err)
+}
+
+// readPeer never dials. Reading a historical body for display is less
+// restrictive than using it implicitly to exempt an interface from a rule.
+func (s *networkSource) readPeer(ctx context.Context, d device.Device) (string, report.Source, error) {
+	obs, err := s.observe(ctx, d, cache.ModeOffline)
+	if err == nil && (s.now == nil || !obs.Reusable(s.now(), s.peerTTL)) {
+		return "", report.Source{Environment: s.environment, Status: backup.StatusMissing, Reason: "peer_evidence_unavailable"}, failure.New(failure.CodeIncomplete, "archived peer")
+	}
+	return s.fromObservation(cache.ModeOffline, obs, err)
+}
+
+func (s *networkSource) fromObservation(mode cache.Mode, obs archive.Observation, err error) (string, report.Source, error) {
+	src := report.Source{Environment: s.environment, Status: backup.StatusAvailable}
+	src.BatchID = obs.BatchID
+	if mode == cache.ModeOffline && obs.Cached && !obs.RecordedAt.IsZero() && s.now != nil {
+		age := s.now().Sub(obs.RecordedAt)
+		src.Stale = age < 0 || age > s.peerTTL
+	}
 	src.Attempt = cache.StatusForReport(obs.Attempt)
 	if obs.Receipt != nil {
 		src.Origin, src.Identity = obs.Receipt.Source, obs.Receipt.Identity
@@ -103,7 +124,7 @@ func (s *networkSource) observations(ctx context.Context, selected []device.Devi
 // BuildEnvironment wires the shared inventory and configuration archive into
 // the same baseline runner used for backup directories.
 func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboot.Environment, mode cache.Mode, logger *slog.Logger, now func() time.Time) (*App, error) {
-	source := &networkSource{environment: profile.Name, mode: mode, path: env.EnvironmentDir(profile.Name)}
+	source := &networkSource{environment: profile.Name, mode: mode, path: env.EnvironmentDir(profile.Name), peerTTL: profile.ConfigTTL, now: now}
 	var port ops.Dialer
 	if mode != cache.ModeOffline {
 		c.Logger = logger

@@ -61,7 +61,7 @@ baseline check --select site=LAB1 --export LAB1-基线.xlsx
 baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
 ```
 
-`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect` 或 `check --collect` 会更新配置归档并保存可重放的备份批次。默认采集入口位于 `$GATEWORK_HOME/environments/NAME/data/collections/baseline/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
+`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect --all` 或 `check --collect --all` 会更新配置归档并保存可重放的备份批次。默认采集入口位于 `$GATEWORK_HOME/environments/NAME/data/collections/baseline/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
 
 使用 `baseline cache import DIR --environment NAME --dry-run` 预览所选设备的归档更新。去掉 `--dry-run` 会导入目录中的配置备份或运行回显。`baseline cache status --environment NAME` 显示同一选区的缓存覆盖和最近采集状态。加 `--collection` 查看配置采集回执，加 `--snapshot ID` 查看固定成员及可用配置数。运行态成员的 `not_in_source` 表示导入时缺席，`configuration_missing` 表示已导入的回显中缺少完整配置命令。两种情况都计入缺失。
 
@@ -181,16 +181,19 @@ NC_DEVICE_USERNAME、NC_DEVICE_PASSWORD，也支持按平台设置。可使用�
 或在环境配置中用 `env_file: ../secrets/devices.env` 引用 0600 凭据文件。
 
 ```sh
-baseline check --collect --inventory devices.yml
+baseline collect --inventory devices.yml --all --dry-run --dimension configuration --json
+baseline check --collect --all --inventory devices.yml
 # 在 baseline.yml 配置 inventory 和 policy 后
-baseline check --collect
+baseline check --collect --all
 # 仅采集选中设备，稍后离线重放
 baseline collect --select role=access
 baseline check --collect --select '10.0.0.0/8,vendor=H3C,model=S55*' --exclude '10.2.3.10-39' --exclude 'hostname=LAB-*'
 baseline check
 ```
 
-`--select` 和 `--exclude` 可用于采集、专项检查和备份状态查询。一个表达式内的不同字段须同时满足，重复传入的表达式命中其一即可。所有命中排除条件的设备都会跳过。仅指定 `--exclude` 时从全清单开始筛选。厂商与型号使用清单或归档中的已知属性。
+`--select` 和 `--exclude` 可用于采集、专项检查和备份状态查询。一个表达式内的不同字段须同时满足，重复传入的表达式命中其一即可。所有命中排除条件的设备都会跳过。只读查询可以仅指定 `--exclude`。实际采集需要显式 `--select` 或 `--all`，二者互斥。厂商与型号使用清单或归档中的已知属性。
+
+单机或小范围检查若需识别交换机互联，仅查找设备描述明确提到的对端。清单内未选设备只允许使用已核实且仍有效的归档，不会补连 SSH。固定快照只查同一快照。规则筛选、对端时间差、正式报告和计划保留见[采集与报告迁移](docs/observation-migration.md)。
 
 在线检查先按选择器筛选设备，再通过 SSH 读取运行配置。每次生成一个私有批次目录，
 原始配置按 `hostname-IP.txt` 命名，缺少主机名时使用 `config-IP.txt`。批次还写入设备清单、plan.json 和含 SHA-256 的 summary.json。备份可能含凭据。

@@ -27,6 +27,7 @@ import (
 
 	"github.com/gatework/baseline/internal/inventory"
 	"github.com/gatework/baseline/internal/source"
+	"github.com/gatework/baseline/internal/workflow"
 )
 
 // Collection identifies a replayable batch and its unsuccessful targets.
@@ -34,13 +35,23 @@ type Collection struct {
 	Environment string               `json:"environment,omitempty"`
 	ID          string               `json:"collection_id,omitempty"`
 	Receipts    []backup.FileReceipt `json:"receipts,omitempty"`
-	Path        string               `json:"path"`
+	Path        string               `json:"path,omitempty"`
+	Targets     []device.Device      `json:"targets,omitempty"`
+	Dimensions  []string             `json:"dimensions,omitempty"`
+	Parallel    int                  `json:"parallel,omitempty"`
+	MaxAge      string               `json:"max_age,omitempty"`
+	Publication string               `json:"publication,omitempty"`
+	Assessment  string               `json:"assessment,omitempty"`
+	Export      string               `json:"export,omitempty"`
 	Latest      string               `json:"latest,omitempty"`
 	Failed      []string             `json:"failed,omitempty"`
 }
 
 // CollectionEvents reports batch creation and device lifecycle to the caller.
 type CollectionEvents struct {
+	peers    *networkSource
+	Preview  bool
+	latest   func(context.Context, string, string) (bool, error)
 	publish  func(context.Context, string) (string, error)
 	Batch    func(path string, total int)
 	Started  func(device.Device)
@@ -65,6 +76,17 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 		c.BindCollections(env.Paths(env.EnvironmentName(profile)))
 	}
 	if root := env.DatabaseTarget(env.EnvironmentName(profile)); root != "" {
+		c.Environment = env.EnvironmentName(profile)
+		if env.Managed() {
+			name := env.EnvironmentName(profile)
+			path, err := environment.Path(root, name)
+			if err != nil {
+				return nil, Collection{}, err
+			}
+			events.latest = func(ctx context.Context, id, dir string) (bool, error) {
+				return environment.PublishLatest(ctx, path, name, "baseline", id, c.BackupDir, dir)
+			}
+		}
 		wallStart := time.Now()
 		events.publish = func(end context.Context, dir string) (string, error) {
 			return environment.PublishBackup(end, root, env.EnvironmentName(profile), "baseline", dir, now, now.Add(time.Since(wallStart)))
@@ -77,6 +99,7 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 		if err != nil {
 			return nil, Collection{}, err
 		}
+		events.peers = &networkSource{environment: profile.Name, mode: cache.ModeOffline, inventory: configs.Inventory(), observe: configs.Read, peerTTL: profile.ConfigTTL, now: func() time.Time { return now }}
 		return collectManaged(ctx, c, configs, sel, now, events)
 	}
 	if c.Inventory == "" {
@@ -107,7 +130,7 @@ func collectManaged(ctx context.Context, c Config, configs *collection.Configura
 		}
 		var obs archive.Observation
 		var err error
-		if c.MaxAge > 0 {
+		if !events.Preview && c.MaxAge > 0 {
 			obs, err = configs.Read(ctx, member, cache.ModeOffline)
 			if ctx.Err() != nil {
 				return batchRead{}, ctx.Err()
@@ -197,7 +220,34 @@ func EnvironmentCollectionDir(env nboot.Env, root, name string) string {
 }
 
 // batchSource is bound once after policy preflight, before the runner is published.
-type batchSource struct{ *source.Dir }
+type batchSource struct {
+	*source.Dir
+	peers *networkSource
+}
+
+// Scan retains inventory aliases for the topology rules without widening
+// the collection, progress events, report rows, or remediation target list.
+func (s *batchSource) Scan(ctx context.Context) ([]workflow.Target, error) {
+	selected, err := s.Dir.Scan(ctx)
+	if err != nil || s.peers == nil {
+		return selected, err
+	}
+	seen := make(map[string]bool, len(selected))
+	for _, t := range selected {
+		seen[t.Device.ID] = true
+	}
+	peers, err := s.peers.Scan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range peers {
+		if !seen[t.Device.ID] {
+			t.PeerOnly, t.Read = true, nil
+			selected = append(selected, t)
+		}
+	}
+	return selected, nil
+}
 
 func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (batchRead, error)) (*App, Collection, error) {
 	// Validate the policy and naming rules before opening a device session.
@@ -215,7 +265,7 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 		return nil, Collection{}, err
 	}
 	// Resolve against the same selected inventory and policy used for replay.
-	src := new(batchSource)
+	src := &batchSource{peers: events.peers}
 	app, err := buildSource(ctx, c, c.Logger, naming, func() time.Time { return now }, src)
 	if err != nil {
 		return nil, Collection{}, err
@@ -223,11 +273,17 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 	if err := app.Runner.ValidateDevices(ctx, targets); err != nil {
 		return nil, Collection{}, err
 	}
+	if err := collection.ValidateTargets(ctx, targets); err != nil {
+		return nil, Collection{}, err
+	}
+	if events.Preview {
+		return nil, Collection{Environment: c.Environment, Targets: targets, Dimensions: []string{"configuration"}, Parallel: c.Workers, MaxAge: c.MaxAge.String()}, nil
+	}
 	files, err := store.NewCollectionBatch(c.Batches(), now)
 	if err != nil {
 		return nil, Collection{}, err
 	}
-	result := Collection{Path: files.Root(), Environment: c.Environment}
+	result := Collection{Path: files.Root(), Environment: c.Environment, Targets: targets, Dimensions: []string{"configuration"}, Parallel: c.Workers, MaxAge: c.MaxAge.String()}
 	if events.Batch != nil {
 		events.Batch(result.Path, len(targets))
 	}
@@ -253,13 +309,16 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 	err = backup.Finish(persist, files.Store, result.Receipts)
 	if err == nil && events.publish != nil {
 		result.ID, err = events.publish(persist, files.Root())
+		if result.ID != "" {
+			result.Publication = "committed"
+		}
 	}
 	if err = errors.Join(ctx.Err(), runErr, err); err != nil {
 		return nil, result, err
 	}
 	if len(result.Failed) < len(targets) {
-		result.Latest, err = c.publishLatest(ctx, files)
-		if err != nil {
+		if err := result.advanceLatest(ctx, c, events, files); err != nil {
+			result.Publication = "view_failed"
 			return nil, result, err
 		}
 	}
@@ -325,4 +384,17 @@ func (result *Collection) record(rows []batch.Result[backup.FileReceipt]) {
 		}
 		result.Receipts = append(result.Receipts, r)
 	}
+}
+
+func (result *Collection) advanceLatest(ctx context.Context, c Config, events CollectionEvents, files *store.CollectionBatch) error {
+	if events.latest != nil && result.ID != "" {
+		latest, err := events.latest(ctx, result.ID, files.Root())
+		if latest {
+			result.Latest = store.LatestDir(c.BackupDir)
+		}
+		return err
+	}
+	latest, err := c.publishLatest(ctx, files)
+	result.Latest = latest
+	return err
 }

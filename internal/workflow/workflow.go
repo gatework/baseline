@@ -12,6 +12,7 @@ import (
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/config"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
@@ -44,6 +45,8 @@ type Target struct {
 	Device device.Device
 	Source report.Source
 	Read   func(context.Context) (string, report.Source, error)
+	// PeerOnly is inventory context. Its Read is nil and it cannot be selected.
+	PeerOnly bool
 	// ReadArchived supplies peer evidence without accessing an unselected device.
 	ReadArchived func(context.Context) (string, report.Source, error)
 }
@@ -142,7 +145,11 @@ func (r *Runner) Extract(ctx context.Context, sel device.Selector) ([]Extracted,
 		return nil, err
 	}
 	ts := selection.targets
-	if err := r.ValidateDevices(ctx, selection.Devices()); err != nil {
+	devices := selection.Devices()
+	if err := collection.ValidateTargets(ctx, devices); err != nil {
+		return nil, err
+	}
+	if err := r.ValidateDevices(ctx, devices); err != nil {
 		return nil, err
 	}
 	return runTargets(ctx, ts, r.o, batch.Events[Extracted]{}, func(ctx context.Context, i int) Extracted { return r.extract(ctx, ts[i]) },
@@ -220,6 +227,11 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 	ts := selection.targets
 	if len(ts) == 0 {
 		return report.Report{}, ErrNoTargets
+	}
+	// Authorize the final selection, after single-device narrowing and before
+	// any worker can read configuration. Archived peers stay outside this set.
+	if err := collection.ValidateTargets(ctx, selection.Devices()); err != nil {
+		return report.Report{}, err
 	}
 	now := r.o.Now()
 	checks := slices.DeleteFunc(slices.Clone(r.checks), func(c report.Check) bool { return scope.excluded[c.ID] })
@@ -392,6 +404,7 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 	}
 	model := *x.Extraction.Posture
 	d.Wired = model.NAC.Wired
+	d.PeerCollections = peerCollections(model.Interfaces)
 	if scope.wired() && r.o.WiredAccess != nil {
 		model.PortAccess = r.o.WiredAccess(&model, d.Coverage, p.resolved.Policy, p.resolved.ParamLayers)
 	}
@@ -444,4 +457,16 @@ func (r *Runner) waiver(resolved policy.Resolved, posture *baseline.Posture, f a
 		return resolved.WaiverWithPreviousSubject(f, func() (string, secret.Secret) { return migrated.PreviousWaiverSubject(posture, f) })
 	}
 	return resolved.Waiver(f)
+}
+
+func peerCollections(ports []baseline.Interface) []string {
+	var ids []string
+	for _, port := range ports {
+		if id := port.Link.PeerBatchID; id != "" && port.Link.Confirmed() {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	return ids
 }

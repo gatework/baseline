@@ -7,9 +7,11 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/store/backup"
@@ -112,9 +114,13 @@ func pendingEvents(events batch.Events[report.Device]) (batch.Events[report.Devi
 type endpoint struct{ device, port string }
 
 type description struct {
-	to   endpoint
-	name string // local interface spelling from its backup
-	ref  evidence.SourceRef
+	batchID     string
+	observed    time.Time
+	environment string
+	snapshot    evidence.Digest
+	to          endpoint
+	name        string // local interface spelling from its backup
+	ref         evidence.SourceRef
 }
 
 type linkIndex struct {
@@ -166,15 +172,27 @@ func (idx linkIndex) observe(x Extracted, needed map[string]bool) {
 			port.Link = link
 		}
 		// A differently named configuration cannot corroborate the inventory endpoint.
-		if p.Hostname != "" && idx.names[strings.ToLower(p.Hostname)].ID != x.Device.ID {
+		if !corroborates(x.Source) || p.Hostname != "" && idx.names[strings.ToLower(p.Hostname)].ID != x.Device.ID {
 			to = endpoint{}
 		}
 		ref := evidence.SourceRef{Device: x.Device.ID, Command: "configuration", Digest: x.Source.Digest, Line: port.DescriptionLine}
-		idx.ends[local] = description{to: to, name: port.Name, ref: ref}
+		idx.ends[local] = description{batchID: x.Source.BatchID, observed: x.Source.CapturedAt, environment: x.Source.Environment, snapshot: x.Source.Snapshot, to: to, name: port.Name, ref: ref}
 		if needed != nil && to.device != "" && to.port != "" {
 			needed[to.device] = true
 		}
 	}
+}
+
+// An undated or failed sample may supply a hint, never an exemption. A
+// pinned import only corroborates a peer from that same historical snapshot.
+func corroborates(s report.Source) bool {
+	if s.Status != backup.StatusAvailable || s.Incomplete() || s.CapturedAt.IsZero() || !s.Digest.Valid() {
+		return false
+	}
+	if !s.Origin.Available() {
+		return false
+	}
+	return s.Identity == cache.IdentityMatched || s.Snapshot.Valid() && s.Identity == "" && s.Origin == cache.SourceStored
 }
 
 // A description must identify exactly one inventory peer and one port. Keep
@@ -233,9 +251,9 @@ func (idx linkIndex) resolve(p *baseline.Posture) {
 		local := endpoint{p.Device.ID, profiles.Interfaces().Key(port.Name)}
 		a := idx.ends[local]
 		b := idx.ends[a.to]
-		if !port.Link.Confirmed() && a.ref.Line > 0 && b.ref.Line > 0 && b.to == local {
+		if !port.Link.Confirmed() && a.ref.Line > 0 && b.ref.Line > 0 && b.to == local && a.environment == b.environment && a.snapshot == b.snapshot && a.observed.Sub(b.observed).Abs() <= 5*time.Minute {
 			port.Link = baseline.PortLink{Kind: baseline.LinkReciprocal, Peer: port.Link.Peer, RemotePort: b.name,
-				Line: a.ref.Line, PeerEvidence: &b.ref}
+				Line: a.ref.Line, PeerEvidence: &b.ref, PeerCapturedAt: b.observed, PeerBatchID: b.batchID}
 		}
 		if port.Kind == baseline.InterfaceAggregate {
 			if _, duplicate := groups[local.port]; duplicate {

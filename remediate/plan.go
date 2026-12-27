@@ -132,6 +132,8 @@ const PlanSchema = 3
 
 // Plan is a review artifact. Digest covers the full device set, scripts, targets and waves.
 type Plan struct {
+	// Collections binds the concrete source and peer batches reviewed for this plan.
+	Collections []string     `json:"collections,omitempty"`
 	SavePolicy  int          `json:"save_policy,omitempty"`
 	Schema      int          `json:"schema"`
 	Digest      string       `json:"digest"`

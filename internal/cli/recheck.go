@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,7 +11,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
 	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/term"
 
@@ -81,27 +84,14 @@ func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Rep
 		return []remediate.RecheckReceipt{}, nil
 	}
 	ctx := cmd.Context()
-	catalog, err := loadCatalog(ctx, a)
+	ids, declared, err := a.recheckRules(ctx, saved)
 	if err != nil {
 		return nil, err
-	}
-	ids := []assess.RuleID{}
-	declared := []report.Check{}
-	open := map[assess.RuleID]bool{}
-	for _, d := range saved.Devices {
-		for _, r := range d.Results {
-			open[r.Finding.Rule] = true
-		}
-	}
-	for _, old := range saved.Checks {
-		if _, ok := catalog.Lookup(old.ID); ok && open[old.ID] {
-			ids = append(ids, old.ID)
-			declared = append(declared, report.Check{ID: old.ID})
-		}
 	}
 	byID := make(map[string]int, len(saved.Devices))
 	rows := make([][]remediate.RecheckReceipt, len(saved.Devices))
 	var addresses []string
+	reviewed := map[string]bool{}
 	for i, d := range saved.Devices {
 		if _, duplicate := byID[d.Device.ID]; duplicate {
 			return nil, errors.New(errReport)
@@ -109,6 +99,7 @@ func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Rep
 		byID[d.Device.ID] = i
 		if d.Device.Mgmt.IsValid() && slices.ContainsFunc(d.Results, func(r report.Result) bool { return slices.Contains(ids, r.Finding.Rule) }) {
 			addresses = append(addresses, d.Device.Mgmt.String())
+			reviewed[cache.DeviceKey(d.Device, d.Device.Labels["view"])] = true
 		}
 	}
 	var mu sync.Mutex
@@ -127,6 +118,9 @@ func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Rep
 		return nil
 	}
 	if len(addresses) > 0 && len(ids) > 0 {
+		if opt.collect || a.read.Live {
+			cmd.SetContext(collection.WithTargetGuard(ctx, reviewedTargets(reviewed)))
+		}
 		if err := a.reviewDevices(cmd, opt, addresses, ids, accept); err != nil {
 			return nil, err
 		}
@@ -154,7 +148,7 @@ func (a *app) reviewDevices(cmd *cobra.Command, opt checkOptions, addresses []st
 		progress = newOnlineProgress(cmd.Context(), a.progressOutput(cmd), a.env.Environ["TERM"] == "dumb")
 		defer progress.Close()
 	}
-	app, _, err := a.checkSource(cmd, opt.onlineOptions, scope, progress)
+	app, batch, err := a.checkSource(cmd, opt.onlineOptions, scope, progress)
 	if err != nil {
 		return err
 	}
@@ -165,5 +159,43 @@ func (a *app) reviewDevices(cmd *cobra.Command, opt checkOptions, addresses []st
 	if err != nil {
 		return runError(err)
 	}
-	return runError(app.Runner.ReviewEach(cmd.Context(), selection, ids, accept))
+	return runError(app.Runner.ReviewEach(cmd.Context(), selection, ids, func(now report.Device, p *baseline.Posture, checks []report.Check) error {
+		if batch != nil && batch.ID != "" {
+			now.Source.BatchID = batch.ID
+		}
+		return accept(now, p, checks)
+	}))
+}
+
+func (a *app) recheckRules(ctx context.Context, saved report.Report) ([]assess.RuleID, []report.Check, error) {
+	catalog, err := loadCatalog(ctx, a)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := []assess.RuleID{}
+	declared := []report.Check{}
+	open := map[assess.RuleID]bool{}
+	for _, d := range saved.Devices {
+		for _, r := range d.Results {
+			open[r.Finding.Rule] = true
+		}
+	}
+	for _, old := range saved.Checks {
+		if _, ok := catalog.Lookup(old.ID); ok && open[old.ID] {
+			ids = append(ids, old.ID)
+			declared = append(declared, report.Check{ID: old.ID})
+		}
+	}
+	return ids, declared, nil
+}
+
+func reviewedTargets(reviewed map[string]bool) func([]device.Device) error {
+	return func(ds []device.Device) error {
+		for _, d := range ds {
+			if !reviewed[cache.DeviceKey(d, d.Labels["view"])] {
+				return rejectedReport("report_device_mismatch", "复验设备身份与报告不一致")
+			}
+		}
+		return nil
+	}
 }

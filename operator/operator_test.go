@@ -313,3 +313,32 @@ func TestMetadataDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestScopedCollectionPreviewIsOffline(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(os.Getenv("GATEWORK_CONFIG_HOME"), "environments", "devices.yml")
+	if err := os.WriteFile(path, []byte("devices:\n  - {id: LAB1-10-SW01, name: LAB1-10-SW01, mgmt: 192.0.2.11, platform: h3c}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bound := range []bool{false, true} {
+		args := map[string]any{"select": []any{"id=LAB1-10-SW01"}, "dimension": []any{"configuration"}}
+		tool := h.tools["collect.preview"]
+		if !bound {
+			for _, item := range operator.Operations() {
+				if item.ID == "baseline.collect.preview" {
+					tool = item
+				}
+			}
+			args["environment"] = "lab"
+		}
+		doc, err := tool.Invoke(t.Context(), args)
+		raw, _ := json.Marshal(doc["result"])
+		var preview struct {
+			Targets    []struct{ ID string }
+			Dimensions []string
+		}
+		if err != nil || doc["status"] != "ok" || json.Unmarshal(raw, &preview) != nil || len(preview.Targets) != 1 || preview.Targets[0].ID != "LAB1-10-SW01" || !slices.Equal(preview.Dimensions, []string{"configuration"}) {
+			t.Fatalf("bound=%v: %v %s %v", bound, doc, raw, err)
+		}
+	}
+}

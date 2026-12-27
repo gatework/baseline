@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/gatework/baseline/internal/cli"
+	"github.com/gatework/netops/v2/evidence"
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/store/artifact"
 )
@@ -22,11 +23,15 @@ func (c *invocation) render(ctx context.Context, args []string, out, errOut io.W
 	}
 	result := fields{"format": c.format}
 	c.annotateTrialPolicy(result)
+	ctx, committed := evidence.TrackCollection(ctx, "baseline")
 	if c.out == "" {
 		var body limitedText
 		code := cli.RunOperatorEnvironment(ctx, c.environment, args, &body, errOut)
 		if body.exceeded {
 			return cli.ExitError
+		}
+		if id := committed(); id != "" {
+			result["collection_id"] = id
 		}
 		result["report"] = body.String()
 		return c.receipt(ctx, out, code, result)
@@ -48,12 +53,18 @@ func (c *invocation) render(ctx context.Context, args []string, out, errOut io.W
 		writer = f
 	}
 	code := cli.RunOperatorEnvironment(ctx, c.environment, args, writer, errOut)
+	if id := committed(); id != "" {
+		result["collection_id"] = id
+	}
+	if c.publication.ReportID.Valid() {
+		result["report_id"] = c.publication.ReportID
+	}
 	if f, ok := writer.(*os.File); ok {
 		if err := f.Close(); err != nil {
 			return cli.ExitError
 		}
 	}
-	if info, err := os.Stat(dest); err == nil && info.Mode().IsRegular() && info.Size() > 0 && (code == cli.ExitOK || code == cli.ExitFindings || code == cli.ExitIncomplete) {
+	if info, err := os.Stat(dest); !c.publication.Blocked && err == nil && info.Mode().IsRegular() && info.Size() > 0 && (code == cli.ExitOK || code == cli.ExitFindings || code == cli.ExitIncomplete) {
 		result["path"] = dest
 		if c.policyDigest != "" {
 			data, err := json.MarshalIndent(resultProvenance(result), "", "  ")
@@ -96,7 +107,7 @@ func (c *invocation) finish(ctx context.Context, doc fields) (fields, error) {
 			return nil, err
 		}
 	}
-	if c.files.WorkDir() == "" {
+	if c.publication.Blocked || c.files.WorkDir() == "" {
 		return doc, nil
 	}
 	ref := ""
@@ -147,7 +158,7 @@ func (c *invocation) collection(ctx context.Context, doc fields) error {
 	path, _ := batch["path"].(string)
 	delete(batch, "path")
 	delete(batch, "latest")
-	if c.id == "collect" && c.files.HasOutput() && path != "" && (doc["status"] == "ok" || doc["status"] == "partial") {
+	if c.id == "collect" && batch["export"] != "hold_failed" && c.files.HasOutput() && path != "" && (doc["status"] == "ok" || doc["status"] == "partial") {
 		source := artifact.New(filepath.Dir(path), "baseline", artifact.Options{PreserveTimes: true})
 		defer source.Close()
 		dir, err := source.Stage(ctx, filepath.Base(path), artifact.DirectoryOnly)

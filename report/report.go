@@ -56,6 +56,7 @@ func (r Result) Open() bool { return r.Waiver == nil }
 
 // Device is the result of one device.
 type Device struct {
+	PeerCollections []string `json:"peer_collections,omitempty"`
 	// Objects records the scope actually assessed, including successful and excluded members.
 	Objects map[assess.RuleID][]Object `json:"objects,omitempty"`
 
@@ -151,6 +152,8 @@ func (d Device) Open() []Result {
 
 // Report is the result of one baseline run.
 type Report struct {
+	// ReportID is the retention owner of a formally published report.
+	ReportID evidence.Digest `json:"report_id,omitempty"`
 	// Environment and policy basis identify linked-service assessments, including offline policy trials.
 	Environment   string          `json:"environment,omitempty"`
 	PolicyBasis   string          `json:"policy_basis,omitempty"`

@@ -155,7 +155,7 @@ func (r *Runner) allTargets(ctx context.Context) ([]Target, error) {
 func selectedTargets(all []Target, sel device.Selector) ([]Target, error) {
 	out := make([]Target, 0, len(all))
 	for _, t := range all {
-		if sel.Match(t.Device) {
+		if !t.PeerOnly && sel.Match(t.Device) {
 			out = append(out, t)
 		}
 	}
