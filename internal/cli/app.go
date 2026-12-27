@@ -49,7 +49,7 @@ type Env struct {
 	// OperatorEnvironment binds a linked request to the service environment.
 	OperatorEnvironment string
 	Stdout, Stderr      io.Writer
-	// Environ and Home locate ~/.gatework/baseline.yml; both may be empty.
+	// Environ and Home locate the active environment and its baseline.yml.
 	Environ map[string]string
 	Home    string
 	Now     func() time.Time
@@ -240,12 +240,16 @@ func (a *app) settings(ctx context.Context) (bootstrap.Config, error) {
 		c.Policy = bootstrap.Policy{Inline: body}
 		a.trialDigest = evidence.DigestOf(body)
 	}
-	c.Logger, err = nboot.OperationLogger(a.env.Stderr, a.env.Environ["GATEWORK_LOG_LEVEL"])
-	if err != nil {
-		return c, err
-	}
-	if requestID := term.RequestID(ctx); requestID != "" {
-		c.Logger = c.Logger.With("request_id", requestID)
+	if a.runtimeEnv().Managed() {
+		c.Logger = ncli.OperationLogger(ctx)
+	} else {
+		c.Logger, err = nboot.OperationLogger(a.env.Stderr, a.env.Environ["GATEWORK_LOG_LEVEL"])
+		if err != nil {
+			return c, err
+		}
+		if requestID := term.RequestID(ctx); requestID != "" {
+			c.Logger = c.Logger.With("request_id", requestID)
+		}
 	}
 	a.resolved = &c
 	return c, nil
@@ -333,7 +337,7 @@ func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault b
 	if a.env.OperatorEnvironment != "" && a.snapshotID == "" && c.Snapshot == "" {
 		return a.operatorProfile(ctx)
 	}
-	if a.snapshotID != "" || c.Snapshot != "" || (a.read.Environment == "" && c.Environment == "" && a.env.Environ["GATEWORK_ENVIRONMENT"] == "" && !a.read.Live && (!discoverDefault || a.noSettings)) {
+	if a.snapshotID != "" || c.Snapshot != "" || (a.read.Environment == "" && c.Environment == "" && a.env.Environ["GATEWORK_ENVIRONMENT"] == "" && !a.read.Live && !a.runtimeEnv().Managed() && (!discoverDefault || a.noSettings)) {
 		return nil, nil //nolint:nilnil // Standalone sources run without a network profile.
 	}
 	profile, err := a.runtimeEnv().ReadEnvironment(ctx, a.read.Environment, c.Environment)

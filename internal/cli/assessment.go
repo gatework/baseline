@@ -13,7 +13,7 @@ func (a *app) recordAssessment(ctx context.Context, r checkResult) error {
 	if r.Collection == nil || r.Collection.ID == "" {
 		return nil
 	}
-	root := a.runtimeEnv().DataRoot()
+	root := a.runtimeEnv().DatabaseTarget(r.Collection.Environment)
 	objects, err := r.Outcomes(r.Collection.ID)
 	if err != nil {
 		return err

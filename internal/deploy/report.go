@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 
 	"github.com/gatework/netops/v2/apply"
@@ -111,16 +112,21 @@ func (d *DeviceReceipt) markVerified() {
 	}
 }
 
-func reportPath(id string) string { return "runs/" + id + "/report.json" }
+func reportPath(root, id string) string {
+	return filepath.Join(store.AttemptDir(root, "baseline", id, "runs"), "report.json")
+}
 
-func finishReport(ctx context.Context, r Report, runErr error, write func(ctx context.Context, path string, value any) (store.Receipt, error)) (Report, error) {
+func deviceReceiptPath(root, id, device string) string {
+	return filepath.Join(store.AttemptDir(root, "baseline", id, "runs"), "devices", store.Name(device)+".json")
+}
+
+func finishReport(ctx context.Context, path string, r Report, runErr error, write func(ctx context.Context, path string, value any) (store.Receipt, error)) (Report, error) {
 	r.Status = "complete"
 	if runErr != nil {
 		r.Status, r.Failure = "incomplete", failure.Primary(runErr)
 	}
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), apply.DefaultPersistTimeout)
 	defer cancel()
-	path := reportPath(r.Run)
 	receipt, err := write(persist, path, r)
 	if err == nil && receipt.Durable {
 		return r, runErr
@@ -150,7 +156,7 @@ func Show(ctx context.Context, root, id string) (Report, error) {
 		return Report{}, err
 	}
 	var r Report
-	if err := files.ReadJSON(ctx, reportPath(id), 0, &r); errors.Is(err, store.ErrNotFound) {
+	if err := files.ReadJSON(ctx, reportPath(files.Root(), id), 0, &r); errors.Is(err, store.ErrNotFound) {
 		return Report{Run: attempt.ID, Plan: attempt.Plan, Status: "incomplete"}, nil
 	} else if err != nil {
 		return r, err
@@ -171,7 +177,7 @@ func Show(ctx context.Context, root, id string) (Report, error) {
 		}
 		var d DeviceReceipt
 		id := rec.Identity.Device.ID
-		err := files.ReadJSON(ctx, "runs/"+r.Run+"/devices/"+store.Name(id)+".json", 0, &d)
+		err := files.ReadJSON(ctx, deviceReceiptPath(files.Root(), r.Run, id), 0, &d)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return r, err
 		}

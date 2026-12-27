@@ -13,7 +13,7 @@ import (
 	"github.com/gatework/baseline/internal/cli"
 )
 
-func main() { os.Exit(ncli.RunCommandProcess(cli.OperatorCommands, run)) }
+func main() { os.Exit(ncli.RunAppProcess("baseline", cli.OperatorCommands, nil, run)) }
 
 func run(ctx context.Context) int {
 	var limits ncboot.ServiceLimits

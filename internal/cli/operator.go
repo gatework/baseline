@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	nboot "github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
 )
 
 // OperatorCommands returns a fresh command tree for operation discovery.
@@ -21,5 +22,9 @@ func RunOperation(ctx context.Context, args []string, out, errOut io.Writer) int
 // RunOperatorEnvironment executes one request against the server-selected environment.
 func RunOperatorEnvironment(ctx context.Context, environment string, args []string, out, errOut io.Writer) int {
 	home, _ := os.UserHomeDir()
-	return Run(ctx, args, Env{OperatorEnvironment: environment, Stdout: out, Stderr: errOut, Environ: nboot.Environ(os.Environ()), Home: home})
+	environ := nboot.Environ(os.Environ())
+	if environ["GATEWORK_HOME"] != "" && environ["GATEWORK_ENVIRONMENT"] == "" {
+		environ["GATEWORK_ENVIRONMENT"] = ncli.InvocationEnvironment(OperatorCommands, args, environment)
+	}
+	return Run(ctx, args, Env{OperatorEnvironment: environment, Stdout: out, Stderr: errOut, Environ: environ, Home: home})
 }

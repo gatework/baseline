@@ -12,7 +12,7 @@ const (
 	shortExplain  = "说明检查项及其对某设备的生效参数"
 	shortChecks   = "列出全部检查项"
 
-	flagConfig    = "配置文件（默认 $BASELINE_CONFIG、./baseline.yml、~/.gatework/baseline.yml）"
+	flagConfig    = "环境配置目录中的 baseline.yml"
 	flagPolicy    = "离线试算策略文件，正式巡检请使用 --settings"
 	flagSelect    = "选择纳入范围的设备，可重复"
 	flagFormat    = "输出格式"
@@ -26,7 +26,7 @@ const (
   baseline check --select hostname=LAB1-10-SW01 --topic aaa
   baseline check --check service.ssh_acl --details
   baseline check --export 基线检查.xlsx`
-	flagNoSettings = "跳过自动发现的设置文件"
+	flagNoSettings = "仅跳过可选模块设置，保留环境配置与凭据"
 	flagJSON       = "输出版本化 JSON"
 
 	textCoverage    = "厂商\t设备\t%s\n"

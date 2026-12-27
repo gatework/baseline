@@ -1,6 +1,6 @@
 # 配置修复操作手册
 
-执行者须先按[迁移步骤](migration-v2.md)核对审批工单、独立设备上限、窗口和当前清单。MCP 不提供执行通道。
+执行者须先将正式设置安装到环境的 `config/baseline.yml` 并核对审批工单、独立设备上限、窗口和当前清单。MCP 不提供执行通道。
 
 从检查报告选择规则和设备，生成逐对象修复计划。计划记录原备份摘要、配置行、策略、命令顺序、验证要求和批次。调查入口是 `baseline capabilities`，显示各库存平台的检查、脚本、自动下发和配置回读能力。每条计划还会校验本机型号、原生声明、豁免及证据完整性。
 
@@ -9,8 +9,8 @@
 ## 生成与审阅
 
 ```sh
-baseline check --settings baseline.yml --environment lab --snapshot "$SNAPSHOT" --json > report.json
-baseline change --plan --settings baseline.yml --environment lab --snapshot "$SNAPSHOT" --report report.json \
+baseline check --environment lab --snapshot "$SNAPSHOT" --json > report.json
+baseline change --plan --environment lab --snapshot "$SNAPSHOT" --report report.json \
   --select site=LAB1 --check ntp.servers -o work/ntp
 baseline change --show work/ntp --environment lab --export work/scripts
 ```
@@ -65,16 +65,16 @@ baseline change --show work/ntp --environment lab --export work/scripts
 
 ```sh
 baseline change --apply "$REVIEWED_DIGEST" --confirm "$REVIEWED_DIGEST" --ticket "$APPROVED_TICKET" \
-  --environment lab --settings baseline.yml --inventory devices.yml --json > run.json
+  --environment lab --inventory devices.yml --json > run.json
 # 即使返回 1，也先核对执行记录和失败原因
 execution=$(jq -er '.result.execution_id' run.json)
 baseline change --show "$execution" --environment lab
-baseline change --verify "$execution" --environment lab --settings baseline.yml --inventory devices.yml --json
+baseline change --verify "$execution" --environment lab --inventory devices.yml --json
 ```
 
 每次下发和复验均生成独立的 `execution_id`。复验回执的 `source_execution_id` 指向原下发记录。使用审阅时记录的完整摘要。执行端检查本机私有计划签发记录、当前授权清单、审批时的 SSH 端口、当前 SSH 主机密钥、设备身份和生效策略。修改环境端口后须重新生成计划。设备范围与批次在计划中已经固定。独立冗余成员可在清单标注 `ha_group` 或 `redundancy_group`。分批下发先试点，再按角色和站点展开。
 
-回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存。原生提交的 ACK 与阶段回读摘要一起落盘，重启后通过持久化探测复核。配置仍满足规则但与阶段回读摘要不同，会保留待核标记。监控端点分阶段迁移时，先添加接收端。执行端随即回读运行配置，核对计划中的地址及端口、VRF 和来源等属性，并执行业务探测。阶段回执分别记录设备应答、配置核对和业务探测结果。只有新增阶段通过，才会移除旧接收端。旧计划仅记录地址、无法核对原生端点属性时，执行前须重新生成计划。部分写入或断线后先运行 `change --verify <attempt>`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。运行日志和签发记录保存在当前用户的数据目录 `~/.local/share/gatework/v2/environments/NAME/tools/baseline/remediation/`。
+回执分别记录配置回读、业务验证、持久化和后续待执行设备。普通平台验证成功后保存。原生提交的 ACK 与阶段回读摘要一起落盘，重启后通过持久化探测复核。配置仍满足规则但与阶段回读摘要不同，会保留待核标记。监控端点分阶段迁移时，先添加接收端。执行端随即回读运行配置，核对计划中的地址及端口、VRF 和来源等属性，并执行业务探测。阶段回执分别记录设备应答、配置核对和业务探测结果。只有新增阶段通过，才会移除旧接收端。旧计划仅记录地址、无法核对原生端点属性时，执行前须重新生成计划。部分写入或断线后先运行 `change --verify <attempt>`，检查逐阶段回执。只在当前状态匹配且每个已执行阶段都有可靠反向操作时输出回退建议。再次执行已满足的目标时，复验当前状态。当前配置内容发生变化时需重新生成计划。受支持的采集回显和时间戳差异由配置解析器处理。签发记录与执行回执保存在当前环境的 `data/changes/baseline/`。诊断日志单独写入 stderr，显式开启文件日志后还写入 `logs/baseline/`。
 
 执行端在首条变更前预审该设备的全部命令、候选锁操作和持久化步骤。任何阶段未通过，均不开始下发。实际执行仍会逐阶段核对当前配置和授权。只需补做保存时，也须重新预审保存步骤。
 
@@ -97,7 +97,7 @@ baseline change --verify "$execution" --environment lab --settings baseline.yml 
 基于原报告中的未结问题，用相同策略和较新的备份逐对象复查。即使该平台尚无修复脚本，也可以运行以下命令。
 
 ```sh
-baseline recheck --report before.json --settings baseline.yml \
+baseline recheck --report before.json \
   --environment lab --snapshot "$AFTER_SNAPSHOT" --check clock.timezone --json
 ```
 

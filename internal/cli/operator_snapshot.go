@@ -48,7 +48,7 @@ func (a *app) snapshotInventory(ctx context.Context) (string, string, *device.In
 		return "", "", nil, err
 	}
 	inv, err := inventory.ReadFile(ctx, profile.Inventory)
-	return profile.CacheDir, profile.Name, inv, err
+	return profile.Storage().Snapshots, profile.Name, inv, err
 }
 
 func (a *app) snapshotList(cmd *cobra.Command, kind string) error {
@@ -65,12 +65,12 @@ func (a *app) snapshotList(cmd *cobra.Command, kind string) error {
 	}
 	ids := []string{}
 	if inv != nil {
-		candidates, err := snapshot.SetIDs(dir)
+		candidates, err := snapshot.SetIDsAt(dir)
 		if err != nil {
 			return err
 		}
 		for _, id := range candidates {
-			set, err := snapshot.OpenSet(cmd.Context(), dir, id)
+			set, err := snapshot.OpenSetAt(cmd.Context(), dir, id)
 			if err != nil {
 				return err
 			}
@@ -121,7 +121,7 @@ func (a *app) snapshotShow(cmd *cobra.Command, id string) error {
 	if inv == nil {
 		return ncli.ErrNoData
 	}
-	set, err := snapshot.OpenBoundSet(ctx, dir, name, id, inv)
+	set, err := snapshot.OpenBoundSetAt(ctx, dir, name, id, inv)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ncli.ErrNoData
 	}

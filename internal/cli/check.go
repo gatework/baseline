@@ -17,6 +17,7 @@ import (
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/disk"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/workbook"
@@ -118,7 +119,7 @@ func (a *app) check(cmd *cobra.Command, o checkOptions) error {
 	}
 	r.Summary = r.Report.Summary()
 	if o.excel != "" {
-		if err := workbook.Write(cmd.Context(), o.excel, r.Report); err != nil {
+		if err := a.exportWorkbook(cmd.Context(), o.excel, r.Report); err != nil {
 			return fmt.Errorf("%w：写入 Excel %q 失败：%w", errRuntime, o.excel, err)
 		}
 		if !a.quiet {
@@ -234,4 +235,18 @@ func (r checkResult) render(cmd *cobra.Command, o checkOptions) error {
 		}
 		return runError(b.Flush())
 	}
+}
+
+func (a *app) exportWorkbook(ctx context.Context, path string, rep report.Report) error {
+	layout := a.runtimeEnv()
+	dir := layout.TempDir("")
+	if dir != "" {
+		if err := layout.CheckPath(dir); err != nil {
+			return err
+		}
+		if err := disk.PrepareDir(dir); err != nil {
+			return err
+		}
+	}
+	return workbook.WriteWithTempDir(ctx, path, dir, rep)
 }

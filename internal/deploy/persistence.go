@@ -7,7 +7,6 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/ops"
-	"github.com/gatework/netops/v2/store"
 )
 
 func (s *stageSession) CheckSave(ctx context.Context, digest evidence.Digest) error {
@@ -129,7 +128,7 @@ func (s *stageSession) checkSaveRetry(ctx context.Context) error {
 		return s.unconfirmed("save-only retry does not match previous execution")
 	}
 	var prev DeviceReceipt
-	if err := s.files.ReadJSON(ctx, "runs/"+s.pending.Run+"/devices/"+store.Name(s.d.Device.ID)+".json", 0, &prev); err != nil {
+	if err := s.files.ReadJSON(ctx, deviceReceiptPath(s.files.Root(), s.pending.Run, s.d.Device.ID), 0, &prev); err != nil {
 		return failure.Wrap(failure.CodeStorage, "deploy: previous device receipt", err)
 	}
 	if len(prev.Stages) != len(s.steps) || prev.Observed != s.observed {

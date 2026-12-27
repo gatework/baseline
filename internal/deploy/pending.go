@@ -95,7 +95,7 @@ func (s *stageSession) loadPending(ctx context.Context) error {
 			// An earlier release did not issue shared execution IDs. A new
 			// apply may explicitly record the pending run that blocked it.
 			var origin DeviceReceipt
-			path := "runs/" + s.opt.Origin + "/devices/" + store.Name(s.d.Device.ID) + ".json"
+			path := deviceReceiptPath(s.files.Root(), s.opt.Origin, s.d.Device.ID)
 			err := s.files.ReadJSON(ctx, path, 0, &origin)
 			if err != nil || origin.PreviousRun != s.pending.Run {
 				return s.stop("pending write belongs to a different execution")

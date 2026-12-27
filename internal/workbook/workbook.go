@@ -16,7 +16,13 @@ import (
 
 // Write atomically replaces path with a private Excel workbook for the supplied
 // report. A failure or cancellation before publication preserves the old file.
-func Write(ctx context.Context, path string, rep report.Report) (err error) {
+func Write(ctx context.Context, path string, rep report.Report) error {
+	return WriteWithTempDir(ctx, path, "", rep)
+}
+
+// WriteWithTempDir places large worksheet buffers in the caller's private
+// staging directory. The pending export stays next to its atomic destination.
+func WriteWithTempDir(ctx context.Context, path, tempDir string, rep report.Report) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -25,7 +31,7 @@ func Write(ctx context.Context, path string, rep report.Report) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, out.Cleanup()) }()
-	if err := encode(ctx, out, rep); err != nil {
+	if err := encode(ctx, out, tempDir, rep); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -34,8 +40,8 @@ func Write(ctx context.Context, path string, rep report.Report) (err error) {
 	return out.CloseAtomicallyReplace()
 }
 
-func encode(ctx context.Context, out io.Writer, rep report.Report) (err error) {
-	book := excelize.NewFile()
+func encode(ctx context.Context, out io.Writer, tempDir string, rep report.Report) (err error) {
+	book := excelize.NewFile(excelize.Options{TmpDir: tempDir})
 	defer func() { err = errors.Join(err, book.Close()) }()
 	format, err := newStyles(book)
 	if err != nil {
