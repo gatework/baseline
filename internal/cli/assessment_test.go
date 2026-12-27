@@ -27,7 +27,7 @@ func TestAssessmentUsesEffectivePolicyAndStatus(t *testing.T) {
 	}
 	r := checkResult{
 		Collection: &bootstrap.Collection{ID: "test"},
-		Report:     report.Report{Checks: []report.Check{{ID: id, Severity: assess.SeverityHigh}}, Devices: []report.Device{d}},
+		Checks:     []report.Check{{ID: id, Severity: assess.SeverityHigh}}, Devices: []report.Device{d},
 	}
 	rows := assessmentRows(r)
 	if len(rows) != 1 || rows[0].Status != "disabled" || rows[0].Severity != "low" || rows[0].ObservationID != "" {
