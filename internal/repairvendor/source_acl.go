@@ -3,8 +3,8 @@ package repairvendor
 import (
 	"slices"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -60,21 +60,21 @@ func sourceACLDigest(in remediate.RenderInput) evidence.Digest {
 		if acl == nil {
 			return ""
 		}
-		for _, other := range in.Posture.Config.Root().Children {
-			if other == acl {
+		for other := range in.Posture.Config.Root().Children() {
+			if other.Line().Number == acl.Line().Number {
 				continue
 			}
-			header := token.Split(other.Text)
+			header := token.Split(other.Text())
 			if (header.At(0) == "acl" || header.Prefix("ip", "access-list") || header.At(0) == "access-list") && slices.Contains(header, t.ACL) {
 				return ""
 			}
 		}
-		h := evidence.NewHasher("baseline/remediation/source-acl/v1").String("dialect", dialect).String("source", t.ManagementSource).String("header", acl.Text)
+		h := evidence.NewHasher("baseline/remediation/source-acl/v1").String("dialect", dialect).String("source", t.ManagementSource).String("header", acl.Text())
 		for child := range acl.Walk() {
-			if child.Parent != acl {
+			if child.Parent() == nil || child.Parent().Line().Number != acl.Line().Number {
 				return ""
 			}
-			h.String("entry", child.Text)
+			h.String("entry", child.Text())
 		}
 		return h.Sum()
 	}

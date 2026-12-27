@@ -11,13 +11,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/rollout"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/rollout"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -106,6 +108,11 @@ type Action struct {
 
 // DevicePlan binds actions to a particular platform, source and effective policy.
 type DevicePlan struct {
+	SourceOrigin   cache.Source         `json:"source_origin,omitempty"`
+	SourceIdentity cache.IdentityStatus `json:"source_identity,omitempty"`
+	CapturedAt     time.Time            `json:"captured_at,omitzero"`
+	Snapshot       evidence.Digest      `json:"snapshot_id,omitempty"`
+	SaveProcedure  evidence.Digest      `json:"save_procedure,omitempty"`
 	// StateDigest covers the extracted configuration independent of volatile banners.
 	StateDigest evidence.Digest `json:"state_digest,omitempty"`
 	// UnusedTargets counts scoped target parameters for which the run had no matching finding.
@@ -120,11 +127,12 @@ type DevicePlan struct {
 	Actions       []Action                 `json:"actions"`
 }
 
-// PlanSchema is the first format with per-action write qualification.
-const PlanSchema = 2
+// PlanSchema identifies reviewed plans with bound source identity and capture time.
+const PlanSchema = 3
 
 // Plan is a review artifact. Digest covers the full device set, scripts, targets and waves.
 type Plan struct {
+	SavePolicy  int          `json:"save_policy,omitempty"`
 	Schema      int          `json:"schema"`
 	Digest      string       `json:"digest"`
 	Snapshot    string       `json:"snapshot,omitempty"`
@@ -181,7 +189,7 @@ func (p Plan) HasStages(includeManual bool) bool {
 // Validate checks integrity, executable stages and exact, nonduplicated wave membership.
 func (p Plan) Validate() error {
 	sum, err := p.checksum()
-	if err != nil || (p.Schema != 1 && p.Schema != PlanSchema) || sum != p.Digest || p.SSHPort < 0 || p.SSHPort > 65535 {
+	if err != nil || (p.Schema < 1 || p.Schema > PlanSchema) || sum != p.Digest || p.SSHPort < 0 || p.SSHPort > 65535 {
 		return fmt.Errorf("%w: schema or digest", ErrInvalid)
 	}
 	seen := map[string]bool{}
@@ -193,19 +201,14 @@ func (p Plan) Validate() error {
 		if d.StateDigest != "" && !d.StateDigest.Valid() {
 			return fmt.Errorf("%w: invalid state digest", ErrInvalid)
 		}
-		ready := false
-		for _, t := range d.Targets {
-			if err := t.validate(); err != nil {
-				return err
-			}
-		}
-		for _, a := range d.Actions {
-			if err := a.validate(); err != nil {
-				return err
-			}
-			ready = ready || a.Status == Ready
+		ready, err := d.validateActions()
+		if err != nil {
+			return err
 		}
 		if ready {
+			if p.Schema >= 3 && (d.SourceIdentity != cache.IdentityMatched || d.CapturedAt.IsZero() || d.SourceOrigin != cache.SourceCollected && !(d.SourceOrigin == cache.SourceStored && d.Snapshot.Valid())) {
+				return fmt.Errorf("%w: unverified source", ErrInvalid)
+			}
 			if d.Device.Validate() != nil || !d.PolicyDigest.Valid() || !d.SourceDigest.Valid() || d.Vendor == "" || addrs[d.Device.Mgmt.String()] {
 				return fmt.Errorf("%w: unbound device", ErrInvalid)
 			}
@@ -218,6 +221,32 @@ func (p Plan) Validate() error {
 		return fmt.Errorf("%w: wave membership or order", ErrInvalid)
 	}
 	return nil
+}
+
+// WithPersistence freezes the procedure for each executable device before
+// the operator reviews the manifest and its digest.
+func (p Plan) WithPersistence(resolve func(DevicePlan) (evidence.Digest, error)) (Plan, error) {
+	if err := p.Validate(); err != nil {
+		return Plan{}, err
+	}
+	p.SavePolicy = 1
+	p.Devices = slices.Clone(p.Devices)
+	for i, d := range p.Devices {
+		if !slices.ContainsFunc(d.Actions, func(a Action) bool { return a.Status == Ready && len(a.Stages) > 0 }) {
+			continue
+		}
+		digest, err := resolve(d)
+		if err != nil {
+			return Plan{}, err
+		}
+		if !digest.Valid() {
+			return Plan{}, ErrInvalid
+		}
+		p.Devices[i].SaveProcedure = digest
+	}
+	var err error
+	p.Digest, err = p.checksum()
+	return p, err
 }
 
 // WithSource binds an environment and its optional immutable backup set to
@@ -245,6 +274,22 @@ func (p Plan) checksum() (string, error) {
 		return "", err
 	}
 	return string(evidence.DigestOf(b)), nil
+}
+
+func (d DevicePlan) validateActions() (bool, error) {
+	for _, t := range d.Targets {
+		if err := t.validate(); err != nil {
+			return false, err
+		}
+	}
+	ready := false
+	for _, a := range d.Actions {
+		if err := a.validate(); err != nil {
+			return false, err
+		}
+		ready = ready || a.Status == Ready
+	}
+	return ready, nil
 }
 
 func (a Action) validate() error {

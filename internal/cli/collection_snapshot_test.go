@@ -10,14 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/baseline/report"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 func TestCollectionStatusReadsFixedSnapshot(t *testing.T) {
@@ -69,7 +70,11 @@ func TestPinnedMembershipAndExitCodes(t *testing.T) {
 	}
 	host := netip.MustParseAddr("192.0.2.1")
 	c := capture.Capture{Host: host, Prompt: "leaf#", Outputs: []capture.Output{{Command: "show clock", Raw: "unrelated command"}, {Command: "show running-config", Raw: "show running-config\n!Command: show running-config\nversion 10.4\nhostname leaf\nfeature ospf\nleaf#"}}}
-	if err := snapshot.WriteDir(t.Context(), filepath.Join(src, host.String()), c); err != nil {
+	for i := range c.Outputs {
+		c.Outputs[i].RecordedAt = time.Unix(1700000000, 0)
+	}
+	dev, _ := inv.ByAddr(host)
+	if err := snapshot.WriteExport(t.Context(), filepath.Join(src, host.String()), "lab", dev, c); err != nil {
 		t.Fatal(err)
 	}
 	_, set, _ := snapshot.ImportSet(t.Context(), profile.CacheDir, "lab", inv, src, false)

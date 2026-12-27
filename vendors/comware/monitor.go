@@ -4,10 +4,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/mgmt"
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/baseline/internal/tz"
 )
@@ -30,7 +31,7 @@ func (x *extraction) logging(n *parse.Node, w token.Words, undo bool) {
 		}
 	case undo:
 	case w.Prefix("info-center", "loghost", "source"):
-		l.Source = w.At(3)
+		mgmt.LoggingSource(l, x.tally, w.At(3), n.Line().Number)
 	case w.Prefix("info-center", "loghost"):
 		rest := w.From(2)
 		var s baseline.Server
@@ -40,7 +41,7 @@ func (x *extraction) logging(n *parse.Node, w token.Words, undo bool) {
 		if rest.At(0) == "ipv6" {
 			rest = rest.From(1)
 		}
-		s.Host, s.Port, s.Rank, s.Line = rest.At(0), rest.Int("port"), baseline.RankOrdered, n.Line.Number
+		s.Host, s.Port, s.Rank, s.Line = rest.At(0), rest.Int("port"), baseline.RankOrdered, n.Line().Number
 		if s.Host == "" || rest.Has("port") && (s.Port < 1 || s.Port > 65535) {
 			x.unknown(n, baseline.FacetLogging)
 			return
@@ -70,7 +71,11 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, undo bool) {
 		}
 	case undo:
 	case w.Prefix("ntp-service", "source"):
-		t.Source, t.SourceLine = w.At(2), n.Line.Number
+		if w.At(2) == "" {
+			x.unknown(n, baseline.FacetNTP)
+			return
+		}
+		t.Source, t.SourceLine = w.At(2), n.Line().Number
 	case w.Prefix("ntp-service", "authentication", "enable"):
 		t.Auth = true
 	case w.Prefix("ntp-service", "authentication-keyid"), w.Prefix("ntp-service", "reliable"):
@@ -80,7 +85,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, undo bool) {
 		if rest.At(0) == "vpn-instance" {
 			s.VRF, rest = rest.At(1), rest.From(2)
 		}
-		s.Host, s.Line, s.Rank = rest.At(0), n.Line.Number, baseline.RankOrdered
+		s.Host, s.Line, s.Rank = rest.At(0), n.Line().Number, baseline.RankOrdered
 		s.Source, _ = rest.After("source")
 		s.Keyed = rest.Has("authentication-keyid")
 		if rest.Has("priority") {
@@ -107,7 +112,7 @@ func (x *extraction) clock(n *parse.Node, w token.Words) {
 			x.unknown(n, baseline.FacetClock)
 			return
 		}
-		x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line.Number}
+		x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line().Number}
 	case w.Prefix("clock", "protocol"):
 		if w.At(2) == "ntp" {
 			x.p.Time.NTPState = baseline.StateEnabled
@@ -135,7 +140,7 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, undo bool) {
 		}
 	case undo && w.Prefix("snmp-agent", "sys-info", "version"):
 		s.Versions, s.VersionLines = nil, nil
-		s.RecordVersion("v3", n.Line.Number)
+		s.RecordVersion("v3", n.Line().Number)
 	case undo:
 	case w.Prefix("snmp-agent", "sys-info", "version"):
 		x.snmpVersions(n, w.From(3))
@@ -145,19 +150,19 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, undo bool) {
 		s.Contact = strings.Join(w.From(3), " ")
 	case w.Prefix("snmp-agent", "community"):
 		rest := w.From(3)
-		c := baseline.Community{Write: w.At(2) == "write", Line: n.Line.Number}
+		c := baseline.Community{Write: w.At(2) == "write", Line: n.Line().Number}
 		if rest.At(0) == "simple" || rest.At(0) == "cipher" {
 			rest = rest.From(1)
 		}
 		c.Name = secret.New(rest.At(0))
 		c.ACL = aclAfter(rest)
 		if c.ACL != "" {
-			c.ACLLine = n.Line.Number
+			c.ACLLine = n.Line().Number
 		}
 		s.Communities = append(s.Communities, c)
 		s.State = baseline.StateEnabled
 	case w.Prefix("snmp-agent", "usm-user"):
-		u := baseline.SNMPUser{Name: w.At(3), Line: n.Line.Number}
+		u := baseline.SNMPUser{Name: w.At(3), Line: n.Line().Number}
 		u.Auth = w.Has("authentication-mode")
 		u.Privacy = w.Has("privacy-mode")
 		if w.At(2) == "v3" {
@@ -166,12 +171,10 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, undo bool) {
 		s.State = baseline.StateEnabled
 	case w.Prefix("snmp-agent", "target-host"):
 		rest := w.From(2)
-		h := baseline.Server{Rank: baseline.RankOrdered, Line: n.Line.Number}
-		h.Host, _ = rest.After("udp-domain")
-		h.Port = rest.Int("udp-port")
-		h.VRF, _ = rest.After("vpn-instance")
-		if h.Host == "" {
-			x.unknown(n, baseline.FacetSNMP)
+		host, _ := rest.After("udp-domain")
+		h, ok := mgmt.TrapHost(host, rest, "vpn-instance", n.Line().Number)
+		if !ok {
+			x.tally.Unrecognized(baseline.FacetSNMPTrapHosts, n.Line().Number, "snmp-agent target-host")
 			return
 		}
 		s.TrapHosts = append(s.TrapHosts, h)
@@ -189,7 +192,7 @@ func (x *extraction) snmpVersions(n *parse.Node, versions token.Words) {
 	}
 	valid := len(versions) > 0
 	for _, v := range versions {
-		if !s.RecordVersion(v, n.Line.Number) {
+		if !s.RecordVersion(v, n.Line().Number) {
 			valid = false
 		}
 	}

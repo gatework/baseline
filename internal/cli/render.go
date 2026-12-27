@@ -5,12 +5,12 @@ import (
 	"io"
 	"strings"
 
-	nreport "github.com/gatework/netops/report"
-	"github.com/gatework/netops/report/render"
+	nreport "github.com/gatework/netops/v2/report"
+	"github.com/gatework/netops/v2/report/render"
 
 	"github.com/gatework/baseline/report"
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/term"
 )
 
 // renderMatrix writes the device × check status matrix as CSV.

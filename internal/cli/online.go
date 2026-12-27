@@ -7,11 +7,11 @@ import (
 	"io"
 	"time"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/spf13/cobra"
 
-	ncli "github.com/gatework/netops/cli"
+	ncli "github.com/gatework/netops/v2/cli"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/inventory"
@@ -35,7 +35,7 @@ func (a *app) progressOutput(cmd *cobra.Command) io.Writer {
 }
 
 func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, progress *onlineProgress) (*bootstrap.App, bootstrap.Collection, error) {
-	c, err := a.settings(cmd.Context())
+	c, err := a.inspectionSettings(cmd.Context())
 	if err != nil {
 		return nil, bootstrap.Collection{}, err
 	}

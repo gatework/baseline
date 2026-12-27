@@ -3,7 +3,7 @@ package inventory
 import (
 	"errors"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 )
 
 // ErrNoTargets is a valid selection with an empty intersection with the inventory.

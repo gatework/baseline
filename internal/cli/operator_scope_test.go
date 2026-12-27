@@ -11,20 +11,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/internal/repairfile"
 	"github.com/gatework/baseline/report"
-	"github.com/gatework/netops/assess"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/assess"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 type boundFixture struct {
@@ -109,7 +109,7 @@ func TestOperatorSnapshotSelectionAndConfigurationClock(t *testing.T) {
 		{Command: "show clock", Raw: "01:02:00", RecordedAt: timeOfConfig.Add(time.Hour)},
 		{Command: "show running-config", Raw: "show running-config\n!Command: show running-config\n" + nx + "leaf#", RecordedAt: timeOfConfig},
 	}}
-	if err := snapshot.WriteDir(t.Context(), filepath.Join(runtimeRoot, c.Host.String()), c); err != nil {
+	if err := snapshot.WriteExport(t.Context(), filepath.Join(runtimeRoot, c.Host.String()), "lab", ds[0], c); err != nil {
 		t.Fatal(err)
 	}
 	_, replay, _ := snapshot.ImportSet(t.Context(), f.profile.CacheDir, "lab", f.inv, runtimeRoot, false)
@@ -181,7 +181,7 @@ func TestOperatorHistoricalAndFormalReportBinding(t *testing.T) {
 		if basis == policyTrial {
 			r.PolicyDigest = evidence.DigestString("test")
 		}
-		body, err := json.Marshal(map[string]any{"schema": "baseline.check.v1", "result": r})
+		body, err := json.Marshal(map[string]any{"schema": "gatework.operation.v2", "operation": "baseline.check", "result_version": 1, "status": "ok", "result": r})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +227,7 @@ func TestOperatorHistoricalAndFormalReportBinding(t *testing.T) {
 	if _, err := a.scopedReport(t.Context(), path, false); err == nil {
 		t.Fatal("accepted reassigned device")
 	}
-	if entries, _ := os.ReadDir(filepath.Join(f.Environ["GATEWORK_DATA_HOME"], "environments", "lab", "tools", "baseline", "remediation")); len(entries) > 0 {
+	if entries, _ := os.ReadDir(filepath.Join(nboot.Env{App: "baseline", Home: f.Home, Environ: f.Environ}.ToolDir("lab"), "remediation")); len(entries) > 0 {
 		t.Fatal("report review wrote issuance state")
 	}
 }
@@ -308,5 +308,110 @@ func TestOperatorPlanDirectoryRequiresCurrentEnvironment(t *testing.T) {
 	}
 	if code, body := f.command(t, "change", "--show", out); code == 0 || bytes.Contains(body, []byte(other.Digest)) {
 		t.Fatalf("returned foreign plan %d %s", code, body)
+	}
+}
+
+func TestEnvironmentSettingsInstall(t *testing.T) {
+	t.Parallel()
+	f := newBoundFixture(t)
+	f.OperatorEnvironment = ""
+	destination := filepath.Join(f.Environ["GATEWORK_CONFIG_HOME"], "baseline.yml")
+	for i, file := range []string{"initial.yml", "replacement.yml"} {
+		candidate := filepath.Join(f.Home, file)
+		if err := os.WriteFile(candidate, []byte("environment: lab\nparallel: 3\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, preview := range []bool{true, false} {
+			args := []string{"settings", "import", "--environment", "lab", candidate}
+			if i > 0 {
+				args = append(args, "--replace")
+			}
+			if preview {
+				args = append(args, "--dry-run")
+			}
+			code, body := f.command(t, args...)
+			var doc struct {
+				Status string
+				Result struct {
+					Path, Destination string
+					DryRun            bool `json:"dry_run"`
+				}
+			}
+			if err := json.Unmarshal(body, &doc); err != nil || code != 0 || doc.Status != "ok" || doc.Result.Path != candidate || doc.Result.Destination != destination || doc.Result.DryRun != preview {
+				t.Fatalf("%v: %d %s %v", args, code, body, err)
+			}
+			target, err := os.Readlink(destination)
+			switch {
+			case preview && i == 0:
+				if !os.IsNotExist(err) {
+					t.Fatalf("preview installed %s: %v", target, err)
+				}
+			case preview:
+				if err != nil || target != filepath.Join(f.Home, "initial.yml") {
+					t.Fatalf("preview replaced %s: %v", target, err)
+				}
+			default:
+				if err != nil || target != candidate {
+					t.Fatalf("installation %s: %v", target, err)
+				}
+			}
+		}
+	}
+}
+
+func TestConfigurationAndModeErrors(t *testing.T) {
+	t.Parallel()
+	f := newBoundFixture(t)
+	f.OperatorEnvironment = ""
+	for _, tc := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"check", "--settings", filepath.Join(f.Home, "missing.yml")}, "invalid_config"},
+		{[]string{"check", "--format", "matrix"}, "invalid_arguments"},
+		{[]string{"check", "--parallel", "501"}, "invalid_arguments"},
+		{[]string{"check", "--parallel", "0"}, "invalid_arguments"},
+		{[]string{"check", "--live", "--collect"}, "invalid_arguments"},
+		{[]string{"check", "--offline", "--collect"}, "invalid_arguments"},
+		{[]string{"check", "--snapshot", strings.Repeat("a", 64), "--collect"}, "invalid_arguments"},
+		{[]string{"collect", "--live"}, "invalid_arguments"},
+	} {
+		code, b := f.command(t, tc.args...)
+		var doc struct {
+			Status string
+			Issues []term.Issue
+		}
+		if err := json.Unmarshal(b, &doc); err != nil || code != ExitUsage || doc.Status != "invalid" || len(doc.Issues) != 1 || doc.Issues[0].Code != tc.code {
+			t.Errorf("%v: %d %s %v", tc.args, code, b, err)
+		}
+	}
+}
+
+func TestInspectionSettingsFrozenWithoutSnapshot(t *testing.T) {
+	t.Parallel()
+	f := newBoundFixture(t)
+	f.OperatorEnvironment = ""
+	config := filepath.Join(f.Home, "settings.yml")
+	policy := filepath.Join(f.Home, "policy.yml")
+	for path, body := range map[string]string{config: "policy: policy.yml\nsnapshot: " + strings.Repeat("b", 64) + "\n", policy: "layers: []\n"} {
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &app{env: f.Env, config: config}
+	first, err := loadCatalog(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{policy, config} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if second, err := loadCatalog(t.Context(), a); err != nil || second != first {
+		t.Fatalf("reloaded input: %v", err)
+	}
+	if _, err := loadCatalog(t.Context(), &app{env: f.Env, config: config}); err == nil {
+		t.Fatal("settings cache escaped invocation")
 	}
 }

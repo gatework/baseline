@@ -2,9 +2,8 @@
 package repairfile
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -12,15 +11,18 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/disk"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/disk"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/remediate"
 )
 
-const maxPlan = 128 << 20
+const (
+	maxPlan    = 128 << 20
+	maxTargets = 8 << 20
+)
 
 // Load reads a reviewed plan and checks its schema, digest and deployment schedule.
 func Load(ctx context.Context, dir string) (remediate.Plan, error) {
@@ -33,13 +35,8 @@ func Load(ctx context.Context, dir string) (remediate.Plan, error) {
 	if err != nil {
 		return p, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if err := jsonv2.Unmarshal(b, &p, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return p, fmt.Errorf("repairfile: decode plan: %w", err)
-	}
-	if dec.Decode(new(json.RawMessage)) != io.EOF {
-		return p, errors.New("repairfile: expected one plan")
 	}
 	return p, p.Validate()
 }
@@ -51,7 +48,7 @@ func Write(ctx context.Context, dir, state string, plan remediate.Plan) error {
 	}
 	if dir != "" {
 		if err := publish(dir, func(tmp *store.Store) error {
-			_, err := tmp.WriteJSON(ctx, "plan.json", plan)
+			_, err := tmp.WriteJSONLimit(ctx, "plan.json", plan, maxPlan)
 			return err
 		}); err != nil {
 			return err
@@ -61,7 +58,7 @@ func Write(ctx context.Context, dir, state string, plan remediate.Plan) error {
 	if err != nil {
 		return err
 	}
-	if _, err := trusted.WriteJSON(ctx, "plans/"+plan.Digest+"/plan.json", plan); err != nil {
+	if _, err := trusted.WriteJSONLimit(ctx, "plans/"+plan.Digest+"/plan.json", plan, maxPlan); err != nil {
 		return err
 	}
 	_, err = trusted.Write(ctx, issued(plan.Digest), []byte(plan.Digest))
@@ -108,13 +105,15 @@ func Targets(path string) (remediate.Targets, error) {
 		return nil, fmt.Errorf("repairfile: open targets: %w", err)
 	}
 	defer f.Close()
-	dec := json.NewDecoder(f)
-	dec.DisallowUnknownFields()
+	limited := &io.LimitedReader{R: f, N: maxTargets + 1}
 	var v remediate.Targets
-	if err := dec.Decode(&v); err != nil {
+	err = jsonv2.UnmarshalRead(limited, &v, jsonv2.RejectUnknownMembers(true))
+	switch {
+	case limited.N == 0:
+		return nil, fmt.Errorf("repairfile: targets exceed %d bytes", maxTargets)
+	case err != nil:
 		return nil, fmt.Errorf("repairfile: decode targets: %w", err)
-	}
-	if v == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+	case v == nil:
 		return nil, errors.New("repairfile: expected a single targets object")
 	}
 	return v, nil

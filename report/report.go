@@ -6,16 +6,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
 )
 
 // SchemaVersion is the version of the Report JSON document.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // Status is the outcome of one check on one device.
 type Status string
@@ -56,6 +56,9 @@ func (r Result) Open() bool { return r.Waiver == nil }
 
 // Device is the result of one device.
 type Device struct {
+	// Objects records the scope actually assessed, including successful and excluded members.
+	Objects map[assess.RuleID][]Object `json:"objects,omitempty"`
+
 	// SNMPVersions are observed on an enabled agent, even if the version rule is disabled.
 	SNMPVersions    []baseline.SNMPVersion              `json:"snmp_versions,omitempty"`
 	SiteParameters  map[assess.RuleID][]string          `json:"site_parameters,omitempty"`

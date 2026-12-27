@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -23,6 +23,7 @@ type RecheckReceipt struct {
 	Rule        assess.RuleID   `json:"rule"`
 	Subject     assess.Subject  `json:"subject"`
 	Port        string          `json:"interface,omitempty"`
+	Binding     string          `json:"binding,omitempty"`
 	Before      evidence.Digest `json:"before,omitempty"`
 	After       evidence.Digest `json:"after,omitempty"`
 	State       string          `json:"state"`
@@ -65,27 +66,21 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 		} else if found && p != nil {
 			state = recheckState(old, now, c, fresh, statuses[c.ID])
 		}
+		members := objectStatuses(now, c.ID)
+		complete := !now.RuleIncomplete(c.ID) && (!fresh.Definition.Valid() || c.Definition.Valid())
 		for _, key := range index.keys[c.ID] {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			counts := index.observed[key]
-			receipt := RecheckReceipt{Device: old.Device.ID, Rule: c.ID, Subject: index.subjects[key.subject], Port: key.port, Deviation: key.deviation, Endpoint: key.endpoint, PriorCount: index.prior[key], Before: old.Source.Digest, After: now.Source.Digest, State: state}
+			receipt := RecheckReceipt{Device: old.Device.ID, Rule: c.ID, Subject: index.subjects[key.subject], Port: key.port, Binding: key.binding, Deviation: key.deviation, Endpoint: key.endpoint, PriorCount: index.prior[key], Before: old.Source.Digest, After: now.Source.Digest, State: state}
 			if after != nil && !found {
 				receipt.Reason = "rule_retired"
 			}
-			if state == "evaluated" {
+			if state == "evaluated" || state == "not_applicable" {
 				receipt.OpenCount, receipt.WaivedCount = counts.open, counts.waived
-				switch {
-				case counts.open > 0:
-					receipt.State = "still_open"
-				case counts.waived > 0:
-					receipt.State = "waived"
-				case !canClose || missingIdentity(key, index.ambiguous) || now.RuleIncomplete(c.ID) || !objectPresent(receipt, now, p) || fresh.Definition.Valid() && !c.Definition.Valid():
-					receipt.State = "insufficient_evidence"
-				default:
-					receipt.State = "config_resolved"
-				}
+				verified := canClose && complete && !missingIdentity(key, index.ambiguous)
+				receipt.State = resolution(receipt, members, now, p, verified)
 			}
 			rows = append(rows, receipt)
 		}
@@ -94,8 +89,8 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 }
 
 type deviationKey struct {
-	rule                               assess.RuleID
-	subject, port, deviation, endpoint string
+	rule                                        assess.RuleID
+	subject, port, binding, deviation, endpoint string
 }
 type deviationCounts struct{ open, waived int }
 
@@ -130,6 +125,14 @@ func deviationKeys(f assess.Finding) []deviationKey {
 			key.endpoint = endpoint
 			keys = append(keys, key)
 		}
+	case f.Rule == "nac.domain":
+		for _, field := range f.Fields {
+			if field.Key == "binding" {
+				key.binding = field.Value
+				key.subject = report.ObjectKey("binding", field.Value)
+				keys = append(keys, key)
+			}
+		}
 	case f.Rule == "nac.ports" || strings.HasPrefix(string(f.Rule), "iface."):
 		for _, field := range f.Fields {
 			if field.Key == "interface" {
@@ -144,13 +147,69 @@ func deviationKeys(f assess.Finding) []deviationKey {
 	return keys
 }
 
-func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool {
-	if r.Port != "" {
-		if r.Rule == "nac.ports" {
-			return d.PortAccess != nil && slices.ContainsFunc(d.PortAccess.Ports, func(x baseline.PortDecision) bool { return x.Name == r.Port && x.State == baseline.PortPass })
-		}
-		return slices.ContainsFunc(p.Interfaces, func(i baseline.Interface) bool { return i.Name == r.Port })
+// objectStatuses indexes the positive observations once per rule. Repeated
+// identities cannot establish which previous object was examined.
+func objectStatuses(d report.Device, id assess.RuleID) map[string]report.Status {
+	objects, ok := d.ObjectsFor(id)
+	if !ok {
+		return nil
 	}
+	members := make(map[string]report.Status, len(objects))
+	for _, o := range objects {
+		if _, exists := members[o.Subject]; exists {
+			o.Status = report.StatusIncomplete
+		}
+		members[o.Subject] = o.Status
+	}
+	return members
+}
+
+func resolution(r RecheckReceipt, members map[string]report.Status, d report.Device, p *baseline.Posture, verified bool) string {
+	switch {
+	case r.OpenCount > 0:
+		return "still_open"
+	case r.WaivedCount > 0:
+		return "waived"
+	case !verified:
+		return "insufficient_evidence"
+	}
+	var key string
+	switch {
+	case r.Binding != "":
+		key = report.ObjectKey("binding", r.Binding)
+	case r.Port != "":
+		key = report.ObjectKey("interface", r.Port)
+	case r.Rule == "nac.ports" || r.Rule == "nac.domain" || strings.HasPrefix(string(r.Rule), "iface."):
+		return "insufficient_evidence"
+	case members != nil && r.Deviation == "":
+		key = r.Subject.ObjectKey("device")
+	case r.State == "not_applicable":
+		return r.State
+	case objectPresent(r, d, p):
+		return "config_resolved"
+	default:
+		return "insufficient_evidence"
+	}
+	if members == nil {
+		return "insufficient_evidence"
+	}
+	if r.Rule == "nac.ports" && r.State == "not_applicable" {
+		return r.State
+	}
+	status, present := members[key]
+	switch {
+	case !present:
+		return "object_missing"
+	case status == report.StatusNotApplicable:
+		return "not_applicable"
+	case status == report.StatusPass && r.State == "evaluated":
+		return "config_resolved"
+	default:
+		return "insufficient_evidence"
+	}
+}
+
+func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool {
 	parts := r.Subject.Parts()
 	if len(parts) == 0 || parts[0].Kind != "device" || parts[0].Key != d.Device.Label() {
 		return false
@@ -190,12 +249,13 @@ func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool 
 }
 
 func usableSource(src report.Source) bool {
-	return src.Status == backup.StatusAvailable && src.Digest.Valid() && src.Origin != cache.SourceFallback && src.Reason == "" && (src.Attempt == nil || !src.Attempt.Failed())
+	return src.Status == backup.StatusAvailable && src.Digest.Valid() && src.Origin != cache.SourceFallback && src.Origin != cache.SourceUnavailable && (src.Identity == "" || src.Identity == cache.IdentityMatched) && src.Reason == "" && (src.Attempt == nil || !src.Attempt.Failed())
 }
 
 // Old observations can demonstrate a remaining deviation, never its resolution.
 func freshForClosure(before, after report.Source) bool {
-	return !before.CapturedAt.IsZero() && after.CapturedAt.After(before.CapturedAt) && usableSource(after)
+	return !before.CapturedAt.IsZero() && after.CapturedAt.After(before.CapturedAt) && after.VerifiedForClosure() &&
+		(before.Identity == "" || before.Identity == cache.IdentityMatched) && (!before.Snapshot.Valid() || after.Snapshot != before.Snapshot)
 }
 
 func recheckState(old, now report.Device, c, current report.Check, status report.Status) string {
@@ -234,7 +294,9 @@ func recheckState(old, now report.Device, c, current report.Check, status report
 	switch status {
 	case report.StatusPass, report.StatusFail, report.StatusWaived:
 		return "evaluated"
-	case report.StatusDisabled, report.StatusIncomplete, report.StatusNotApplicable, report.StatusError, report.StatusUnsupported:
+	case report.StatusNotApplicable:
+		return "not_applicable"
+	case report.StatusDisabled, report.StatusIncomplete, report.StatusError, report.StatusUnsupported:
 		return "insufficient_evidence"
 	}
 	return "insufficient_evidence"
@@ -250,8 +312,8 @@ func blockPresent(p *baseline.Posture, parts []assess.SubjectPart) bool {
 			return false
 		}
 		var match *parse.Node
-		for _, node := range parent.Children {
-			if node.Text == part.Key && p.Config.Dialect().Mask(node.Text) == node.Text {
+		for node := range parent.Children() {
+			if node.Text() == part.Key && p.Config.Dialect().Mask(node.Text()) == node.Text() {
 				if match != nil {
 					return false
 				}

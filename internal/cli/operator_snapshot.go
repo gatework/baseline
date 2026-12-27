@@ -9,11 +9,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/baseline/internal/bootstrap"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 func (a *app) scopeSnapshots(group *cobra.Command) {
@@ -36,14 +36,13 @@ func (a *app) scopeSnapshots(group *cobra.Command) {
 }
 
 func (a *app) snapshotInventory(ctx context.Context) (string, string, *device.Inventory, error) {
-	name := a.env.OperatorEnvironment
-	profile, err := a.operatorProfile(ctx)
-	if name == "" {
-		cfg, settingsErr := a.settings(ctx)
-		if settingsErr != nil {
-			return "", "", nil, settingsErr
-		}
-		profile, err = a.runtimeEnv().ReadEnvironment(ctx, a.read.Environment, cfg.Environment)
+	cfg, err := a.settings(ctx)
+	if err != nil {
+		return "", "", nil, err
+	}
+	profile, err := a.runtimeEnv().ReadEnvironment(ctx, a.read.Environment, cfg.Environment)
+	if a.env.OperatorEnvironment == "default" && errors.Is(err, fs.ErrNotExist) {
+		err = nil
 	}
 	if err != nil || profile == nil {
 		return "", "", nil, err
@@ -75,7 +74,7 @@ func (a *app) snapshotList(cmd *cobra.Command, kind string) error {
 			if err != nil {
 				return err
 			}
-			if set.Manifest.Kind == kind && set.Manifest.Environment == name && matchesSnapshotInventory(inv, set, sel) {
+			if set.Manifest.Kind == kind && set.Manifest.Environment == name && matchesSnapshotInventory(inv, set, sel, a.resolved.Classify) {
 				ids = append(ids, id)
 			}
 		}
@@ -83,13 +82,13 @@ func (a *app) snapshotList(cmd *cobra.Command, kind string) error {
 	return writeResult(cmd, ids)
 }
 
-func matchesSnapshotInventory(inv *device.Inventory, set *snapshot.Set, sel device.Selector) bool {
+func matchesSnapshotInventory(inv *device.Inventory, set *snapshot.Set, sel device.Selector, classify func(device.Device) device.Device) bool {
 	matched := false
 	for _, m := range set.Manifest.Members {
 		if !currentDevice(inv, m.Device) {
 			return false
 		}
-		matched = matched || sel.Match(m.Device)
+		matched = matched || sel.Match(classify(m.Device))
 	}
 	return matched
 }
@@ -97,6 +96,20 @@ func matchesSnapshotInventory(inv *device.Inventory, set *snapshot.Set, sel devi
 func currentDevice(inv *device.Inventory, d device.Device) bool {
 	now, ok := inv.ByAddr(d.Mgmt)
 	return ok && now.ID == d.ID && now.Platform == d.Platform && now.Labels["view"] == d.Labels["view"]
+}
+
+type configurationMember struct {
+	snapshot.Member
+	Configuration       backup.Status `json:"configuration_status"`
+	ConfigurationDigest string        `json:"configuration_sha256,omitempty"`
+}
+
+type snapshotResult struct {
+	ID          string                `json:"snapshot_id"`
+	Kind        string                `json:"kind"`
+	Environment string                `json:"environment"`
+	Counts      backup.Counts         `json:"counts"`
+	Members     []configurationMember `json:"members"`
 }
 
 func (a *app) snapshotShow(cmd *cobra.Command, id string) error {
@@ -119,7 +132,12 @@ func (a *app) snapshotShow(cmd *cobra.Command, id string) error {
 	if err != nil {
 		return err
 	}
-	selected := inv.Select(sel)
+	selected := make([]device.Device, 0)
+	for _, d := range inv.All() {
+		if sel.Match(a.resolved.Classify(d)) {
+			selected = append(selected, d)
+		}
+	}
 	if len(selected) == 0 {
 		return ncli.ErrNoData
 	}
@@ -127,12 +145,7 @@ func (a *app) snapshotShow(cmd *cobra.Command, id string) error {
 	if err != nil {
 		return err
 	}
-	type member struct {
-		snapshot.Member
-		Configuration       backup.Status `json:"configuration_status"`
-		ConfigurationDigest string        `json:"configuration_sha256,omitempty"`
-	}
-	rows := []member{}
+	rows := []configurationMember{}
 	byAddr := make(map[netip.Addr]backup.Record, len(obs.Records))
 	for _, r := range obs.Records {
 		byAddr[r.Host] = r
@@ -143,10 +156,10 @@ func (a *app) snapshotShow(cmd *cobra.Command, id string) error {
 			if set.Manifest.Kind == "runtime" && !m.ObservedAt.IsZero() {
 				m.TimeBasis = "recorded_at"
 			}
-			rows = append(rows, member{m, r.Status, r.Digest})
+			rows = append(rows, configurationMember{m, r.Status, r.Digest})
 		}
 	}
-	err = writeResult(cmd, map[string]any{"snapshot_id": id, "kind": set.Manifest.Kind, "environment": name, "members": rows, "counts": obs.Counts})
+	err = writeResult(cmd, snapshotResult{id, set.Manifest.Kind, name, obs.Counts, rows})
 	if err == nil && (len(rows) == 0 || obs.Counts.Available < len(rows)) {
 		return ncli.ErrNoData
 	}

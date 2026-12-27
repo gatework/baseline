@@ -10,10 +10,10 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/gatework/netops/assess"
-	textrule "github.com/gatework/netops/baseline"
-	"github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/assess"
+	textrule "github.com/gatework/netops/v2/baseline"
+	"github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
 )
 
 // ErrInvalid reports an invalid policy document.
@@ -110,6 +110,9 @@ func Decode(body []byte) (*Policy, error) {
 		}
 		if l.except, err = ParseSelector(l.Except...); err != nil {
 			return nil, fmt.Errorf("%w: layer %s: %w", ErrInvalid, l.Name, err)
+		}
+		if err := p.validateTemplates(l); err != nil {
+			return nil, err
 		}
 		p.layers = append(p.layers, l)
 	}

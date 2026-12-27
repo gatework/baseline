@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/gatework/baseline/operator"
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 type harness struct {
@@ -65,19 +65,30 @@ func (h *harness) call(t *testing.T, name string, args map[string]any, want ...s
 		t.Fatal(name)
 	}
 	d, err := tool.Invoke(t.Context(), args)
-	status, _ := d["status"].(string)
-	if err != nil || !slices.Contains(want, status) {
-		t.Fatalf("%s = %v, %v", name, d, err)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
 	}
-	b, err := json.Marshal(d["result"])
+	b, err := json.Marshal(d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result map[string]any
-	if err := json.Unmarshal(b, &result); err != nil {
+	// Artifact receipts preserve JSON numbers as json.Number while direct
+	// operations retain the native Go type. Verify the public wire shape.
+	var reply struct {
+		Schema    string         `json:"schema"`
+		Operation string         `json:"operation"`
+		Version   int            `json:"result_version"`
+		RequestID string         `json:"request_id"`
+		Status    string         `json:"status"`
+		Result    map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal(b, &reply); err != nil {
 		t.Fatal(err)
 	}
-	return result
+	if !slices.Contains(want, reply.Status) || reply.Schema != "gatework.operation.v2" || reply.Operation != "baseline."+name || reply.Version != 1 || reply.RequestID == "" {
+		t.Fatalf("%s = %s", name, b)
+	}
+	return reply.Result
 }
 
 func TestArtifactsAndCatalog(t *testing.T) {
@@ -122,13 +133,13 @@ func TestArtifactsAndCatalog(t *testing.T) {
 
 func TestReportExportAndReplay(t *testing.T) {
 	h := newHarness(t)
-	r := h.call(t, "cache.import", map[string]any{"file": "backup"}, "ok", "incomplete")
+	r := h.call(t, "cache.import", map[string]any{"file": "backup"}, "ok", "partial")
 	id, _ := r["snapshot"].(string)
 	if len(id) != 64 {
 		t.Fatalf("no configuration snapshot: %+v", r)
 	}
 	for _, format := range []string{"json", "xlsx", "matrix"} {
-		res := h.call(t, "report.export", map[string]any{"format": format, "snapshot": id, "check": []any{"ntp.servers"}}, "ok", "findings", "incomplete")
+		res := h.call(t, "report.export", map[string]any{"format": format, "snapshot": id, "check": []any{"ntp.servers"}}, "ok", "findings", "partial")
 		file, _ := res["path"].(string)
 		if !filepath.IsLocal(file) {
 			t.Fatal(res)
@@ -140,13 +151,16 @@ func TestReportExportAndReplay(t *testing.T) {
 		switch format {
 		case "json":
 			var native struct {
-				Schema string
-				Result struct{ Devices []any }
+				Schema        string
+				Operation     string
+				RequestID     string `json:"request_id"`
+				ResultVersion int    `json:"result_version"`
+				Result        struct{ Devices []any }
 			}
-			if err := json.Unmarshal(body, &native); err != nil || native.Schema != "baseline.report.v1" || len(native.Result.Devices) != 1 {
+			if err := json.Unmarshal(body, &native); err != nil || native.Schema != "gatework.operation.v2" || native.Operation != "baseline.report" || native.RequestID == "" || native.ResultVersion != 1 || len(native.Result.Devices) != 1 {
 				t.Fatalf("%s: %v", file, err)
 			}
-			h.call(t, "explain", map[string]any{"report": file, "target": "ntp.servers", "device": "LAB2-LEF01"}, "ok", "incomplete")
+			h.call(t, "explain", map[string]any{"report": file, "target": "ntp.servers", "device": "LAB2-LEF01"}, "ok", "partial")
 		case "xlsx":
 			if _, err := zip.NewReader(bytes.NewReader(body), int64(len(body))); err != nil {
 				t.Fatal(err)
@@ -157,7 +171,7 @@ func TestReportExportAndReplay(t *testing.T) {
 			}
 		}
 	}
-	trial := h.call(t, "check.trial.export", map[string]any{"snapshot": id, "check": []any{"ntp.servers"}, "policy": "policy.yml"}, "ok", "incomplete", "findings")
+	trial := h.call(t, "check.trial.export", map[string]any{"snapshot": id, "check": []any{"ntp.servers"}, "policy": "policy.yml"}, "ok", "partial", "findings")
 	path, _ := trial["path"].(string)
 	provenance, err := os.ReadFile(filepath.Join(h.root, filepath.Dir(path), "provenance.json"))
 	if err != nil || !bytes.Contains(provenance, []byte("policy_sha256")) {
@@ -178,12 +192,28 @@ func TestCollectionExclusionPrecedesNetworkAccess(t *testing.T) {
 			t.Fatal(id, "missing exclusion")
 		}
 		doc, err := item.Invoke(t.Context(), map[string]any{"select": []string{"site=lab"}, "exclude": []string{"id=local"}})
-		if err != nil || doc["status"] != "incomplete" {
+		// collect returns an empty collection receipt. The assessment
+		// commands have no report to return when selection is empty.
+		status, issue := "failed", "no_targets"
+		if id == "collect" {
+			status, issue = "partial", "partial"
+		}
+		if err != nil || doc["schema"] != "gatework.operation.v2" || doc["operation"] != "baseline."+id || doc["result_version"] != 1 || doc["status"] != status {
 			t.Fatalf("%s: %v %v", id, doc, err)
+		}
+		issues, err := json.Marshal(doc["issues"])
+		if err != nil || !bytes.Contains(issues, []byte(`"code":"`+issue+`"`)) {
+			t.Fatalf("%s lost reason: %s", id, issues)
+		}
+		if id != "collect" && (!bytes.Contains(issues, []byte(`"field":"select"`)) || !bytes.Contains(issues, []byte(`"reason":"no_match"`))) {
+			t.Fatalf("%s lost selection diagnostics: %s", id, issues)
 		}
 		raw, err := json.Marshal(doc["result"])
 		if err != nil {
 			t.Fatal(err)
+		}
+		if (id == "collect") == bytes.Equal(raw, []byte("null")) {
+			t.Fatalf("%s: unexpected result %s", id, raw)
 		}
 		if bytes.Contains(raw, []byte("127.0.0.1")) {
 			t.Fatalf("%s returned excluded device: %s", id, raw)
@@ -222,5 +252,64 @@ func TestSettingsArtifactPoliciesShareTheRequestScope(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMetadataQueriesNeedNoEvidence(t *testing.T) {
+	h := newHarness(t)
+	config := filepath.Join(os.Getenv("GATEWORK_CONFIG_HOME"), "baseline.yml")
+	if err := os.WriteFile(config, []byte("environment: lab\nsnapshot: "+strings.Repeat("a", 64)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		op   string
+		args map[string]any
+	}{
+		{"checks", map[string]any{"topic": []string{"ntp"}}},
+		{"checks", map[string]any{"topics": true, "topic": []string{"ntp"}}},
+		{"capabilities", map[string]any{}},
+	} {
+		tool := h.tools[tc.op]
+		doc, err := tool.Invoke(t.Context(), tc.args)
+		if err != nil || doc["status"] != "ok" {
+			t.Fatalf("%s: %v %v", tc.op, doc["status"], err)
+		}
+		data, err := json.Marshal(doc["result"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []map[string]any
+		if err = json.Unmarshal(data, &rows); err != nil || len(rows) == 0 {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if tc.op == "checks" && row["topic"] != "ntp" {
+				t.Fatalf("wrong rule topic: %v", row)
+			}
+			if tc.op == "capabilities" && (row["deploy"] != false || row["readback"] == true && row["audit"] != true) {
+				t.Fatalf("bad capability: %v", row)
+			}
+		}
+	}
+}
+
+func TestMetadataDiagnostics(t *testing.T) {
+	h := newHarness(t)
+	for _, topics := range []bool{false, true} {
+		_, err := h.tools["checks"].Invoke(t.Context(), map[string]any{"topic": []string{"private-value"}, "topics": topics})
+		issue := op.ErrorIssue(err)
+		if err == nil || issue.Code != "invalid_arguments" || issue.Field != "topic" || issue.Reason != "unknown" || strings.Contains(err.Error(), "private-value") {
+			t.Fatalf("query diagnostic = %+v, err = %v", issue, err)
+		}
+	}
+	config := filepath.Join(os.Getenv("GATEWORK_CONFIG_HOME"), "baseline.yml")
+	if err := os.WriteFile(config, []byte("unexpected_field: private-value\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"checks", "capabilities"} {
+		_, err := h.tools[name].Invoke(t.Context(), map[string]any{})
+		if err == nil || op.ErrorIssue(err).Code != "invalid_config" || strings.Contains(err.Error(), config) {
+			t.Fatalf("settings error for %s = %v", name, err)
+		}
 	}
 }

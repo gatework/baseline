@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/v2/assess"
 
 	"github.com/gatework/baseline"
 )
@@ -90,6 +90,7 @@ func (r Report) Summary() Summary {
 		s.Checks.Failed += h.Failed
 		s.Checks.Waived += h.Waived
 		s.Checks.Unsupported += h.Unsupported
+		s.Checks.NotApplicable += h.NotApplicable
 		s.Checks.Disabled += h.Disabled
 		s.Checks.Errors += h.Errors
 		s.Checks.MissingEvidence += h.MissingEvidence

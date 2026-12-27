@@ -9,7 +9,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/v2/assess"
 )
 
 // The typed YAML decoder drops null list members and maps an explicit null
@@ -47,7 +47,7 @@ func indexLookups(vars map[string]Lookup) error {
 		if _, builtin := builtins[name]; builtin || !varName.MatchString(name) {
 			return fmt.Errorf("%w: variable %q", ErrInvalid, name)
 		}
-		if _, ok := builtins[v.By]; !ok && (!strings.HasPrefix(v.By, "label.") || v.By == "label.") {
+		if !deviceVariable(v.By) {
 			return fmt.Errorf("%w: variable %s: by %q is not a device variable", ErrInvalid, name, v.By)
 		}
 		index := make(map[string]any, len(v.Values))
@@ -62,6 +62,41 @@ func indexLookups(vars map[string]Lookup) error {
 		vars[name] = v
 	}
 	return nil
+}
+
+// Validate even shadowed layers before matching inventory. A malformed
+// reference must never silently become a literal policy expectation.
+func (p *Policy) validateTemplates(l Layer) error {
+	for _, id := range slices.Sorted(maps.Keys(l.Checks)) {
+		params := l.Checks[id].Params
+		for _, name := range slices.Sorted(maps.Keys(params)) {
+			if !p.validTemplate(params[name]) {
+				return fmt.Errorf("%w: layer %s: %s.%s: malformed or unknown variable reference", ErrInvalid, l.Name, id, name)
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Policy) validTemplate(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		return !slices.ContainsFunc(v, func(item any) bool { return !p.validTemplate(item) })
+	case string:
+		for {
+			_, rest, ok := strings.Cut(v, "${")
+			if !ok {
+				return true
+			}
+			name, tail, closed := strings.Cut(rest, "}")
+			_, lookup := p.vars[name]
+			if !closed || (!lookup && !deviceVariable(name)) {
+				return false
+			}
+			v = tail
+		}
+	}
+	return true
 }
 
 // foldKey uses the same Unicode equivalence classes as strings.EqualFold.

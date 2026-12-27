@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/baseline/policy"
 )
@@ -83,7 +83,7 @@ func TestPolicy_Resolve(t *testing.T) {
 		{"tst access", dev("TST2-1-SW01", "tst", "sw"), []string{"default", "tst-lab"}, []any{"10.0.0.1", "10.0.0.2"}, "any", "tst", false, assess.SeverityLow},
 		{"tst prod excluded", dev("TST2-PROD-SW01", "tst", "sw"), []string{"default"}, []any{"10.0.0.1", "10.0.0.2"}, "strict", "tst", false, assess.SeverityUnset},
 		{"lab leaf", dev("LAB3-LEF01", "lab", "leaf"), []string{"default", "datacenter"}, []any{"10.1.0.1"}, "strict", "lab", true, assess.SeverityUnset},
-		{"unknown region", dev("X", "", ""), []string{"default"}, []any{"10.9.0.1"}, "strict", "", false, assess.SeverityUnset},
+		{"unlisted region", dev("X", "other", ""), []string{"default"}, []any{"10.9.0.1"}, "strict", "other", false, assess.SeverityUnset},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

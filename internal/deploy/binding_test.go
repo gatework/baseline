@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/remediate"

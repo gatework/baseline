@@ -6,11 +6,13 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
 
 	"github.com/gatework/baseline/remediate"
 )
@@ -77,11 +79,11 @@ type watchedSave struct {
 	check func(context.Context) error
 }
 
-func (d *watchedSave) Save(ctx context.Context) error {
+func (d *watchedSave) SaveReviewed(ctx context.Context, digest evidence.Digest, beforeSend func(context.Context) error) (ops.SaveReceipt, error) {
 	if err := d.check(ctx); err != nil {
-		return err
+		return ops.SaveReceipt{}, err
 	}
-	return d.testDevice.Save(ctx)
+	return d.testDevice.SaveReviewed(ctx, digest, beforeSend)
 }
 
 func TestSaveOnlyJournalsIntentAndFinalOutcome(t *testing.T) {
@@ -140,5 +142,102 @@ func TestRetryRefusesChangedMarkerUnderLease(t *testing.T) {
 	run, err := Run(t.Context(), p, opt)
 	if err == nil || run.Failure != failure.CodeUnconfirmed || d.saves != 1 || d.writes != 1 {
 		t.Fatalf("used stale marker: %+v %v", run, err)
+	}
+}
+
+type unconfirmedSave struct{ *testDevice }
+
+func (d unconfirmedSave) SaveReviewed(ctx context.Context, digest evidence.Digest, beforeSend func(context.Context) error) (ops.SaveReceipt, error) {
+	if err := d.CheckSave(ctx, digest); err != nil {
+		return ops.SaveReceipt{}, err
+	}
+	if err := beforeSend(ctx); err != nil {
+		return ops.SaveReceipt{}, err
+	}
+	d.saves++
+	return ops.SaveReceipt{Attempted: true, Sent: true, Uncertain: true}, nil
+}
+
+func TestV2GateAndSaveProof(t *testing.T) {
+	t.Run("inventory denial", func(t *testing.T) {
+		p := oneDevicePlan()
+		opt, _ := harness(t, p)
+		opt.Open.Authorize = func(device.Device) error { return errors.New("inventory changed") }
+		opt.Open.Open = func(context.Context, device.Device, func(context.Context, Session) error) (error, error) {
+			t.Error("opened unauthorized device")
+			return nil, nil
+		}
+		r, err := Run(t.Context(), p, opt)
+		if err == nil || len(r.Deployment.Denied) != 1 {
+			t.Fatalf("missing denial: %v (%v)", r.Deployment.Denied, err)
+		}
+	})
+	t.Run("nil error is insufficient", func(t *testing.T) {
+		p := testPlan()
+		opt, ds := harness(t, p)
+		opt.Open.Open = func(ctx context.Context, d device.Device, run func(context.Context, Session) error) (error, error) {
+			return run(ctx, unconfirmedSave{ds[d.ID]}), nil
+		}
+		r, err := Run(t.Context(), p, opt)
+		first := r.Devices[p.Devices[0].Device.ID]
+		if err == nil || r.Deployment.Gate == nil || !r.Deployment.Gate.Allowed || !first.SaveAttempted ||
+			first.SaveAcknowledged || first.Persisted || ds[p.Devices[1].Device.ID].writes != 0 {
+			t.Fatalf("missing save evidence advanced deployment: %v (%v)", first, err)
+		}
+	})
+}
+
+func TestReviewedSaveBlocksProcedureDriftBeforeWrites(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		policy int
+		digest evidence.Digest
+		opens  int
+	}{
+		{"missing policy", 0, fakeProcedure(), 0},
+		{"unknown policy", 2, fakeProcedure(), 0},
+		{"missing procedure", 1, "", 0},
+		{"changed procedure", 1, evidence.DigestString("previous dialogue"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := oneDevicePlan()
+			original := p.Digest
+			p.SavePolicy = tc.policy
+			p.Devices[0].SaveProcedure = tc.digest
+			p = seal(p)
+			if p.Digest == original {
+				t.Fatal("review digest did not bind persistence")
+			}
+			opt, devices := harness(t, p)
+			deviceState := devices[p.Devices[0].Device.ID]
+			open := opt.Open.Open
+			opened := 0
+			opt.Open.Open = func(ctx context.Context, d device.Device, fn func(context.Context, Session) error) (error, error) {
+				opened++
+				return open(ctx, d, fn)
+			}
+			result, err := Run(t.Context(), p, opt)
+			if err == nil || opened != tc.opens || deviceState.writes != 0 || deviceState.saves != 0 || result.Status == "complete" {
+				t.Fatalf("invalid save review reached writes: status=%q opens=%d writes=%d saves=%d err=%v", result.Status, opened, deviceState.writes, deviceState.saves, err)
+			}
+		})
+	}
+}
+
+func TestGovernanceCapsWholePlanBeforeFirstWave(t *testing.T) {
+	t.Parallel()
+	p := testPlan()
+	opts, devices := harness(t, p)
+	opts.Policy = governance.Policy{MaxDevices: map[governance.Class]int{governance.ClassNormal: 1}}
+	r, err := Run(t.Context(), p, opts)
+	if err == nil || r.Deployment.Gate == nil || r.Deployment.Gate.Allowed {
+		t.Fatalf("expected independent gate refusal: %v, %+v", err, r.Deployment.Gate)
+	}
+	for _, d := range devices {
+		if d.writes != 0 || d.saves != 0 {
+			t.Fatal("over-limit plan reached device")
+		}
 	}
 }

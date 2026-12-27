@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 )
@@ -21,8 +21,8 @@ func nacRules() []Rule {
 		assess.Check(meta("nac.ports", titleNACPorts, assess.SeverityMedium, assess.CategorySecurity,
 			facets(baseline.FacetWiredPorts), assess.List("exempt_interfaces"), assess.List("exempt_descriptions"),
 			assess.List("exempt_vlans")), nacPorts),
-		assess.Check(meta("nac.domain", titleNACDomain, assess.SeverityMedium, assess.CategoryConfiguration, f,
-			assess.Text("domain", "")), nacDomain),
+		domainRule{assess.Check(meta("nac.domain", titleNACDomain, assess.SeverityMedium, assess.CategoryConfiguration, f,
+			assess.Text("domain", "")), nacDomain)},
 		assess.Check(meta("nac.method", titleNACMethod, assess.SeverityLow, assess.CategorySecurity, f,
 			assess.Text("method", "eap")), func(in Input) []assess.Finding {
 			p := in.Model
@@ -35,27 +35,69 @@ func nacRules() []Rule {
 	}
 }
 
+// interfaceRule enumerates the same scope for assessment and later comparison.
+// A port outside the scope is not a successful check.
+type interfaceRule struct {
+	Rule
+	applies func(baseline.Interface) bool
+}
+
 func interfaceRules() []Rule {
-	f := facets(baseline.FacetInterface)
+	rule := func(kind, title string, severity assess.Severity, category assess.Category, applies, fails func(baseline.Interface) bool) interfaceRule {
+		m := meta(assess.RuleID("iface."+kind), title, severity, category, facets(baseline.FacetInterface),
+			assess.List("exempt_descriptions"))
+		return interfaceRule{Rule: assess.Check(m, func(in Input) []assess.Finding {
+			return ports(in, kind, applies, fails)
+		}), applies: applies}
+	}
 	return []Rule{
-		assess.Check(meta("iface.edge", titleIfaceEdge, assess.SeverityLow, assess.CategoryConfiguration, f,
-			assess.List("exempt_descriptions")), func(in Input) []assess.Finding {
-			return ports(in, "edge", func(i baseline.Interface) bool { return i.EndHost() && !i.Edge })
-		}),
-		assess.Check(meta("iface.description", titleIfaceDescription, assess.SeverityInfo, assess.CategoryConfiguration, f,
-			assess.List("exempt_descriptions")), func(in Input) []assess.Finding {
-			return ports(in, "description", func(i baseline.Interface) bool {
-				uplink := i.Kind == baseline.InterfacePhysical || i.Kind == baseline.InterfaceAggregate
-				return uplink && !i.Shutdown && (i.Mode == baseline.PortTrunk || i.Mode == baseline.PortRouted) &&
-					i.Description == ""
-			})
-		}),
-		assess.Check(meta("iface.vlan1", titleIfaceVLAN1, assess.SeverityLow, assess.CategorySecurity, f,
-			assess.List("exempt_descriptions")), func(in Input) []assess.Finding {
-			return ports(in, "vlan1", func(i baseline.Interface) bool {
-				return i.EndHost() && i.Mode == baseline.PortAccess && i.AccessVLAN == 1
-			})
-		}),
+		rule("edge", titleIfaceEdge, assess.SeverityLow, assess.CategoryConfiguration, baseline.Interface.EndHost,
+			func(i baseline.Interface) bool { return !i.Edge }),
+		rule("description", titleIfaceDescription, assess.SeverityInfo, assess.CategoryConfiguration, func(i baseline.Interface) bool {
+			uplink := i.Kind == baseline.InterfacePhysical || i.Kind == baseline.InterfaceAggregate
+			return uplink && !i.Shutdown && (i.Mode == baseline.PortTrunk || i.Mode == baseline.PortRouted)
+		}, func(i baseline.Interface) bool { return i.Description == "" }),
+		rule("vlan1", titleIfaceVLAN1, assess.SeverityLow, assess.CategorySecurity,
+			func(i baseline.Interface) bool { return i.EndHost() && i.Mode == baseline.PortAccess },
+			func(i baseline.Interface) bool { return i.AccessVLAN == 1 }),
+	}
+}
+
+func exclusion(i baseline.Interface, applies func(baseline.Interface) bool, exempt []string) string {
+	switch {
+	case !applies(i):
+		return "outside_scope"
+	case i.Description != "" && anyGlob(exempt, i.Description):
+		return "exempt_description"
+	default:
+		return ""
+	}
+}
+
+// VisitObjects is called only after the engine has validated these overrides.
+func (r interfaceRule) VisitObjects(p *baseline.Posture, policy assess.RulePolicy, visit func(subject assess.Subject, line int, skip string)) {
+	exempt := policyList(policy, "exempt_descriptions")
+	for _, i := range p.Interfaces {
+		visit(assess.NewSubject("interface", i.Name), i.Line, exclusion(i, r.applies, exempt))
+	}
+}
+
+type domainRule struct{ Rule }
+
+func bindingKey(b baseline.NACDomain) string {
+	return strings.TrimSpace(b.Method + " " + b.Binding)
+}
+
+// VisitObjects identifies the binding by path and authentication method.
+// The observed domain is a mutable attribute, never the identity.
+func (domainRule) VisitObjects(p *baseline.Posture, policy assess.RulePolicy, visit func(subject assess.Subject, line int, skip string)) {
+	want, _ := policy.Params["domain"].(string)
+	skip := ""
+	if want == "" {
+		skip = "no_expectation"
+	}
+	for _, b := range p.NAC.DomainBindings() {
+		visit(assess.NewSubject("binding", bindingKey(b)), b.Line, skip)
 	}
 }
 
@@ -134,12 +176,12 @@ func nacPorts(in Input) []assess.Finding {
 
 // ports aggregates the interfaces that bad selects, minus those whose
 // description matches exempt_descriptions, into one finding per device.
-func ports(in Input, kind string, bad func(baseline.Interface) bool) []assess.Finding {
+func ports(in Input, kind string, applies, bad func(baseline.Interface) bool) []assess.Finding {
 	p := in.Model
 	exempt := in.Params.List("exempt_descriptions")
 	f := assess.Finding{Subject: device(p).Child("ports", kind), Remediation: &assess.Remediation{Summary: fixInterface}}
 	for _, i := range p.Interfaces {
-		if bad(i) && (i.Description == "" || !anyGlob(exempt, i.Description)) {
+		if bad(i) && exclusion(i, applies, exempt) == "" {
 			f.Fields = append(f.Fields, evidence.Field{Key: "interface", Value: i.Name})
 			f.Evidence = append(f.Evidence, sourceRef(p, i.Line))
 		}
@@ -186,7 +228,7 @@ func nacDomain(in Input) []assess.Finding {
 			byDomain[key] = i
 			out = append(out, f)
 		}
-		out[i].Fields = append(out[i].Fields, evidence.Field{Key: "binding", Value: strings.TrimSpace(b.Method + " " + b.Binding)})
+		out[i].Fields = append(out[i].Fields, evidence.Field{Key: "binding", Value: bindingKey(b)})
 		out[i].Evidence = append(out[i].Evidence, sourceRef(p, b.Line))
 		for _, line := range []int{b.EnableLine, b.BindingLine} {
 			if line > 0 && line != b.Line {
@@ -195,4 +237,19 @@ func nacDomain(in Input) []assess.Finding {
 		}
 	}
 	return out
+}
+
+func policyList(policy assess.RulePolicy, name string) []string {
+	var list []string
+	switch values := policy.Params[name].(type) {
+	case []string:
+		list = values
+	case []any:
+		for _, v := range values {
+			if text, ok := v.(string); ok {
+				list = append(list, text)
+			}
+		}
+	}
+	return list
 }

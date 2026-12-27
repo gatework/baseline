@@ -6,12 +6,12 @@ import (
 	"testing"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/assess"
-	textrule "github.com/gatework/netops/baseline"
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	textrule "github.com/gatework/netops/v2/baseline"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"

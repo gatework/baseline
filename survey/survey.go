@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/drift"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/drift"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 )

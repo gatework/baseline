@@ -6,25 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"path/filepath"
-	"sync"
 	"time"
 
 	ncboot "github.com/gatework/net-connector/bootstrap"
-	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/transport/ssh"
-	drivers "github.com/gatework/net-connector/vendors"
-	"github.com/gatework/netops/batch"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/collection"
-	"github.com/gatework/netops/device"
-	ninventory "github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/archive"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/batch"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/collection"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/failure"
+	ninventory "github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/archive"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/baseline/internal/inventory"
 	"github.com/gatework/baseline/internal/source"
@@ -56,89 +54,114 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 			return environment.PublishBackup(end, root, env.EnvironmentName(profile), "baseline", dir, now, now.Add(time.Since(wallStart)))
 		}
 	}
+	c.NoSettings = disabled || c.NoSettings
 	if profile != nil {
-		c.Inventory = profile.Inventory
 		c.Environment = profile.Name
-		configs, err := collection.OpenConfigurations(ctx, env, *profile, environmentPort(env, *profile))
+		configs, err := collection.OpenConfigurationsWithOptions(ctx, env, *profile, environmentPort(c, env, *profile), collection.RequireIdentity())
 		if err != nil {
 			return nil, Collection{}, err
 		}
-		return collectBatch(ctx, c, sel, now, events, func(ctx context.Context, dev device.Device) (archive.Observation, error) {
-			if c.MaxAge > 0 {
-				saved, err := configs.Read(ctx, dev, cache.ModeOffline)
-				if ctx.Err() != nil {
-					return archive.Observation{}, ctx.Err()
-				}
-				age := now.Sub(saved.RecordedAt)
-				if err == nil && saved.Cached && (saved.Attempt == nil || !saved.Attempt.Failed()) && age >= 0 && age <= c.MaxAge {
-					return saved, nil
-				}
-			}
-			return configs.Read(ctx, dev, cache.ModeLive)
-		})
+		return collectManaged(ctx, c, configs, sel, now, events)
 	}
 	if c.Inventory == "" {
 		return nil, Collection{}, errors.New("在线采集需要 --inventory 或设置 inventory")
 	}
-	dial := sync.OnceValues(func() (*connector.Dialer, error) {
-		return deviceDialer(ctx, c, env, envFile, disabled, connector.IdentityEnforce)
-	})
 	c.BackupDir = cmp.Or(c.BackupDir, env.CollectionDir())
-	return collect(ctx, c, sel, now, events, func(ctx context.Context, dev device.Device) (string, error) {
-		d, err := dial()
-		if err != nil {
-			return "", err
-		}
-		var config string
-		op, closeErr := d.Open(ctx, dev, func(ctx context.Context, s *connector.Session) error {
+	port := environmentPort(c, env, nboot.Environment{Name: env.EnvironmentName(nil), EnvFile: envFile, SSH: nboot.SSHSettings{
+		Port: int(c.SSH.Port), KnownHosts: c.SSH.KnownHosts, HostKeyPolicy: string(ssh.Strict),
+	}})
+	return collect(ctx, c, sel, now, events, func(ctx context.Context, dev device.Device) (archive.ReadResult, error) {
+		var config archive.ReadResult
+		op, closeErr := port.Open(ctx, dev, func(ctx context.Context, s ops.Session) error {
 			var err error
-			config, err = s.Config(ctx)
+			config, err = collection.ReadVerified(ctx, dev, s)
 			return err
 		})
 		return config, errors.Join(op, closeErr)
 	})
 }
 
-func selected(ctx context.Context, c Config, classify func(device.Device) device.Device, sel device.Selector) ([]device.Device, error) {
-	body, _, err := nboot.ReadFile(ctx, c.Inventory, false)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := ninventory.DecodeFile(body)
-	if err != nil {
-		return nil, err
-	}
-	for i, d := range devices {
-		d.Platform = cmp.Or(d.Platform, d.Vendor)
-		devices[i] = classify(d)
-	}
-	inv, validation := device.New(devices)
-	if len(validation.Rejected) > 0 {
-		r := validation.Rejected[0]
-		return nil, fmt.Errorf("清单第 %d 台设备无效：%s", r.Index+1, r.Reason)
-	}
-	return inventory.Targets(sel, inv.All())
+// A managed batch selects and dials from the same inventory snapshot. Naming
+// may enrich the policy projection, but never chooses the archive identity.
+func collectManaged(ctx context.Context, c Config, configs *collection.Configurations, sel device.Selector, now time.Time, events CollectionEvents) (*App, Collection, error) {
+	return collectBatch(ctx, c, configs.Inventory(), sel, now, events, func(ctx context.Context, d device.Device) (batchRead, error) {
+		member, ok := configs.Inventory().ByAddr(d.Mgmt)
+		if !ok {
+			return batchRead{}, failure.New(failure.CodeInvalid, "missing inventory member")
+		}
+		var obs archive.Observation
+		var err error
+		if c.MaxAge > 0 {
+			obs, err = configs.Read(ctx, member, cache.ModeOffline)
+			if ctx.Err() != nil {
+				return batchRead{}, ctx.Err()
+			}
+		}
+		if err != nil || !obs.Reusable(now, c.MaxAge) {
+			obs, err = configs.Read(ctx, member, cache.ModeLive)
+		}
+		r := batchRead{Text: obs.Text, ObservedAt: obs.RecordedAt, reused: obs.Cached}
+		if proof := obs.Proof(); proof != nil {
+			r.Identity, r.CollectionID = proof.Identity, proof.CollectionID
+		}
+		return r, errors.Join(err, obs.RefreshError)
+	})
 }
 
-func collect(ctx context.Context, c Config, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (string, error)) (*App, Collection, error) {
+func selected(ctx context.Context, c Config, classify func(device.Device) device.Device, sel device.Selector) ([]device.Device, error) {
+	inv, err := ninventory.ReadFile(ctx, c.Inventory)
+	if err != nil {
+		return nil, err
+	}
+	return selectDevices(inv, classify, sel, false)
+}
+
+func selectDevices(inv *device.Inventory, classify func(device.Device) device.Device, sel device.Selector, managed bool) ([]device.Device, error) {
+	devices := inv.All()
+	for i, d := range devices {
+		if !managed {
+			d.Platform = cmp.Or(d.Platform, d.Vendor)
+		}
+		devices[i] = classify(d)
+	}
+	targets, err := inventory.Targets(sel, devices)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range targets {
+		if d.Platform == "" {
+			return nil, fmt.Errorf("设备 %s 缺少 platform", d.Mgmt)
+		}
+	}
+	return targets, nil
+}
+
+type batchRead struct {
+	archive.ReadResult
+	reused bool
+}
+
+func collect(ctx context.Context, c Config, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (archive.ReadResult, error)) (*App, Collection, error) {
 	var prior *backup.Directory
-	var err error
 	if c.MaxAge > 0 {
-		prior, err = backup.Open(ctx, store.LatestDir(c.BackupDir))
+		path, err := backup.LatestAttempt(ctx, c.BackupDir)
+		if err == nil {
+			prior, err = backup.Open(ctx, path)
+		}
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, Collection{}, err
 		}
 	}
-	return collectBatch(ctx, c, sel, now, events, func(ctx context.Context, d device.Device) (archive.Observation, error) {
-		text, at, reused, err := prior.Reuse(ctx, d, now, c.MaxAge)
+	return collectBatch(ctx, c, nil, sel, now, events, func(ctx context.Context, d device.Device) (batchRead, error) {
+		text, row, reused, err := prior.ReuseVerified(ctx, d, now, c.MaxAge)
 		if ctx.Err() != nil {
-			return archive.Observation{}, ctx.Err()
+			return batchRead{}, ctx.Err()
 		}
 		if err == nil && reused {
-			return archive.Observation{Text: text, RecordedAt: at, Cached: true}, nil
+			return batchRead{Text: text, ObservedAt: row.CapturedAt, Identity: row.SessionIdentity, CollectionID: row.CollectionID, reused: true}, nil
 		}
-		text, err = read(ctx, d)
-		return archive.Observation{Text: text, RecordedAt: time.Now().UTC()}, err
+		r, err := read(ctx, d)
+		return batchRead{ReadResult: r}, errors.Join(err, r.CloseErr)
 	})
 }
 
@@ -157,19 +180,24 @@ func EnvironmentCollectionDir(env nboot.Env, root, name string) string {
 // batchSource is bound once after policy preflight, before the runner is published.
 type batchSource struct{ *source.Dir }
 
-func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (archive.Observation, error)) (*App, Collection, error) {
+func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel device.Selector, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (batchRead, error)) (*App, Collection, error) {
 	// Validate the policy and naming rules before opening a device session.
 	naming, err := c.namingRules()
 	if err != nil {
 		return nil, Collection{}, err
 	}
-	targets, err := selected(ctx, c, naming.Classify, sel)
+	var targets []device.Device
+	if inv == nil {
+		targets, err = selected(ctx, c, naming.Classify, sel)
+	} else {
+		targets, err = selectDevices(inv, naming.Classify, sel, true)
+	}
 	if err != nil {
 		return nil, Collection{}, err
 	}
 	// Resolve against the same selected inventory and policy used for replay.
 	src := new(batchSource)
-	app, err := buildSource(c, slog.New(slog.DiscardHandler), naming, func() time.Time { return now }, src)
+	app, err := buildSource(ctx, c, c.Logger, naming, func() time.Time { return now }, src)
 	if err != nil {
 		return nil, Collection{}, err
 	}
@@ -180,16 +208,16 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 	if err != nil {
 		return nil, Collection{}, err
 	}
-	result := Collection{Path: files.Root()}
+	result := Collection{Path: files.Root(), Environment: c.Environment}
 	if events.Batch != nil {
 		events.Batch(result.Path, len(targets))
 	}
-	src.Dir = source.NewBatch(result.Path, c.Environment, ncboot.CleanConfig)
+	src.Dir = source.NewCollectedBatch(result.Path, c.Environment, ncboot.CleanConfig)
 	app.Observations = src.Observations
 	if err = backup.Begin(ctx, files.Store, targets); err != nil {
 		return nil, result, err
 	}
-	if _, err = files.WriteJSON(ctx, source.InventoryFile, targets); err != nil {
+	if _, err = files.WriteJSONLimit(ctx, source.InventoryFile, targets, store.DefaultLimit); err != nil {
 		return nil, result, err
 	}
 	rep, runErr := batch.Run(ctx, targets, batch.Options[backup.FileReceipt]{Workers: c.Workers, Events: batch.Events[backup.FileReceipt]{Started: events.Started, Finished: func(r batch.Result[backup.FileReceipt]) {
@@ -198,20 +226,7 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 		}
 	}}, Task: func(ctx context.Context, d device.Device) (backup.FileReceipt, error) {
 		obs, err := read(ctx, d)
-		if err != nil {
-			return backup.FileReceipt{}, err
-		}
-		if obs.RefreshError != nil {
-			return backup.FileReceipt{}, obs.RefreshError
-		}
-		if obs.Text == "" || obs.RecordedAt.IsZero() {
-			return backup.FileReceipt{}, errors.New("empty running configuration")
-		}
-		origin := cache.SourceCollected
-		if obs.Cached {
-			origin = cache.SourceReused
-		}
-		return backup.Save(ctx, files.Store, d, []byte(obs.Text), obs.RecordedAt, origin)
+		return obs.save(ctx, files.Store, d, err)
 	}})
 	result.record(rep.Results)
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -232,19 +247,26 @@ func collectBatch(ctx context.Context, c Config, sel device.Selector, now time.T
 	return app, result, nil
 }
 
-func deviceDialer(ctx context.Context, c Config, env nboot.Env, envFile string, disabled bool, identity connector.IdentityPolicy) (*connector.Dialer, error) {
-	creds, err := env.LoadCredentials(ctx, c.settingsPath, envFile, disabled)
+func (obs batchRead) save(ctx context.Context, files *store.Store, d device.Device, err error) (backup.FileReceipt, error) {
+	row := backup.FileReceipt{SessionIdentity: obs.Identity, CollectionID: obs.CollectionID}
 	if err != nil {
-		return nil, err
+		return row, err
 	}
-	if err := checkRecording(creds); err != nil {
-		return nil, err
+	switch {
+	case obs.Identity == cache.IdentityMismatch:
+		return row, failure.New(failure.CodeDrifted, "running configuration").Because("identity_mismatch")
+	case obs.Identity != cache.IdentityMatched || obs.CollectionID == "":
+		return row, failure.New(failure.CodeIncomplete, "running configuration").Because("identity_unavailable")
+	case obs.Text == "" || obs.ObservedAt.IsZero():
+		return row, failure.New(failure.CodeIncomplete, "empty running configuration")
 	}
-	tr, err := ssh.New(ssh.Options{HostKeys: ssh.Strict, KnownHosts: c.SSH.KnownHosts})
-	if err != nil {
-		return nil, err
+	origin := cache.SourceCollected
+	if obs.reused {
+		origin = cache.SourceReused
 	}
-	return connector.NewDialerFromEnv(connector.Options{Transport: tr, Port: int(c.SSH.Port), Registry: drivers.Builtin(), Identity: identity}, creds)
+	saved, err := backup.Save(ctx, files, d, []byte(obs.Text), obs.ObservedAt, origin)
+	saved.SessionIdentity, saved.CollectionID = row.SessionIdentity, row.CollectionID
+	return saved, err
 }
 
 func (result *Collection) record(rows []batch.Result[backup.FileReceipt]) {

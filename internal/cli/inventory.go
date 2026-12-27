@@ -6,13 +6,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/cache"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/cache"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/term"
 
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
@@ -33,19 +33,21 @@ type receipt struct {
 // configurationEvidence describes only the configuration actually read. Manifest
 // values for an unreadable file remain available under the result's source.
 type configurationEvidence struct {
-	Attempt     *cache.Status   `json:"attempt,omitempty"`
-	Device      device.Device   `json:"device"`
-	Environment string          `json:"environment,omitempty"`
-	Source      cache.Source    `json:"source"`
-	ObservedAt  time.Time       `json:"observed_at,omitzero"`
-	Digest      evidence.Digest `json:"sha256,omitempty"`
-	Status      backup.Status   `json:"status"`
-	Reason      string          `json:"reason,omitempty"`
+	Identity    cache.IdentityStatus `json:"identity,omitempty"`
+	Snapshot    evidence.Digest      `json:"snapshot_id,omitempty"`
+	Attempt     *cache.Status        `json:"attempt,omitempty"`
+	Device      device.Device        `json:"device"`
+	Environment string               `json:"environment,omitempty"`
+	Source      cache.Source         `json:"source"`
+	ObservedAt  time.Time            `json:"observed_at,omitzero"`
+	Digest      evidence.Digest      `json:"sha256,omitempty"`
+	Status      backup.Status        `json:"status"`
+	Reason      string               `json:"reason,omitempty"`
 }
 
 func (r receipt) evidence() configurationEvidence {
 	src := r.Source
-	f := configurationEvidence{Device: r.Device, Attempt: src.Attempt, Environment: src.Environment, Source: cache.SourceUnavailable, Status: src.Status, Reason: src.Reason}
+	f := configurationEvidence{Identity: src.Identity, Snapshot: src.Snapshot, Device: r.Device, Attempt: src.Attempt, Environment: src.Environment, Source: cache.SourceUnavailable, Status: src.Status, Reason: src.Reason}
 	if src.Status == backup.StatusAvailable && src.Digest != "" {
 		f.ObservedAt, f.Digest, f.Source = src.CapturedAt, src.Digest, src.Origin
 		if f.Source == "" {

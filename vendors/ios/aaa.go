@@ -4,7 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -80,33 +81,33 @@ func (x *extraction) aaa(n *parse.Node, w token.Words, no bool) {
 		x.newModel = !no
 	case no:
 	case w.Prefix("aaa", "group", "server"):
-		g := baseline.ServerGroup{Name: w.At(4), Protocol: protocol(w.At(3)), Line: n.Line.Number}
-		for _, c := range n.Children {
-			cw := token.Split(c.Text)
+		g := baseline.ServerGroup{Name: w.At(4), Protocol: protocol(w.At(3)), Line: n.Line().Number}
+		for c := range n.Children() {
+			cw := token.Split(c.Text())
 			switch {
 			case cw.Prefix("server", "name"):
-				x.members = append(x.members, member{group: g.Name, protocol: g.Protocol, host: cw.At(2), line: c.Line.Number})
+				x.members = append(x.members, member{group: g.Name, protocol: g.Protocol, host: cw.At(2), line: c.Line().Number})
 			case cw.Prefix("server-private"):
-				s := baseline.Server{Host: cw.At(1), Keyed: cw.Has("key"), Line: c.Line.Number}
-				x.members = append(x.members, member{group: g.Name, protocol: g.Protocol, host: s.Host, private: &s, line: c.Line.Number})
+				s := baseline.Server{Host: cw.At(1), Keyed: cw.Has("key"), Line: c.Line().Number}
+				x.members = append(x.members, member{group: g.Name, protocol: g.Protocol, host: s.Host, private: &s, line: c.Line().Number})
 			case cw.Prefix("server"):
-				x.members = append(x.members, member{group: g.Name, protocol: g.Protocol, host: cw.At(1), line: c.Line.Number})
+				x.members = append(x.members, member{group: g.Name, protocol: g.Protocol, host: cw.At(1), line: c.Line().Number})
 			}
 		}
 		x.p.AAA.Groups = append(x.p.AAA.Groups, g)
 	case w.Prefix("aaa", "authentication", "login"):
-		x.set(w.At(3), n).Login = methods(w.From(4))
+		x.set(w.At(3), n).Login = x.methods(n, w.From(4), baseline.FacetManagementPaths)
 	case w.Prefix("aaa", "authorization", "exec"):
-		x.set(w.At(3), n).Authorization = methods(w.From(4))
+		x.set(w.At(3), n).Authorization = x.methods(n, w.From(4), baseline.FacetManagementPaths)
 	case w.Prefix("aaa", "authorization", "commands"):
 		if w.At(3) == "15" {
-			x.set(w.At(4), n).Commands = methods(w.From(5))
+			x.set(w.At(4), n).Commands = x.methods(n, w.From(5), baseline.FacetAAACommandAuthorization)
 		}
 	case w.Prefix("aaa", "accounting", "exec"):
-		x.set(w.At(3), n).Accounting = methods(w.From(4))
+		x.set(w.At(3), n).Accounting = x.methods(n, w.From(4), baseline.FacetAAAAccounting)
 	case w.Prefix("aaa", "accounting", "commands"):
 		if w.At(3) == "15" {
-			x.set(w.At(4), n).CommandAccounting = methods(w.From(5))
+			x.set(w.At(4), n).CommandAccounting = x.methods(n, w.From(5), baseline.FacetAAAAccounting)
 		}
 	}
 }
@@ -117,29 +118,39 @@ func (x *extraction) set(name string, n *parse.Node) *baseline.MethodSet {
 			return &x.p.AAA.Sets[i]
 		}
 	}
-	x.p.AAA.Sets = append(x.p.AAA.Sets, baseline.MethodSet{Name: name, Line: n.Line.Number})
+	x.p.AAA.Sets = append(x.p.AAA.Sets, baseline.MethodSet{Name: name, Line: n.Line().Number})
 	return &x.p.AAA.Sets[len(x.p.AAA.Sets)-1]
 }
 
-// methods decodes "[start-stop] group G local none line enable".
-func methods(w token.Words) baseline.MethodList {
+// methods decodes an IOS method chain. Unknown steps can change the order
+// of fallback, so the list cannot substantiate a successful check.
+func (x *extraction) methods(n *parse.Node, w token.Words, dim evidence.Dimension) baseline.MethodList {
 	var out baseline.MethodList
 	for i := 0; i < len(w); i++ {
 		switch w[i] {
 		case "group":
-			if i+1 < len(w) {
-				i++
-				m := baseline.Method{Kind: baseline.MethodGroup, Group: w[i]}
-				if w[i] == "tacacs+" || w[i] == "radius" {
-					m.Protocol = protocol(w[i])
-				}
-				out = append(out, m)
+			if i+1 >= len(w) {
+				x.tally.Unrecognized(dim, n.Line().Number, "aaa group")
+				return nil
 			}
+			i++
+			m := baseline.Method{Kind: baseline.MethodGroup, Group: w[i]}
+			if w[i] == "tacacs+" || w[i] == "radius" {
+				m.Protocol = protocol(w[i])
+			}
+			out = append(out, m)
 		case "local", "local-case":
 			out = append(out, baseline.Method{Kind: baseline.MethodLocal})
 		case "none":
 			out = append(out, baseline.Method{Kind: baseline.MethodNone})
+		case "start-stop", "stop-only", "wait-start":
+		default:
+			x.tally.Unrecognized(dim, n.Line().Number, "aaa")
+			return nil
 		}
+	}
+	if len(out) == 0 {
+		x.tally.Unrecognized(dim, n.Line().Number, "aaa")
 	}
 	return out
 }
@@ -150,9 +161,9 @@ func (x *extraction) serverBlock(n *parse.Node, w token.Words) {
 	if w.At(1) != "server" {
 		return
 	}
-	s := baseline.Server{Line: n.Line.Number}
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	s := baseline.Server{Line: n.Line().Number}
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		switch {
 		case cw.Prefix("address"):
 			s.Host = cw.At(2)
@@ -163,7 +174,7 @@ func (x *extraction) serverBlock(n *parse.Node, w token.Words) {
 		}
 	}
 	if s.Host == "" || w.At(2) == "" {
-		x.tally.Unrecognized(baseline.FacetAAA, n.Line.Number, w.At(0)+" server")
+		x.tally.Unrecognized(baseline.FacetAAA, n.Line().Number, w.At(0)+" server")
 		return
 	}
 	x.register(serverRef{protocol(w.At(0)), w.At(2)}, s)
@@ -176,10 +187,10 @@ func (x *extraction) legacyServer(n *parse.Node, w token.Words, no bool) {
 	case no:
 	case w.At(1) == "host":
 		if w.At(2) == "" {
-			x.tally.Unrecognized(baseline.FacetAAA, n.Line.Number, w.At(0)+" host")
+			x.tally.Unrecognized(baseline.FacetAAA, n.Line().Number, w.At(0)+" host")
 			return
 		}
-		x.register(serverRef{proto, w.At(2)}, baseline.Server{Host: w.At(2), Keyed: w.Has("key"), Port: w.Int("port"), Line: n.Line.Number})
+		x.register(serverRef{proto, w.At(2)}, baseline.Server{Host: w.At(2), Keyed: w.Has("key"), Port: w.Int("port"), Line: n.Line().Number})
 	case w.At(1) == "key":
 		x.keyed[proto] = true
 	}

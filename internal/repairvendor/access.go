@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -35,11 +35,11 @@ func wired(in remediate.RenderInput, p string) remediate.RenderResult {
 
 	entry := in.Posture.Interfaces[i]
 	n := nodeAt(in, entry.Line)
-	if n == nil || n.Text != "interface "+port.Name {
+	if n == nil || n.Text() != "interface "+port.Name {
 		return blocked("物理接口原生配置不完整")
 	}
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
+	for c := range n.Children() {
+		w := token.Split(c.Text())
 		if w.At(0) == "port-security" || w.Prefix("dot1x", "pae", "supplicant") || w.Prefix("dot1x", "pae", "both") {
 			return blocked("现有端口安全模式或认证角色需要单独迁移")
 		}
@@ -140,14 +140,14 @@ func WiredPathVerified(posture *baseline.Posture, action remediate.Action) bool 
 // the method list authenticating administrators on the same device.
 func radiusBinding(posture *baseline.Posture, p, domain string) bool {
 	var group string
-	for _, n := range posture.Config.Root().Children {
-		w := token.Split(n.Text)
+	for n := range posture.Config.Root().Children() {
+		w := token.Split(n.Text())
 		if p == "comware" {
 			if !w.Prefix("domain", domain) || len(w) != 2 {
 				continue
 			}
-			for _, c := range n.Children {
-				r := token.Split(c.Text)
+			for c := range n.Children() {
+				r := token.Split(c.Text())
 				if !r.Prefix("authentication", "lan-access") {
 					continue
 				}
@@ -169,8 +169,8 @@ func radiusBinding(posture *baseline.Posture, p, domain string) bool {
 
 // Only direct top-level objects can be targets of globally rendered commands.
 func nodeAt(in remediate.RenderInput, line int) *parse.Node {
-	for _, n := range in.Posture.Config.Root().Children {
-		if n.Line.Number == line {
+	for n := range in.Posture.Config.Root().Children() {
+		if n.Line().Number == line {
 			return n
 		}
 	}
@@ -343,8 +343,8 @@ func aaaServers(in remediate.RenderInput, p string, t remediate.Target, set base
 		return blocked("认证方案原始声明不可定位")
 	}
 	var line string
-	for _, n := range group.Children {
-		w := token.Split(n.Text)
+	for n := range group.Children() {
+		w := token.Split(n.Text())
 		if w.Prefix("key", "authentication") && len(w) >= 3 {
 			line = "secondary authentication " + spec.Expected[1]
 		}

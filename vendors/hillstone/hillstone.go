@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/set/ipset"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -39,7 +39,9 @@ func New() *Extractor { return &Extractor{} }
 func (*Extractor) Vendor() string { return Name }
 
 // Facets returns the management dimensions this extractor supports.
-func (*Extractor) Facets() []evidence.Dimension { return mgmt.Facets() }
+func (*Extractor) Facets() []evidence.Dimension {
+	return append(mgmt.Facets(), baseline.FacetSNMPTrapHosts, baseline.FacetNTPSource, baseline.FacetNTPAuth)
+}
 
 // Dialect returns the StoneOS dialect: blocks end in "exit", "#" starts a
 // comment.
@@ -61,7 +63,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	p.Time.NTPState = baseline.StateDisabled
 	p.SNMP.State = baseline.StateDisabled
 	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), hosts: map[string]mgmt.SourceList{}, manage: map[string]int{}}
-	for i, n := range doc.Root().Children {
+	for i := range doc.Root().ChildCount() {
+		n := doc.Root().ChildAt(i)
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
 		}
@@ -83,33 +86,33 @@ type extraction struct {
 }
 
 func (x *extraction) statement(n *parse.Node) {
-	w := token.Split(n.Text)
+	w := token.Split(n.Text())
 	switch {
 	case w.Prefix("hostname"):
 		x.p.Hostname = w.At(1)
 	case w.Prefix("Version"), w.Prefix("version"):
 		x.p.Version = w.At(1)
-	case w.Prefix("aaa-server") && len(n.Children) > 0:
+	case w.Prefix("aaa-server") && n.ChildCount() > 0:
 		x.aaaServer(n, w)
 	case w.Prefix("admin", "authorization-mode", "aaa-server"), w.Prefix("admin", "auth-server"):
 		x.authz = w.At(len(w) - 1)
 	case w.Prefix("admin", "host"):
 		proto := w.At(len(w) - 1)
-		x.hosts[proto] = x.hosts[proto].With(hostAccess(w), n.Line.Number)
+		x.hosts[proto] = x.hosts[proto].With(hostAccess(w), n.Line().Number)
 	case w.Prefix("admin", "user"):
 		x.account(n, w)
 	case w.Prefix("interface"):
-		for _, c := range n.Children {
-			if cw := token.Split(c.Text); cw.Prefix("manage") {
-				x.manage[cw.At(1)] = c.Line.Number
+		for c := range n.Children() {
+			if cw := token.Split(c.Text()); cw.Prefix("manage") {
+				x.manage[cw.At(1)] = c.Line().Number
 			}
 		}
 	case w.Prefix("logging", "syslog"):
-		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Line: n.Line.Number}
+		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Line: n.Line().Number}
 		s.VRF, _ = w.After("vrouter")
 		s.Port = w.Int("udp")
 		if s.Host == "" || w.Has("udp") && (s.Port < 1 || s.Port > 65535) || w.Has("vrouter") && s.VRF == "" {
-			x.tally.Unrecognized(baseline.FacetLogging, n.Line.Number, "logging syslog")
+			x.tally.Unrecognized(baseline.FacetLogging, n.Line().Number, "logging syslog")
 			return
 		}
 		// Host-only policies deduplicate addresses later. Endpoint policies
@@ -118,13 +121,13 @@ func (x *extraction) statement(n *parse.Node) {
 	case w.Prefix("ntp", "enable"):
 		x.p.Time.NTPState = baseline.StateEnabled
 	case w.Prefix("ntp", "server"):
-		if w.At(2) == "" {
-			x.tally.Unrecognized(baseline.FacetNTP, n.Line.Number, "ntp server")
-			return
-		}
-		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line.Number}
+		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line().Number}
 		s.VRF, _ = w.After("vrouter")
 		s.Source, _ = w.After("source")
+		if s.Host == "" || w.Has("source") && s.Source == "" || w.Has("vrouter") && s.VRF == "" {
+			x.tally.Unrecognized(baseline.FacetNTP, n.Line().Number, "ntp server")
+			return
+		}
 		if w.Has("prefer") {
 			s.Rank = baseline.RankPrimary
 		}
@@ -134,9 +137,9 @@ func (x *extraction) statement(n *parse.Node) {
 	case w.Prefix("clock", "zone"):
 		if off, ok := zones[strings.ToLower(w.At(2))]; ok {
 			d, _ := tz.ParseFormat(off)
-			x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line.Number}
+			x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line().Number}
 		} else {
-			x.tally.Unrecognized(baseline.FacetClock, n.Line.Number, "clock zone")
+			x.tally.Unrecognized(baseline.FacetClock, n.Line().Number, "clock zone")
 		}
 	case w.Prefix("snmp-server"):
 		x.snmp(n, w)
@@ -167,13 +170,13 @@ func (x *extraction) aaaServer(n *parse.Node, w token.Words) {
 	if proto != "tacacs" && proto != "radius" {
 		return
 	}
-	g := baseline.ServerGroup{Name: w.At(1), Protocol: proto, Line: n.Line.Number}
+	g := baseline.ServerGroup{Name: w.At(1), Protocol: proto, Line: n.Line().Number}
 	keyed := false
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		rank := map[string]baseline.Rank{"host": baseline.RankPrimary, "backup1": baseline.RankSecondary, "backup2": baseline.RankOrdered}
 		if r, ok := rank[cw.At(0)]; ok {
-			s := baseline.Server{Host: cw.At(1), Rank: r, Line: c.Line.Number}
+			s := baseline.Server{Host: cw.At(1), Rank: r, Line: c.Line().Number}
 			s.VRF, _ = cw.After("vrouter")
 			g.Servers = append(g.Servers, s)
 		}
@@ -187,9 +190,9 @@ func (x *extraction) aaaServer(n *parse.Node, w token.Words) {
 
 // account decodes "admin user NAME" blocks.
 func (x *extraction) account(n *parse.Node, w token.Words) {
-	a := baseline.Account{Name: w.At(2), Services: []string{}, Line: n.Line.Number}
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	a := baseline.Account{Name: w.At(2), Services: []string{}, Line: n.Line().Number}
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		switch cw.At(0) {
 		case "password":
 			a.PasswordSet, a.Hashed = true, true
@@ -212,7 +215,7 @@ func (x *extraction) snmp(n *parse.Node, w token.Words) {
 		s.State = baseline.StateEnabled
 	case w.Prefix("snmp-server", "host"):
 		v, explicit := w.After("version")
-		line := n.Line.Number
+		line := n.Line().Number
 		name, _ := w.After("community")
 		if !explicit && !w.Has("version") {
 			v, line = "v3", 0
@@ -221,19 +224,24 @@ func (x *extraction) snmp(n *parse.Node, w token.Words) {
 			v = "v" + v
 		}
 		if !s.RecordVersion(v, line) {
-			x.tally.Unrecognized(baseline.FacetSNMP, n.Line.Number, "snmp-server host")
+			x.tally.Unrecognized(baseline.FacetSNMP, n.Line().Number, "snmp-server host")
 		}
 		if name != "" {
-			x.managerCommunity(name, w.Has("rw"), n.Line.Number)
+			x.managerCommunity(name, w.Has("rw"), n.Line().Number)
 		}
 		acl := x.p.ACLs["snmp-manager"]
-		acl.Name, acl.Rules, acl.Line = "snmp-manager", acl.Rules+1, n.Line.Number
+		acl.Name, acl.Rules, acl.Line = "snmp-manager", acl.Rules+1, n.Line().Number
 		x.p.ACLs["snmp-manager"] = acl
 	case w.Prefix("snmp-server", "trap-host"):
-		s.TrapHosts = append(s.TrapHosts, baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Line: n.Line.Number})
+		h, ok := mgmt.TrapHost(w.At(2), w.From(3), "vrouter", n.Line().Number)
+		if !ok {
+			x.tally.Unrecognized(baseline.FacetSNMPTrapHosts, n.Line().Number, "snmp-server trap-host")
+			return
+		}
+		s.TrapHosts = append(s.TrapHosts, h)
 	case w.Prefix("snmp-server", "user"):
 		s.Users = append(s.Users, baseline.SNMPUser{Name: w.At(2), Auth: w.Has("authentication"), Privacy: w.Has("encryption"),
-			Line: n.Line.Number})
+			Line: n.Line().Number})
 	case w.Prefix("snmp-server", "location"):
 		s.Location = strings.Join(w.From(2), " ")
 	case w.Prefix("snmp-server", "contact"):

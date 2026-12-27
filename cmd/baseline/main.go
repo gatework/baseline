@@ -5,15 +5,22 @@ import (
 	"context"
 	"os"
 
-	"github.com/gatework/netops/bootstrap"
-	ncli "github.com/gatework/netops/cli"
+	ncboot "github.com/gatework/baseline/internal/bootstrap"
+
+	"github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
 
 	"github.com/gatework/baseline/internal/cli"
 )
 
-func main() { os.Exit(ncli.RunProcess(run)) }
+func main() { os.Exit(ncli.RunCommandProcess(cli.OperatorCommands, run)) }
 
 func run(ctx context.Context) int {
+	var limits ncboot.ServiceLimits
+	ctx, err := limits.Local(ctx)
+	if err != nil {
+		return ncli.ExitCode(err)
+	}
 	home, _ := os.UserHomeDir()
 	return cli.Run(ctx, os.Args[1:], cli.Env{
 		Stdout: os.Stdout, Stderr: os.Stderr, Environ: bootstrap.Environ(os.Environ()), Home: home,

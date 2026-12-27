@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 )
@@ -20,8 +20,14 @@ type Input = assess.Input[*baseline.Posture]
 
 // Rules returns the vendor-neutral checks in report order.
 func Rules() []Rule {
-	return slices.Concat(aaaRules(), loggingRules(), timeRules(), snmpRules(), lineRules(), serviceRules(),
+	rules := slices.Concat(aaaRules(), loggingRules(), timeRules(), snmpRules(), lineRules(), serviceRules(),
 		accountRules(), nacRules(), interfaceRules())
+	for i, r := range rules {
+		if scope := objectScope(r.Meta().ID); scope != nil {
+			rules[i] = objectRule{Rule: r, visit: scope}
+		}
+	}
+	return rules
 }
 
 // New returns the catalog of the vendor-neutral checks and the given

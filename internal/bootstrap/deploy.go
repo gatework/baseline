@@ -11,12 +11,12 @@ import (
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/transport/ssh"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/deploy"
@@ -53,13 +53,26 @@ func OpenDeploy(ctx context.Context, c Config, env nboot.Env, envFile string, di
 	if err := checkRecording(creds); err != nil {
 		return out, err
 	}
-	dial, err := ncboot.SSH(ssh.Options{HostKeys: ssh.Strict, KnownHosts: settings.KnownHosts, Jump: settings.Jump, Timeout: settings.LoginTimeout, Legacy: settings.Legacy}, settings.ConnectRetries, connector.Options{Port: settings.Port, Timeout: settings.CommandTimeout, Identity: connector.IdentityEnforce}, creds)
+	dial, err := ncboot.SSH(ssh.Options{HostKeys: ssh.Strict, KnownHosts: settings.KnownHosts, Jump: settings.Jump, Timeout: settings.LoginTimeout, Legacy: settings.Legacy}, settings.ConnectRetries, connector.Options{Logger: c.Logger, Port: settings.Port, Timeout: settings.CommandTimeout}, creds)
 	if err != nil {
 		return out, err
 	}
 	readbackPorts(&out, c.Vendors)
 	out.Authorize = func(d device.Device) error {
-		known, ok := inv[d.ID]
+		// Authorization is checked again at each send. Never authorize a
+		// replacement device from the inventory snapshot used to open the run.
+		current, err := selected(ctx, c, rules.Classify, device.Selector{})
+		if err != nil {
+			return err
+		}
+		var known device.Device
+		for _, member := range current {
+			if member.ID == d.ID {
+				known = member.Normalize()
+				break
+			}
+		}
+		_, ok := inv[d.ID]
 		platform := cmp.Or(d.Platform, d.Vendor)
 		if !ok || known.Mgmt != d.Mgmt || known.Name == "" || !strings.EqualFold(known.Name, d.Name) || known.Platform != platform ||
 			known.Vendor != d.Vendor || known.Model != d.Model || known.Version != d.Version || known.Site != d.Site || known.Role != d.Role || !maps.Equal(known.Labels, d.Labels) {

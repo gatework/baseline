@@ -5,10 +5,10 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -68,7 +68,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		s.State = baseline.StateDisabled
 	}
 	x.wiredRole(doc)
-	for i, n := range doc.Root().Children {
+	for i := range doc.Root().ChildCount() {
+		n := doc.Root().ChildAt(i)
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
 		}
@@ -103,7 +104,7 @@ type member struct {
 }
 
 func (x *extraction) statement(n *parse.Node) {
-	w := token.Split(n.Text)
+	w := token.Split(n.Text())
 	no := w.At(0) == "no"
 	if no {
 		w = w.From(1)
@@ -145,14 +146,14 @@ func (x *extraction) statement(n *parse.Node) {
 		acl := x.p.ACLs[key]
 		acl.Name, acl.Rules = key, acl.Rules+1
 		if acl.Line == 0 {
-			acl.Line = n.Line.Number
+			acl.Line = n.Line().Number
 		}
 		x.p.ACLs[key] = acl
 	case "interface":
 		x.iface(n, w)
 	case "dot1x":
 		if w.Prefix("dot1x", "system-auth-control") {
-			x.p.NAC.Dot1x, x.p.NAC.Dot1xLine, x.p.NAC.Line = !no, n.Line.Number, n.Line.Number
+			x.p.NAC.Dot1x, x.p.NAC.Dot1xLine, x.p.NAC.Line = !no, n.Line().Number, n.Line().Number
 		}
 	}
 }
@@ -176,8 +177,6 @@ func (x *extraction) finish() {
 				}
 				if g, ok := x.p.AAA.GroupFor(l[j].Protocol, l[j].Group); ok {
 					l[j].Protocol = g.Protocol
-				} else {
-					x.tally.Unrecognized(baseline.FacetAAA, x.p.AAA.Sets[i].Line, "aaa")
 				}
 			}
 		}

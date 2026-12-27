@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 )
 
 // InventoryFile preserves the selected devices for offline policy resolution.

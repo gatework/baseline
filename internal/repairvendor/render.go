@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/change"
 
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/baseline/remediate"

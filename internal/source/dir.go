@@ -8,11 +8,11 @@ import (
 	"net/netip"
 	"sync"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
@@ -30,6 +30,7 @@ type Dir struct {
 	pinned       *snapshot.Set
 	root         string
 	environment  string
+	currentBatch bool
 	clean        CleanConfig
 	snapshots    []workflow.Target
 	mu           sync.RWMutex
@@ -53,6 +54,15 @@ func NewDir(root string, clean CleanConfig) *Dir { return NewBatch(root, "", cle
 // NewBatch binds the environment selected by collection to the replay source.
 func NewBatch(root, environment string, clean CleanConfig) *Dir {
 	return &Dir{root: root, environment: environment, clean: clean}
+}
+
+// NewCollectedBatch binds a batch produced by this invocation. A later
+// replay of the same directory is stored evidence, even if the original
+// acquisition came from a verified session.
+func NewCollectedBatch(root, environment string, clean CleanConfig) *Dir {
+	d := NewBatch(root, environment, clean)
+	d.currentBatch = true
+	return d
 }
 
 // OpenArchive reconciles the optional companion inventory with the original manifest.
@@ -178,7 +188,13 @@ func (d *Dir) Observations(ctx context.Context, devices []device.Device, checked
 }
 
 func (d *Dir) provenance(r backup.Record) report.Source {
-	return report.Source{Environment: d.environment, Origin: r.Source, Cached: r.Source == cache.SourceReused, Status: r.Status, Reason: r.Reason, File: r.File,
+	origin := r.Source
+	if r.Status != backup.StatusAvailable {
+		origin = cache.SourceUnavailable
+	} else if origin == "" || (!d.currentBatch && origin == cache.SourceCollected) {
+		origin = cache.SourceStored
+	}
+	return report.Source{Environment: d.environment, Origin: origin, Identity: r.SessionIdentity, Cached: r.Source == cache.SourceReused, Status: r.Status, Reason: r.Reason, File: r.File,
 		CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest)}
 }
 

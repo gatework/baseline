@@ -15,13 +15,39 @@ import (
 
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/baseline/report"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/archive"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/environment"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/archive"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/environment"
 )
+
+type operationHeader struct {
+	Schema        string `json:"schema"`
+	Operation     string `json:"operation"`
+	ResultVersion int    `json:"result_version"`
+	RequestID     string `json:"request_id"`
+}
+
+func (h operationHeader) matches(name string) bool {
+	return h.Schema == "gatework.operation.v2" && h.Operation == "baseline."+name && h.ResultVersion == 1 && h.RequestID != ""
+}
+func hasIssue(body, code string) bool {
+	var d struct {
+		operationHeader
+		Issues []struct{ Code string }
+	}
+	if json.Unmarshal([]byte(body), &d) != nil || d.Schema != "gatework.operation.v2" || d.RequestID == "" {
+		return false
+	}
+	for _, issue := range d.Issues {
+		if issue.Code == code {
+			return true
+		}
+	}
+	return false
+}
 
 const fixtures = "../../testdata/backup"
 
@@ -213,8 +239,8 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := device.Device{ID: "north1", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: "cisco_nxos"}
-	obs, err := st.Observe(t.Context(), d, "", cache.ModeLive, time.Hour, func(context.Context) (string, error) {
-		return "feature dot1x\ninterface Ethernet1/1\n switchport\n", nil
+	obs, err := st.ObserveSession(t.Context(), d, "", cache.ModeLive, time.Hour, func(context.Context) (archive.ReadResult, error) {
+		return archive.ReadResult{Identity: cache.IdentityMatched, CollectionID: "test", Text: "feature dot1x\ninterface Ethernet1/1\n switchport\n"}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +317,7 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		t.Fatalf("batch status %+v", status)
 	}
 	var cacheStatus struct {
-		Schema string
+		operationHeader
 		Result struct {
 			Environment string
 			Devices     []struct {
@@ -304,12 +330,12 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	selected := cacheStatus.Result.Devices
-	if cacheStatus.Schema != "baseline.cache.status.v1" || cacheStatus.Result.Environment != "lab" || len(selected) != 1 ||
+	if !cacheStatus.matches("cache.status") || cacheStatus.Result.Environment != "lab" || len(selected) != 1 ||
 		selected[0].Device != d.ID || selected[0].Configuration == nil || !selected[0].Configuration.Checked.Equal(obs.RecordedAt) {
 		t.Fatalf("environment cache status %+v", cacheStatus)
 	}
 	var preview struct {
-		Schema string
+		operationHeader
 		Result struct {
 			Kind    string
 			Devices int
@@ -319,21 +345,21 @@ func TestEnvironmentSelectionAndMissingEvidence(t *testing.T) {
 	if err := json.Unmarshal(execute("cache", "import", batch.Result.Latest, "--offline", "--dry-run"), &preview); err != nil {
 		t.Fatal(err)
 	}
-	if preview.Schema != "baseline.cache.import.v1" || preview.Result.Kind != "configuration" || preview.Result.Devices != 1 || !preview.Result.DryRun {
+	if !preview.matches("cache.import") || preview.Result.Kind != "configuration" || preview.Result.Devices != 1 || !preview.Result.DryRun {
 		t.Fatalf("environment backup preview %+v", preview)
 	}
 }
 
 func decodeResult(data []byte, out any) error {
 	var doc struct {
-		Schema    string
+		operationHeader
 		Result    json.RawMessage
 		Generated string
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	if doc.Schema != "baseline.check.v1" || doc.Generated == "" {
+	if !doc.matches("check") || doc.Generated == "" {
 		return fmt.Errorf("unexpected result schema %q", doc.Schema)
 	}
 	return json.Unmarshal(doc.Result, out)

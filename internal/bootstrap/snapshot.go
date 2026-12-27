@@ -4,9 +4,9 @@ import (
 	"context"
 
 	ncboot "github.com/gatework/net-connector/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/baseline/internal/source"
 )

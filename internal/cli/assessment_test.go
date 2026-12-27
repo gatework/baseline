@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/bootstrap"
@@ -59,13 +59,13 @@ func TestExplainPartialACLWithFinding(t *testing.T) {
 func TestReadAssessmentVersions(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "report.json")
-	for _, version := range []int{1, 2, 3, 4, 5} {
-		body := fmt.Sprintf(`{"schema":"baseline.check.v1","result":{"schema_version":%d,"checks":[{"id":"a"}]}}`, version)
+	for _, version := range []int{1, 2, 3, 4, 5, 6} {
+		body := fmt.Sprintf(`{"schema":"gatework.operation.v2","operation":"baseline.check","result_version":1,"status":"ok","result":{"schema_version":%d,"checks":[{"id":"a"}]}}`, version)
 		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		_, err := readReport(file)
-		if (err == nil) != (version >= 2 && version <= 4) {
+		if (err == nil) != (version >= 2 && version <= report.SchemaVersion) {
 			t.Errorf("unexpected schema %d result: %v", version, err)
 		}
 	}

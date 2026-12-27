@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/bootstrap"

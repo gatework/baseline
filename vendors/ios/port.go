@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -18,8 +18,8 @@ func (x *extraction) wiredRole(doc *config.Document) {
 	x.centec = strings.EqualFold(p.Device.Vendor, "centec") || strings.EqualFold(p.Device.Platform, "centec")
 	model := strings.ToUpper(p.Device.Model)
 	routed := false
-	for _, n := range doc.Root().Children {
-		w := token.Split(n.Text)
+	for n := range doc.Root().Children() {
+		w := token.Split(n.Text())
 		switch w.At(0) {
 		case "switch":
 			if w.At(2) == "provision" && w.At(3) != "" {
@@ -29,12 +29,12 @@ func (x *extraction) wiredRole(doc *config.Document) {
 				}
 			}
 		case "interface":
-			x.switching = x.switching || slices.ContainsFunc(n.Children, func(c *parse.Node) bool {
-				return c.Text == "switchport" || strings.HasPrefix(c.Text, "switchport ")
+			x.switching = x.switching || slices.ContainsFunc(slices.Collect(n.Children()), func(c *parse.Node) bool {
+				return c.Text() == "switchport" || strings.HasPrefix(c.Text(), "switchport ")
 			})
 			if interfaceKind(w.At(1)) == baseline.InterfacePhysical {
-				routed = routed || slices.ContainsFunc(n.Children, func(c *parse.Node) bool {
-					return c.Text == "no switchport" || strings.HasPrefix(c.Text, "ip address ")
+				routed = routed || slices.ContainsFunc(slices.Collect(n.Children()), func(c *parse.Node) bool {
+					return c.Text() == "no switchport" || strings.HasPrefix(c.Text(), "ip address ")
 				})
 			}
 		case "version":
@@ -62,7 +62,7 @@ func (x *extraction) wiredRole(doc *config.Document) {
 // independent; an automatic MAC-only authenticator has no wired 802.1X PAE.
 func (x *extraction) iface(n *parse.Node, w token.Words) {
 	name := strings.Join(w.From(1), "")
-	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number, Control: baseline.ControlBypass}
+	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line().Number, Control: baseline.ControlBypass}
 	switch i.Kind {
 	case baseline.InterfacePhysical, baseline.InterfaceAggregate:
 		i.Mode = baseline.PortRouted
@@ -76,8 +76,8 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 	case baseline.InterfaceOther:
 	}
 	var auth portAuth
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		no := cw.At(0) == "no"
 		if no {
 			cw = cw.From(1)
@@ -129,7 +129,7 @@ func (a portAuth) resolve(i *baseline.Interface) {
 }
 
 func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node, w token.Words, no bool) bool {
-	line := c.Line.Number
+	line := c.Line().Number
 	switch {
 	case w.Prefix("dot1x", "pae"):
 		a.pae, a.paeLine = "", line
@@ -189,9 +189,9 @@ func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node,
 func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, no bool) {
 	switch {
 	case w.At(0) == "shutdown":
-		i.Shutdown, i.ShutdownLine = !no, c.Line.Number
+		i.Shutdown, i.ShutdownLine = !no, c.Line().Number
 	case w.At(0) == "description":
-		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
+		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line().Number
 		if no {
 			i.Description = ""
 		}
@@ -211,15 +211,15 @@ func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.W
 			i.Mode = baseline.PortTrunk
 		default:
 			i.Mode = baseline.PortUnknown
-			x.tally.Unrecognized(baseline.FacetInterface, c.Line.Number, token.Keyword(c, x.p.Config.Dialect()))
+			x.tally.Unrecognized(baseline.FacetInterface, c.Line().Number, token.Keyword(c, x.p.Config.Dialect()))
 		}
 	case w.Prefix("switchport", "access", "vlan"):
-		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line.Number
+		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line().Number
 		if no {
 			i.AccessVLAN = 0
 		}
 	case w.At(0) == "channel-group":
-		i.Member, i.MemberLine, i.Aggregate = !no, c.Line.Number, ""
+		i.Member, i.MemberLine, i.Aggregate = !no, c.Line().Number, ""
 		if !no && w.Int("channel-group") > 0 {
 			i.Aggregate = "Port-channel" + w.At(1)
 		}

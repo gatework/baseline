@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/gatework/baseline/operator"
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 // The registry validates the wire document, including identity and file digests
@@ -71,7 +71,7 @@ func TestSnapshotAndAssessmentOutputSchemas(t *testing.T) {
 
 func TestStdioEnvironmentBindsFormalReport(t *testing.T) {
 	h := newHarness(t)
-	snapshot := h.call(t, "cache.import", map[string]any{"file": "backup"}, "ok", "incomplete")["snapshot"]
+	snapshot := h.call(t, "cache.import", map[string]any{"file": "backup"}, "ok", "partial")["snapshot"]
 	registry, err := op.NewRegistry(operator.Operations())
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,65 @@
+package report
+
+import (
+	"slices"
+
+	"github.com/gatework/netops/v2/assess"
+
+	"github.com/gatework/baseline"
+)
+
+// Object records an explicit assessment of one member of a rule's scope.
+// Subject is the canonical device-relative key. Line is evidence, never identity.
+type Object struct {
+	Subject string `json:"subject"`
+	Status  Status `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Line    int    `json:"line,omitempty"`
+}
+
+// ObjectKey returns the same escaped path used by the assessment store.
+func ObjectKey(kind, name string) string {
+	key, _ := assess.NewSubject(kind, name).MarshalText()
+	return string(key)
+}
+
+// ObjectsFor returns explicit members, including the port observations carried
+// separately for NAC reporting. An empty, known scope is distinct from an
+// assessment that did not report individual objects.
+func (d Device) ObjectsFor(id assess.RuleID) ([]Object, bool) {
+	if objects, ok := d.Objects[id]; ok {
+		return objects, true
+	}
+	if id != "nac.ports" || d.PortAccess == nil {
+		return nil, false
+	}
+	waived := slices.ContainsFunc(d.Results, func(r Result) bool { return r.Finding.Rule == id && !r.Open() })
+	ports := d.PortAccess
+	out := make([]Object, 0, len(ports.Ports))
+	for _, port := range ports.Ports {
+		o := Object{Subject: ObjectKey("interface", port.Name), Status: StatusIncomplete, Reason: port.Reason}
+		if len(port.Evidence) != 0 {
+			o.Line = port.Evidence[0].Line
+		}
+		switch port.State {
+		case baseline.PortPass:
+			if ports.Status == baseline.PortsEvaluated && !ports.Deployment.Partial {
+				o.Status = StatusPass
+			}
+		case baseline.PortFail:
+			o.Status = StatusFail
+			if waived {
+				o.Status = StatusWaived
+			}
+		case baseline.PortInterconnect, baseline.PortExcluded:
+			o.Status = StatusNotApplicable
+		}
+		out = append(out, o)
+	}
+	return out, true
+}
+
+func (d Device) outsideScope(id assess.RuleID) bool {
+	objects, ok := d.Objects[id]
+	return ok && !slices.ContainsFunc(objects, func(o Object) bool { return o.Status != StatusNotApplicable })
+}

@@ -6,13 +6,17 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
+	app "github.com/gatework/baseline/internal/bootstrap"
+
 	domain "github.com/gatework/baseline/internal/cli"
-	"github.com/gatework/netops/bootstrap"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/operator/replay"
+	"github.com/gatework/netops/v2/bootstrap"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/operator/replay"
+	"github.com/gatework/netops/v2/term"
 )
 
 // Operations exposes the CLI's environment selection for stdio clients.
@@ -20,10 +24,11 @@ func Operations() []op.Operation { return operations(scope{}) }
 
 // OperationsForEnvironment pins the HTTP catalog to one environment and its artifact root.
 func OperationsForEnvironment(environment, artifactRoot string) []op.Operation {
-	items := operations(scope{environment: environment, artifacts: artifactRoot, bound: true})
-	return op.BindManagedChange(items, "baseline", environment, func(ctx context.Context, argv []string, out, diagnostics io.Writer) int {
-		return domain.RunOperatorEnvironment(ctx, environment, argv, out, diagnostics)
-	})
+	return operations(scope{environment: environment, artifacts: artifactRoot, bound: true})
+}
+
+type capabilityInput struct {
+	Environment string `json:"environment,omitempty"`
 }
 
 type scope struct {
@@ -89,10 +94,101 @@ func operations(s scope) []op.Operation {
 	}
 	items = append(items, replay.Operations(items, "baseline", s.environment, s.bound)...)
 	items = append(items, modelOperation(s))
+	for i := range items {
+		items[i] = items[i].WithResultVersions(1)
+	}
 	if s.bound {
 		return managedAccess(items)
 	}
 	return items
+}
+
+type checksInput struct {
+	Environment string   `json:"environment,omitempty"`
+	Topic       []string `json:"topic,omitempty"`
+	Topics      bool     `json:"topics,omitempty"`
+}
+
+func (s scope) metadata(ctx context.Context, environment string) (app.Config, error) {
+	if s.bound && environment != "" {
+		return app.Config{}, op.ErrArguments
+	}
+	home, _ := os.UserHomeDir()
+	env := bootstrap.Env{App: app.Name, Home: home, Environ: bootstrap.Environ(os.Environ())}
+	cfg, err := app.LoadSettings(ctx, "", env.Environ, home, false)
+	if err != nil {
+		return app.Config{}, err
+	}
+	bound := s.environment
+	if !s.bound {
+		name, source, profile, err := env.SuiteProfile(ctx, environment, cfg.Environment)
+		if err != nil {
+			return app.Config{}, err
+		}
+		if source != "default" || profile != nil {
+			bound = name
+		}
+	}
+	if bound != "" && cfg.Environment != "" && cfg.Environment != bound {
+		return app.Config{}, nil
+	}
+	return cfg, nil
+}
+
+// Keep settings paths and raw selector values local to the caller's process.
+func metadataError(err error) error {
+	switch {
+	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.Is(err, op.ErrArguments):
+		return err
+	}
+	if issue, ok := term.IssueOf(domain.ClassifyError(err)); ok {
+		if issue.Code == "invalid_arguments" {
+			return term.WithIssue(op.ErrArguments, issue)
+		}
+		return term.WithIssue(bootstrap.ErrConfig, issue)
+	}
+	return term.WithIssue(bootstrap.ErrConfig, term.Issue{Code: "invalid_config"})
+}
+
+func (s scope) capabilities(ctx context.Context, in capabilityInput) ([]app.RepairCapability, error) {
+	cfg, err := s.metadata(ctx, in.Environment)
+	if err != nil {
+		return nil, metadataError(err)
+	}
+	rows, err := app.Capabilities(ctx, cfg.Policy)
+	return rows, metadataError(err)
+}
+
+func (s scope) checks(ctx context.Context, in checksInput) ([]app.CheckDescription, error) {
+	cfg, err := s.metadata(ctx, in.Environment)
+	if err != nil {
+		return nil, metadataError(err)
+	}
+	rows, err := cfg.Checks(ctx, in.Topic)
+	return rows, metadataError(err)
+}
+
+func (s scope) topics(ctx context.Context, in checksInput) ([]app.TopicRow, error) {
+	rows, err := s.checks(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return app.Topics(rows), nil
+}
+
+func (s scope) bindMetadata(item *op.Operation, id string) {
+	if id == "checks" {
+		checks := op.BindQuery(*item, s.checks)
+		topics := op.BindQuery(*item, s.topics)
+		item.Invoke = func(ctx context.Context, in fields) (fields, error) {
+			if in["topics"] == true {
+				return topics.Invoke(ctx, in)
+			}
+			return checks.Invoke(ctx, in)
+		}
+	} else {
+		*item = op.BindQuery(*item, s.capabilities)
+	}
 }
 
 func configure(s scope, item *op.Operation) {
@@ -106,11 +202,17 @@ func configure(s scope, item *op.Operation) {
 		handoff(s, id, item, props)
 		return
 	}
-	if s.bound && (strings.HasPrefix(id, "settings.") || strings.HasPrefix(id, "change.") && id != "change.plan" || id == "capabilities" || id == "checks") {
+	if s.bound && (strings.HasPrefix(id, "settings.") || strings.HasPrefix(id, "change.") && id != "change.plan") {
 		delete(props, "select")
 		delete(props, "exclude")
 	}
 	declare(item, id, props)
+	if id == "capabilities" || id == "checks" {
+		delete(props, "select")
+		delete(props, "exclude")
+		s.bindMetadata(item, id)
+		return
+	}
 	invoke := item.Invoke
 	item.Invoke = func(ctx context.Context, in fields) (fields, error) {
 		for key := range in {
@@ -221,5 +323,5 @@ func describe(item *op.Operation, id string) {
 }
 
 func invalid(id string) fields {
-	return fields{"schema": "baseline." + id + ".error.v1", "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{fields{"code": "invalid_arguments"}}, "next_actions": []any{}}
+	return term.OperationDocument("baseline."+id, "", fields{"schema": term.OperationSchema, "result_version": 1, "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{fields{"code": "invalid_arguments"}}, "next_actions": []any{}})
 }

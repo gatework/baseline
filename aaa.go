@@ -161,7 +161,9 @@ func (a AAA) servers(list MethodList, function string) ([]Server, bool) {
 			return nil, false
 		}
 		servers := g.For(function)
-		if len(servers) == 0 || slices.ContainsFunc(servers, func(s Server) bool { return strings.TrimSpace(s.Host) == "" }) {
+		if len(servers) == 0 || slices.ContainsFunc(servers, func(s Server) bool {
+			return strings.TrimSpace(s.Host) == "" || s.Port < 0 || s.Port > 65535
+		}) {
 			return nil, false
 		}
 		out = append(out, servers...)

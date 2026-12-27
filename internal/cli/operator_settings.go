@@ -8,12 +8,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/baseline/internal/bootstrap"
-	nboot "github.com/gatework/netops/bootstrap"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/cli/cachecmd"
-	"github.com/gatework/netops/cli/settings"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/cli/cachecmd"
+	"github.com/gatework/netops/v2/cli/settings"
+	"github.com/gatework/netops/v2/store"
 )
 
 func (a *app) operatorProfile(ctx context.Context) (*nboot.Environment, error) {
@@ -28,7 +27,7 @@ func (a *app) operatorProfile(ctx context.Context) (*nboot.Environment, error) {
 	return profile, err
 }
 
-func (a *app) bindSettings(ctx context.Context, c bootstrap.Config) (bootstrap.Config, error) {
+func (a *app) bindSettings(c bootstrap.Config) bootstrap.Config {
 	layout := a.runtimeEnv()
 	if c.Environment != "" && c.Environment != a.env.OperatorEnvironment {
 		c = bootstrap.Config{}
@@ -39,33 +38,21 @@ func (a *app) bindSettings(ctx context.Context, c bootstrap.Config) (bootstrap.C
 	c.Inventory, c.SSH.Port, c.SSH.KnownHosts = "", 0, ""
 	c.BackupDir = layout.ToolDir("")
 	c.Source = store.LatestDir(layout.ToolDir(c.Environment))
-	if a.policy != "" {
-		body, _, err := nboot.ReadFile(ctx, a.policy, false)
-		if err != nil {
-			return c, err
-		}
-		c.Policy = bootstrap.Policy{Inline: body}
-		a.trialDigest = evidence.DigestOf(body)
-	}
-	return c, nil
+	return c
 }
 
 func (a *app) settingsCommand() *cobra.Command {
 	layout := a.runtimeEnv()
-	schema := settings.WithSnapshotIDs(settings.Schema[bootstrap.Config], "snapshot")
-	validate := func(_ context.Context, doc nboot.SettingsFile) error {
-		if err := schema(doc.Body); err != nil {
-			return err
-		}
-		return bootstrap.ValidateSettings(doc, layout)
-	}
 	bound := func(ctx context.Context, doc nboot.SettingsFile) error {
-		if err := schema(doc.Body); err != nil {
+		c, err := bootstrap.ParseSettings(doc, layout)
+		if err != nil {
 			return err
 		}
-		var c bootstrap.Config
-		if err := nboot.DecodeYAML(doc.Body, &c); err != nil {
+		if err = c.Compile(ctx); err != nil {
 			return err
+		}
+		if a.env.OperatorEnvironment == "" && a.read.Environment == "" {
+			return nil
 		}
 		environment := a.env.OperatorEnvironment
 		if environment == "" {
@@ -83,21 +70,11 @@ func (a *app) settingsCommand() *cobra.Command {
 				return usageError("默认基线快照需要 configuration 证据")
 			}
 		}
-		return bootstrap.ValidateSettings(doc, layout)
+		return nil
 	}
 	group := settings.DocumentCommand(layout, bound)
 	if a.env.OperatorEnvironment == "" {
-		native := settings.DocumentCommand(layout, validate)
-		imp, _, _ := native.Find([]string{"import"})
-		scoped, _, _ := group.Find([]string{"import"})
-		run := imp.RunE
-		imp.RunE = func(cmd *cobra.Command, args []string) error {
-			if a.read.Environment != "" {
-				return scoped.RunE(cmd, args)
-			}
-			return run(cmd, args)
-		}
-		return native
+		return group
 	}
 	for _, name := range []string{"show", "validate"} {
 		child, _, _ := group.Find([]string{name})

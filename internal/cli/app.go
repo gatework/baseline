@@ -6,21 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	nboot "github.com/gatework/netops/bootstrap"
+	nboot "github.com/gatework/netops/v2/bootstrap"
 
-	"github.com/gatework/netops/cache"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/cli/cachecmd"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/disk"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/cache"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/cli/cachecmd"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/disk"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/inventory"
@@ -38,9 +38,10 @@ const (
 )
 
 var (
-	errRuntime    = errors.New("操作未完成")
-	errFindings   = errors.New("cli: findings at or above the threshold")
-	errIncomplete = errors.New("cli: some devices could not be checked")
+	errReviewRequired = errors.New("设备变更结果未确认，请按执行 ID 复核，勿重复下发")
+	errRuntime        = errors.New("操作未完成")
+	errFindings       = errors.New("cli: findings at or above the threshold")
+	errIncomplete     = errors.New("cli: some devices could not be checked")
 )
 
 // Env is the process environment of a run.
@@ -57,6 +58,7 @@ type Env struct {
 }
 
 type app struct {
+	resolved                   *bootstrap.Config
 	delivery                   *ncli.Delivery
 	envFile                    string
 	read                       ncli.ReadOptions
@@ -83,16 +85,17 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	env.Stdout = output
 	a := &app{env: env, delivery: delivery}
 	root := a.root() //nolint:contextcheck // cobra hands ctx to every command through cmd.Context()
-	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return fmt.Errorf("%w: %w", ncli.ErrUsage, err) })
+
 	root.SetArgs(args)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	cmd, err := ncli.Execute(ctx, root)
-	if field, ok := errors.AsType[nboot.FieldError](err); ok {
-		err = term.WithIssue(errors.Join(nboot.ErrConfig, err), term.Issue{Code: "invalid_config", Field: string(field), Reason: "invalid_value"})
-	}
+	err = ClassifyError(err)
 	ncli.ConfigureFailure(output, cmd, args, err)
 	switch {
+	case errors.Is(err, errReviewRequired):
+		fmt.Fprintln(env.Stderr, output.Diagnostic(term.ExitUndecided, errReviewRequired.Error()))
+		return term.ExitUndecided
 	case errors.Is(ctx.Err(), context.Canceled):
 		return ncli.ExitCode(ctx.Err())
 	case errors.Is(err, ncli.ErrNoData):
@@ -118,6 +121,51 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	}
 }
 
+// ClassifyError attaches the same public diagnostics to CLI and typed operations.
+func ClassifyError(err error) error {
+	switch field, ok := errors.AsType[nboot.FieldError](err); {
+	case ok:
+		err = term.WithIssue(errors.Join(nboot.ErrConfig, err), term.Issue{Code: "invalid_config", Field: string(field), Reason: "invalid_value"})
+	case errors.Is(err, workflow.ErrUnknownTopic):
+		err = ncli.WithIssue(err, "topic", "unknown")
+	case errors.Is(err, workflow.ErrUnknownCheck):
+		err = ncli.WithIssue(err, "check", "unknown")
+	case errors.Is(err, workflow.ErrNoChecks):
+		err = ncli.WithIssue(err, "check", "no_match")
+	case errors.Is(err, workflow.ErrNoTargets), errors.Is(err, inventory.ErrNoTargets):
+		err = term.WithIssue(err, term.Issue{Code: "no_targets", Field: "select", Reason: "no_match"})
+	}
+	return err
+}
+
+func (a *app) validateFlags(cmd *cobra.Command, _ []string) error {
+	collect, _ := cmd.Flags().GetBool("collect")
+	if bound := a.env.OperatorEnvironment; bound != "" {
+		if a.read.Environment != "" && a.read.Environment != bound {
+			return usageError("请求与服务绑定的环境不同")
+		}
+		if a.policy != "" && (collect || a.read.Live || cmd.Name() != "check" && cmd.Name() != "report") {
+			return usageError("候选策略仅供离线试算")
+		}
+	}
+	if a.policy != "" && (collect || a.read.Live || cmd.Name() == "collect" || cmd.Name() == "change" || cmd.Name() == "recheck") {
+		return ncli.WithIssue(usageError("候选策略仅供离线试算，正式操作请使用 --settings"), "policy", "conflict")
+	}
+	if a.workers > nboot.MaxActiveDevices {
+		return ncli.WithIssue(usageError("--parallel 不能超过 %d", nboot.MaxActiveDevices), "parallel", "out_of_range")
+	}
+	if a.read.Live && (cmd.Name() == "collect" || collect || cmd.Flags().Changed("max-age")) {
+		return ncli.WithIssue(usageError("--live 与采集或缓存复用选项冲突"), "live", "conflict")
+	}
+	if collect && a.snapshotID != "" {
+		return ncli.WithIssue(usageError("--snapshot 与 --collect 冲突"), "snapshot", "conflict")
+	}
+	if a.read.Offline && (cmd.Name() == "collect" || collect) {
+		return fmt.Errorf("%w：--offline 不能与采集同时使用", ncli.ErrUsage)
+	}
+	return nil
+}
+
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use: "baseline", Short: shortRoot, Long: longRoot, Version: ncli.Version(),
@@ -125,21 +173,7 @@ func (a *app) root() *cobra.Command {
 	}
 
 	root.Example = "  baseline cache import ./backups --environment lab\n  baseline check --environment lab --offline --topic snmp"
-	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		collect, _ := cmd.Flags().GetBool("collect")
-		if bound := a.env.OperatorEnvironment; bound != "" {
-			if a.read.Environment != "" && a.read.Environment != bound {
-				return usageError("请求与服务绑定的环境不同")
-			}
-			if a.policy != "" && (collect || a.read.Live || cmd.Name() != "check" && cmd.Name() != "report") {
-				return usageError("候选策略仅供离线试算")
-			}
-		}
-		if a.read.Offline && (cmd.Name() == "collect" || collect) {
-			return fmt.Errorf("%w：--offline 不能与采集同时使用", ncli.ErrUsage)
-		}
-		return nil
-	}
+	root.PersistentPreRunE = a.validateFlags
 	f := root.PersistentFlags()
 	f.StringVar(&a.envFile, "env-file", "", "设备凭据文件")
 	a.read.BindPersistent(root)
@@ -188,18 +222,51 @@ func (f regionSelectionFlag) GetSlice() []string {
 
 // settings reads tool defaults without opening a configured snapshot.
 func (a *app) settings(ctx context.Context) (bootstrap.Config, error) {
+	if a.resolved != nil {
+		return *a.resolved, ctx.Err()
+	}
 	c, err := bootstrap.LoadSettings(ctx, a.config, a.env.Environ, a.env.Home, a.noSettings)
-	if err == nil && a.env.OperatorEnvironment != "" {
-		return a.bindSettings(ctx, c)
+	if err != nil {
+		return c, fmt.Errorf("%w: %w", nboot.ErrConfig, err)
+	}
+	if a.env.OperatorEnvironment != "" {
+		c = a.bindSettings(c)
 	}
 	if a.policy != "" {
-		c.Policy = bootstrap.Policy{Path: a.policy}
+		body, _, err := nboot.ReadFile(ctx, a.policy, false)
+		if err != nil {
+			return c, fmt.Errorf("%w: %w", nboot.FieldError("policy"), err)
+		}
+		c.Policy = bootstrap.Policy{Inline: body}
+		a.trialDigest = evidence.DigestOf(body)
 	}
-	return c, err
+	c.Logger, err = nboot.OperationLogger(a.env.Stderr, a.env.Environ["GATEWORK_LOG_LEVEL"])
+	if err != nil {
+		return c, err
+	}
+	if requestID := term.RequestID(ctx); requestID != "" {
+		c.Logger = c.Logger.With("request_id", requestID)
+	}
+	a.resolved = &c
+	return c, nil
+}
+
+// inspectionSettings shares an immutable policy and catalog across filtering,
+// collection and evaluation. A command never rereads a policy midway through.
+func (a *app) inspectionSettings(ctx context.Context) (bootstrap.Config, error) {
+	c, err := a.settings(ctx)
+	if err != nil {
+		return c, err
+	}
+	if err := c.Compile(ctx); err != nil {
+		return c, err
+	}
+	a.resolved = &c
+	return c, nil
 }
 
 func (a *app) load(ctx context.Context) (bootstrap.Config, error) {
-	c, err := a.settings(ctx)
+	c, err := a.inspectionSettings(ctx)
 	if err != nil {
 		return c, err
 	}
@@ -244,7 +311,7 @@ func (a *app) buildLoaded(ctx context.Context, c bootstrap.Config) (*bootstrap.A
 }
 
 func (a *app) buildConfig(ctx context.Context, c bootstrap.Config, profile *nboot.Environment) (*bootstrap.App, error) {
-	logger := slog.New(slog.DiscardHandler)
+	logger := c.Logger
 	if profile != nil {
 		mode := a.read.Mode()
 		if a.env.OperatorEnvironment != "" && !a.read.Live {
@@ -255,7 +322,7 @@ func (a *app) buildConfig(ctx context.Context, c bootstrap.Config, profile *nboo
 	if a.read.Live {
 		return nil, fmt.Errorf("%w：--live 需要清单环境，独立采集请使用 --collect", ncli.ErrUsage)
 	}
-	return bootstrap.BuildAt(c, logger, a.env.Now)
+	return bootstrap.BuildAt(ctx, c, logger, a.env.Now)
 }
 
 func (a *app) runtimeEnv() nboot.Env {
@@ -296,7 +363,9 @@ func (a *app) cacheCmd(group cachecmd.Factory) *cobra.Command {
 		if err != nil {
 			return cachecmd.Scope{}, err
 		}
-		return cachecmd.Open(cmd.Context(), *profile, sel, nil)
+		return cachecmd.Open(cmd.Context(), *profile, device.Selector{}, func(d device.Device) bool {
+			return sel.Match(cfg.Classify(d))
+		})
 	})
 	if parent.Name() == "snapshot" {
 		a.scopeSnapshots(parent)

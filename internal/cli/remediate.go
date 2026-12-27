@@ -6,22 +6,24 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/assess"
-	nboot "github.com/gatework/netops/bootstrap"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store"
-	envindex "github.com/gatework/netops/store/environment"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/assess"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store"
+	envindex "github.com/gatework/netops/v2/store/environment"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/deploy"
@@ -49,7 +51,7 @@ func (a *app) changeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "change", Short: "生成、审阅、执行与复验配置修复计划",
 		Example: "  baseline change --plan --snapshot SNAPSHOT_ID --check ntp.servers\n" +
-			"  baseline change --show REF\n  baseline change --apply PLAN_ID --confirm DIGEST\n  baseline change --verify ATTEMPT",
+			"  baseline change --show REF\n  baseline change --apply PLAN_ID --confirm DIGEST --ticket TICKET_ID\n  baseline change --verify ATTEMPT",
 		Args: o.validate,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, err := a.settings(cmd.Context())
@@ -77,6 +79,7 @@ func (a *app) changeCmd() *cobra.Command {
 	f.StringVar(&o.show, "show", "", "审阅计划摘要、导出目录或执行记录 `REF`")
 	f.StringVar(&o.apply, "apply", "", "执行已审阅的 `PLAN_ID`")
 	f.StringVar(&o.verify, "verify", "", "只读复验原执行 `ATTEMPT`")
+	f.String("ticket", "", "已批准的变更工单号")
 	f.StringVar(&o.confirm, "confirm", "", "下发时确认的完整计划 `DIGEST`")
 	f.StringVar(&o.inventory, "inventory", "", "下发或复验使用的授权在线设备清单")
 	f.StringVar(&o.export, "export", "", "审阅时保存逐设备、逐阶段原生脚本的目录")
@@ -110,7 +113,7 @@ func (o *changeOptions) validate(cmd *cobra.Command, args []string) error {
 		{o.plan, "report targets output topic check select exclude live"},
 		{o.show != "", "export"},
 		{online, "inventory"},
-		{o.apply != "", "confirm"},
+		{o.apply != "", "confirm ticket"},
 		{!online, "offline"},
 		{o.show == "", "env-file snapshot policy parallel"},
 	} {
@@ -128,7 +131,15 @@ func (o *changeOptions) validate(cmd *cobra.Command, args []string) error {
 		if !evidence.Digest(o.apply).Valid() {
 			return usageError("--apply 与 --confirm 需要完整的计划摘要")
 		}
-		return ncli.ConfirmDigest(evidence.Digest(o.apply), o.confirm)
+		if err := ncli.ConfirmDigest(evidence.Digest(o.apply), o.confirm); err != nil {
+			return err
+		}
+		ticket, _ := cmd.Flags().GetString("ticket")
+		ticket = strings.TrimSpace(ticket)
+		if ticket == "" || ticket == "TICKET_ID" || len(ticket) > 128 || term.SingleLine(ticket) != ticket {
+			return usageError("下发需要有效的 --ticket 工单号")
+		}
+		return nil
 	case o.verify != "" && !attemptID(o.verify):
 		return usageError("--verify 需要 32 位小写十六进制执行 ID")
 	case o.show != "" && attemptID(o.show) && cmd.Flags().Changed("export"):
@@ -152,11 +163,14 @@ func writeChangeResult(cmd *cobra.Command, action string, v any) error {
 
 func (a *app) repairCapabilities() *cobra.Command {
 	return &cobra.Command{Use: "capabilities", Short: "查看各平台逐项检查、脚本、下发和配置回读能力", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := loadCatalog(cmd.Context(), a)
+		c, err := a.settings(cmd.Context())
 		if err != nil {
 			return err
 		}
-		rows := bootstrap.RepairCapabilities(c.Metas())
+		rows, err := bootstrap.Capabilities(cmd.Context(), c.Policy)
+		if err != nil {
+			return err
+		}
 		if a.json {
 			return writeResult(cmd, rows)
 		}
@@ -232,7 +246,7 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if err := envindex.IndexChange(cmd.Context(), a.runtimeEnv().DataRoot(), environment, "baseline", p.Digest, "", ""); err != nil {
 		return runError(err)
 	}
-	return a.repairSummary(cmd, p, o.output)
+	return a.repairSummary(cmd, p, o.output, binding)
 }
 
 func (a *app) reviewedScope(ctx context.Context, file string, ids []assess.RuleID) (*report.Report, []assess.RuleID, error) {
@@ -348,6 +362,15 @@ func (a *app) runRepair(cmd *cobra.Command, p remediate.Plan, inventory, confirm
 		}
 	}
 	opts := deploy.Options{Origin: execution, Confirm: confirm, VerifyOnly: verify, StateDir: a.remediationState(), LeaseDir: a.runtimeEnv().SharedDir(nboot.LeaseArea)}
+	if !verify {
+		actor, err := user.Current()
+		if err != nil || actor.Username == "" || a.env.OperatorEnvironment != "" {
+			return errors.New("仅限本机人工确认后下发")
+		}
+		opts.Actor = actor.Username
+		ticket, _ := cmd.Flags().GetString("ticket")
+		opts.Ticket = strings.TrimSpace(ticket)
+	}
 	opts.Configure = func(opts *deploy.Options) error { return a.configureDeploy(cmd, inventory, p, opts) }
 	result, err := deploy.Run(ctx, p, opts)
 	if !verify {
@@ -377,6 +400,9 @@ func (a *app) finishRepair(cmd *cobra.Command, environment string, result deploy
 		err = errors.Join(err, writeChangeResult(cmd, result.Operation, result))
 	} else {
 		printDeployment(cmd, result)
+	}
+	if result.Operation == "apply" && (result.Failure == failure.CodeUnconfirmed || (a.delivery.WasSent() && (err != nil || result.Status != "complete"))) {
+		return errors.Join(errReviewRequired, err)
 	}
 	return runError(err)
 }
@@ -428,6 +454,10 @@ func (a *app) configureDeploy(cmd *cobra.Command, inventory string, p remediate.
 	if err != nil {
 		return runError(err)
 	}
+	opts.Policy, err = c.ChangePolicy()
+	if err != nil {
+		return err
+	}
 	opts.Open = open
 	opts.Assess = app.LiveAssessment(selection)
 	opts.CheckCommunity = app.Runner.CheckProposedCommunity
@@ -456,21 +486,46 @@ func (a *app) repairSSH(ctx context.Context, c bootstrap.Config, environment str
 	return settings, nil
 }
 
-func (a *app) repairSummary(cmd *cobra.Command, p remediate.Plan, path string) error {
+type planSummary struct {
+	Digest    string                   `json:"digest"`
+	Directory string                   `json:"directory,omitempty"`
+	Devices   int                      `json:"devices"`
+	Waves     int                      `json:"waves"`
+	Actions   map[remediate.Status]int `json:"actions"`
+	Readiness string                   `json:"readiness"`
+	Reasons   []string                 `json:"reasons"`
+}
+
+// A plan can be reviewed even if no device is qualified for execution.
+// No summary state substitutes for a ticket or an execution-time gate.
+func (a *app) repairSummary(cmd *cobra.Command, p remediate.Plan, path string, binding error) error {
 	count := map[remediate.Status]int{}
 	for _, d := range p.Devices {
 		for _, action := range d.Actions {
 			count[action.Status]++
 		}
 	}
+	summary := planSummary{Digest: p.Digest, Directory: path, Devices: len(p.Devices), Waves: len(p.Waves), Actions: count, Readiness: "requires_approval", Reasons: []string{}}
+	if errors.Is(binding, deploy.ErrCredentialsUnbound) {
+		summary.Reasons = append(summary.Reasons, "credentials_unbound")
+	}
+	if count[remediate.Manual] > 0 {
+		summary.Reasons = append(summary.Reasons, "manual_actions")
+	}
+	if count[remediate.Blocked] > 0 {
+		summary.Reasons = append(summary.Reasons, "blocked_actions")
+	}
+	if count[remediate.Ready] == 0 || len(p.Waves) == 0 {
+		summary.Reasons = append(summary.Reasons, "no_executable_actions")
+	}
+	if len(summary.Reasons) > 0 {
+		summary.Readiness = "review_only"
+	}
 	if a.json {
-		return writeChangeResult(cmd, "plan", struct {
-			Digest    string                   `json:"digest"`
-			Directory string                   `json:"directory,omitempty"`
-			Devices   int                      `json:"devices"`
-			Waves     int                      `json:"waves"`
-			Actions   map[remediate.Status]int `json:"actions"`
-		}{p.Digest, path, len(p.Devices), len(p.Waves), count})
+		return writeChangeResult(cmd, "plan", summary)
+	}
+	if summary.Readiness == "review_only" {
+		fmt.Fprintln(cmd.OutOrStdout(), "仅供审阅", strings.Join(summary.Reasons, ", "))
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "计划 %s\n", p.Digest)
 	if path != "" {

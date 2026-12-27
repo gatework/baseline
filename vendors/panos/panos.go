@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -36,7 +36,9 @@ func New() *Extractor { return &Extractor{} }
 func (*Extractor) Vendor() string { return Name }
 
 // Facets returns the management dimensions this extractor supports.
-func (*Extractor) Facets() []evidence.Dimension { return mgmt.Facets() }
+func (*Extractor) Facets() []evidence.Dimension {
+	return append(mgmt.Facets(), baseline.FacetNTPAuth)
+}
 
 // Dialect returns the flat set-format dialect.
 func (*Extractor) Dialect() config.Dialect {
@@ -60,7 +62,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	svc.SSH.State, svc.HTTPS.State = baseline.StateEnabled, baseline.StateEnabled
 	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), profiles: map[string]baseline.Method{}, servers: map[profileKey]map[string]*baseline.Server{},
 		users: map[string]int{}}
-	for i, n := range doc.Root().Children {
+	for i := range doc.Root().ChildCount() {
+		n := doc.Root().ChildAt(i)
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
 		}
@@ -91,7 +94,7 @@ type extraction struct {
 }
 
 func (x *extraction) statement(n *parse.Node) {
-	w := token.Split(n.Text)
+	w := token.Split(n.Text())
 	if w.At(0) != "set" {
 		return
 	}
@@ -122,12 +125,12 @@ func (x *extraction) system(n *parse.Node, w token.Words) {
 		p.Hostname = w.At(1)
 	case w.Prefix("timezone"):
 		if d, ok := tz.Named(w.At(1)); ok {
-			p.Time.Timezone = baseline.Timezone{Name: w.At(1), Offset: d, Set: true, Line: n.Line.Number}
+			p.Time.Timezone = baseline.Timezone{Name: w.At(1), Offset: d, Set: true, Line: n.Line().Number}
 		} else {
-			x.tally.Unrecognized(baseline.FacetClock, n.Line.Number, "timezone")
+			x.tally.Unrecognized(baseline.FacetClock, n.Line().Number, "timezone")
 		}
 	case w.Prefix("authentication-profile"):
-		x.systemAuth, x.systemAuthLine = w.At(1), n.Line.Number
+		x.systemAuth, x.systemAuthLine = w.At(1), n.Line().Number
 	case w.Prefix("service"):
 		x.service(n, w)
 	case w.Prefix("ntp-servers"):
@@ -141,7 +144,7 @@ func (x *extraction) system(n *parse.Node, w token.Words) {
 	case w.Prefix("permitted-ip"):
 		for _, source := range w.From(1) {
 			if source != "[" && source != "]" {
-				x.permitted = x.permitted.With(mgmt.AddressAccess(source), n.Line.Number)
+				x.permitted = x.permitted.With(mgmt.AddressAccess(source), n.Line().Number)
 			}
 		}
 	}
@@ -167,11 +170,11 @@ func (x *extraction) service(n *parse.Node, w token.Words) {
 		case "disable-telnet":
 			facet = baseline.FacetTelnet
 		}
-		x.tally.Unrecognized(facet, n.Line.Number, "service")
+		x.tally.Unrecognized(facet, n.Line().Number, "service")
 		return
 	}
 	if target != nil {
-		target.State, target.Line = state, n.Line.Number
+		target.State, target.Line = state, n.Line().Number
 	}
 	if w.At(1) == "disable-snmp" {
 		p.SNMP.State = state
@@ -182,7 +185,7 @@ func (x *extraction) service(n *parse.Node, w token.Words) {
 func (x *extraction) ntp(n *parse.Node, w token.Words) {
 	p := x.p
 	if w.At(3) == "" || w.At(1) != "primary-ntp-server" && w.At(1) != "secondary-ntp-server" {
-		x.tally.Unrecognized(baseline.FacetNTP, n.Line.Number, "ntp-servers")
+		x.tally.Unrecognized(baseline.FacetNTP, n.Line().Number, "ntp-servers")
 		return
 	}
 	switch w.At(2) {
@@ -191,7 +194,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words) {
 		if w.At(1) == "secondary-ntp-server" {
 			rank = baseline.RankSecondary
 		}
-		p.Time.NTP = append(p.Time.NTP, baseline.Server{Host: w.At(3), Rank: rank, Line: n.Line.Number})
+		p.Time.NTP = append(p.Time.NTP, baseline.Server{Host: w.At(3), Rank: rank, Line: n.Line().Number})
 		p.Time.NTPState = baseline.StateEnabled
 	case "authentication-type":
 		p.Time.Auth = p.Time.Auth || w.At(3) != "none"
@@ -203,13 +206,13 @@ func (x *extraction) ntp(n *parse.Node, w token.Words) {
 func (x *extraction) snmpAccess(n *parse.Node, w token.Words) {
 	s := &x.p.SNMP
 	v := w.At(3)
-	if !s.RecordVersion(v, n.Line.Number) {
-		x.tally.Unrecognized(baseline.FacetSNMP, n.Line.Number, "snmp-setting access-setting")
+	if !s.RecordVersion(v, n.Line().Number) {
+		x.tally.Unrecognized(baseline.FacetSNMP, n.Line().Number, "snmp-setting access-setting")
 		return
 	}
 	if name, ok := w.After("snmp-community-string"); ok && !slices.Contains(x.communities, name) {
 		x.communities = append(x.communities, name)
-		s.Communities = append(s.Communities, baseline.Community{Name: secret.New(name), Line: n.Line.Number})
+		s.Communities = append(s.Communities, baseline.Community{Name: secret.New(name), Line: n.Line().Number})
 	}
 	if v != "v3" || w.At(4) != "users" {
 		return
@@ -217,7 +220,7 @@ func (x *extraction) snmpAccess(n *parse.Node, w token.Words) {
 	i := slices.IndexFunc(s.Users, func(u baseline.SNMPUser) bool { return u.Name == w.At(5) })
 	if i < 0 {
 		i = len(s.Users)
-		s.Users = append(s.Users, baseline.SNMPUser{Name: w.At(5), Line: n.Line.Number})
+		s.Users = append(s.Users, baseline.SNMPUser{Name: w.At(5), Line: n.Line().Number})
 	}
 	s.Users[i].Auth = s.Users[i].Auth || w.Has("authpwd")
 	s.Users[i].Privacy = s.Users[i].Privacy || w.Has("privpwd")
@@ -243,7 +246,7 @@ func (x *extraction) serverProfile(n *parse.Node, w token.Words) {
 	name := w.At(5)
 	s, ok := x.servers[prof][name]
 	if !ok {
-		s = &baseline.Server{Rank: baseline.RankOrdered, Line: n.Line.Number}
+		s = &baseline.Server{Rank: baseline.RankOrdered, Line: n.Line().Number}
 		x.servers[prof][name] = s
 		x.order[prof] = append(x.order[prof], name)
 	}
@@ -253,7 +256,7 @@ func (x *extraction) serverProfile(n *parse.Node, w token.Words) {
 	case "secret":
 		s.Keyed = w.At(7) != ""
 		if !s.Keyed {
-			x.tally.Unrecognized(baseline.FacetAAA, n.Line.Number, "server-profile")
+			x.tally.Unrecognized(baseline.FacetAAA, n.Line().Number, "server-profile")
 		}
 	case "port":
 		s.Port = w.Int("port")
@@ -267,7 +270,7 @@ func (x *extraction) user(n *parse.Node, w token.Words) {
 	if !ok {
 		i = len(x.p.Accounts)
 		x.users[name] = i
-		x.p.Accounts = append(x.p.Accounts, baseline.Account{Name: name, Line: n.Line.Number})
+		x.p.Accounts = append(x.p.Accounts, baseline.Account{Name: name, Line: n.Line().Number})
 	}
 	a := &x.p.Accounts[i]
 	switch {

@@ -11,8 +11,8 @@ import (
 	"slices"
 
 	"github.com/gatework/baseline/internal/cli"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/artifact"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/artifact"
 )
 
 func (c *invocation) render(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -29,7 +29,7 @@ func (c *invocation) render(ctx context.Context, args []string, out, errOut io.W
 			return cli.ExitError
 		}
 		result["report"] = body.String()
-		return receipt(out, code, result)
+		return c.receipt(ctx, out, code, result)
 	}
 	name := "report." + c.format
 	switch c.format {
@@ -67,7 +67,7 @@ func (c *invocation) render(ctx context.Context, args []string, out, errOut io.W
 	} else {
 		_ = os.Remove(dest)
 	}
-	return receipt(out, code, result)
+	return c.receipt(ctx, out, code, result)
 }
 
 func resultProvenance(result fields) fields {
@@ -100,7 +100,7 @@ func (c *invocation) finish(ctx context.Context, doc fields) (fields, error) {
 		return doc, nil
 	}
 	ref := ""
-	if c.files.HasOutput() && (doc["status"] == "ok" || doc["status"] == "findings" || doc["status"] == "incomplete") {
+	if c.files.HasOutput() && (doc["status"] == "ok" || doc["status"] == "findings" || doc["status"] == "partial") {
 		name, files, err := c.files.PublishDirectory(ctx)
 		if err != nil {
 			return nil, err
@@ -147,7 +147,7 @@ func (c *invocation) collection(ctx context.Context, doc fields) error {
 	path, _ := batch["path"].(string)
 	delete(batch, "path")
 	delete(batch, "latest")
-	if c.id == "collect" && c.files.HasOutput() && path != "" && (doc["status"] == "ok" || doc["status"] == "incomplete") {
+	if c.id == "collect" && c.files.HasOutput() && path != "" && (doc["status"] == "ok" || doc["status"] == "partial") {
 		source := artifact.New(filepath.Dir(path), "baseline", artifact.Options{PreserveTimes: true})
 		defer source.Close()
 		dir, err := source.Stage(ctx, filepath.Base(path), artifact.DirectoryOnly)

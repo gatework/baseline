@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/baseline/internal/deploy"
@@ -38,6 +39,8 @@ func TestChangeModeValidationPrecedesSettingsAndState(t *testing.T) {
 		{[]string{"--show", id, "--apply", id, "--confirm", id}, "show"},
 		{[]string{"--verify", attempt, "--confirm", id}, "--confirm"},
 		{[]string{"--apply", id}, "--confirm"},
+		{[]string{"--apply", id, "--confirm", id}, "--ticket"},
+		{[]string{"--apply", id, "--confirm", id, "--ticket", "TICKET_ID"}, "--ticket"},
 		{[]string{"--apply", id, "--confirm", strings.Repeat("c", 64)}, "--confirm"},
 		{[]string{"--apply", "./plan", "--confirm", id}, "--apply"},
 		{[]string{"--verify", id}, "--verify"},
@@ -82,7 +85,11 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := os.WriteFile(policy, []byte("layers:\n- name: ops\n  checks:\n    ntp.servers: {params: {servers: [198.51.100.50], order: any, exclusive: false}}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{fixtureBackup, fixtures, "-p", policy, "--select", "192.0.2.11", "--check", "ntp.servers"}
+	formal := filepath.Join(root, "formal.yml")
+	if err := os.WriteFile(formal, []byte("policy: policy.yml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{fixtureBackup, fixtures, "--settings", formal, "--select", "192.0.2.11", "--check", "ntp.servers"}
 	if code := invoke(append([]string{"check", "--json"}, args...)...); code != 0 {
 		t.Fatalf("check code %d: %s", code, &errOut)
 	}
@@ -99,13 +106,13 @@ func TestReviewedRemediation(t *testing.T) {
 		t.Fatalf("show code %d: %s", code, &errOut)
 	}
 	var doc struct {
-		Schema string
+		operationHeader
 		Result remediate.Plan `json:"result"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if err := doc.Result.Validate(); err != nil || doc.Schema != "baseline.change.show.v1" || len(doc.Result.Devices) != 1 || len(doc.Result.Waves) != 0 || len(doc.Result.Devices[0].Actions) != 1 || doc.Result.Devices[0].Actions[0].Status != remediate.Manual {
+	if err := doc.Result.Validate(); err != nil || !doc.matches("change.show") || len(doc.Result.Devices) != 1 || len(doc.Result.Waves) != 0 || len(doc.Result.Devices[0].Actions) != 1 || doc.Result.Devices[0].Actions[0].Status != remediate.Manual {
 		t.Fatalf("plan did not preserve one manual device: %v", err)
 	}
 	files, err := filepath.Glob(filepath.Join(export, "*", "*.cli"))
@@ -135,10 +142,13 @@ func TestReviewedRemediation(t *testing.T) {
 		t.Fatal(out.String(), errOut.String())
 	}
 	var fromSettings struct {
-		Schema string
-		Result struct{ Digest string }
+		operationHeader
+		Result struct {
+			Digest, Readiness string
+			Reasons           []string
+		}
 	}
-	if err := json.Unmarshal(out.Bytes(), &fromSettings); err != nil || fromSettings.Schema != "baseline.change.plan.v1" || fromSettings.Result.Digest != doc.Result.Digest {
+	if err := json.Unmarshal(out.Bytes(), &fromSettings); err != nil || !fromSettings.matches("change.plan") || fromSettings.Result.Readiness != "review_only" || !slices.Contains(fromSettings.Result.Reasons, "no_executable_actions") || fromSettings.Result.Digest != doc.Result.Digest {
 		t.Fatal("settings selected different plan", out.String(), err)
 	}
 	for _, args := range [][]string{{"change", "--show"}, {"change", "--show", "--plan", dir}, {"change", "--apply", "--plan", dir, "--confirm", doc.Result.Digest}, {"change", "--apply", dir, dir, "--confirm", doc.Result.Digest}, {"change", "--plan", "--out", dir}, {"change", "--verify", "--execution", "unknown"}, {"change", "--verify", doc.Result.Digest}, {"remediate", "plan"}} {
@@ -149,14 +159,17 @@ func TestReviewedRemediation(t *testing.T) {
 	// This inventory fails before an SSH session can open. Its execution
 	// remains reviewable, and verify resolves the original bound snapshot.
 	missing := filepath.Join(root, "missing-inventory.yml")
-	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--inventory", missing, "--json"); code == 0 {
+	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--inventory", missing); code != cli.ExitUsage || !strings.Contains(errOut.String(), "--ticket") {
+		t.Fatal("expected a required ticket before deployment", code, errOut.String())
+	}
+	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--ticket", "CHG-42", "--inventory", missing, "--json"); code == 0 {
 		t.Fatal(out.String())
 	}
 	var applied struct {
-		Schema string
+		operationHeader
 		Result deploy.Report
 	}
-	if err := json.Unmarshal(out.Bytes(), &applied); err != nil || applied.Schema != "baseline.change.apply.v1" || applied.Result.Run == "" || applied.Result.Operation != "apply" || applied.Result.Status != "incomplete" {
+	if err := json.Unmarshal(out.Bytes(), &applied); err != nil || !applied.matches("change.apply") || applied.Result.Run == "" || applied.Result.Operation != "apply" || applied.Result.Status != "incomplete" {
 		t.Fatal(out.String(), errOut.String(), err)
 	}
 	if code := invoke("change", "--show", applied.Result.Run, "--json"); code != 0 || !strings.Contains(out.String(), doc.Result.Digest) {
@@ -166,10 +179,10 @@ func TestReviewedRemediation(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	var verified struct {
-		Schema string
+		operationHeader
 		Result deploy.Report
 	}
-	if err := json.Unmarshal(out.Bytes(), &verified); err != nil || verified.Schema != "baseline.change.verify.v1" || verified.Result.Origin != applied.Result.Run || verified.Result.Run == applied.Result.Run {
+	if err := json.Unmarshal(out.Bytes(), &verified); err != nil || !verified.matches("change.verify") || verified.Result.Origin != applied.Result.Run || verified.Result.Run == applied.Result.Run {
 		t.Fatal(out.String(), errOut.String(), err)
 	}
 	if code := invoke("change", "--show", verified.Result.Run, "--json"); code != 0 || !strings.Contains(out.String(), applied.Result.Run) {
@@ -224,6 +237,10 @@ func TestManualTimezoneRecheck(t *testing.T) {
 	good := read(config)
 	write(config, bytes.ReplaceAll(good, []byte("08:00:00"), []byte("07:00:00")))
 	args := []string{"--no-settings", fixtureBackup, root, "--check", "clock.timezone", "--select", "192.0.2.11", "--json"}
+	at := time.Unix(1700000000, 0)
+	if err := os.Chtimes(filepath.Join(root, config), at, at); err != nil {
+		t.Fatal(err)
+	}
 	_, before, diag := runStreams(t, append([]string{"check"}, args...)...)
 	write("old.json", []byte(before))
 	verify := func(state string) {
@@ -236,6 +253,14 @@ func TestManualTimezoneRecheck(t *testing.T) {
 	}
 	verify("still_open")
 	write(config, good)
+	if err := os.Chtimes(filepath.Join(root, config), at, at); err != nil {
+		t.Fatal(err)
+	}
+	verify("insufficient_evidence")
+	later := at.Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(root, config), later, later); err != nil {
+		t.Fatal(err)
+	}
 	verify("config_resolved")
 	if err := os.Remove(filepath.Join(root, config)); err != nil {
 		t.Fatal(err)
@@ -250,7 +275,11 @@ func TestRecheckRetiredRuleAndSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := []string{"--no-settings", fixtureBackup, fixtures, "--json"}
-	_, old, diag := runStreams(t, append(base, "check", "--select", "192.0.2.11", "--check", "text.comware.old_site_rule,account.forbidden,clock.timezone", "-p", pol)...)
+	settings := filepath.Join(root, "settings.yml")
+	if err := os.WriteFile(settings, []byte("policy: old.yml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, old, diag := runStreams(t, fixtureBackup, fixtures, "--json", "check", "--select", "192.0.2.11", "--check", "text.comware.old_site_rule,account.forbidden,clock.timezone", "--settings", settings)
 	saved := filepath.Join(root, "before.json")
 	if old == "" {
 		t.Fatal(diag)
@@ -276,7 +305,11 @@ func TestRecheckRetiredRuleAndSelection(t *testing.T) {
 		t.Fatalf("unknown scope exit %d", code)
 	}
 	code, out, diag = runStreams(t, append(args, "--check", "clock.timezone")...)
-	if code != 0 || !strings.Contains(out, "\"result\": []") {
+	var clean struct {
+		operationHeader
+		Result []remediate.RecheckReceipt
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &clean) != nil || !clean.matches("recheck") || clean.Result == nil || len(clean.Result) != 0 {
 		t.Fatalf("clean scope: %d %s %s", code, out, diag)
 	}
 }

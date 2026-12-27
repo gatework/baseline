@@ -12,12 +12,14 @@ import (
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/source"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 const nxConfig = "show running-config\r\n!Command: show running-config\r\nversion 10.4\r\nhostname LAB-LEAF\r\nfeature ospf\r\nLAB-LEAF#"
@@ -253,5 +255,73 @@ func TestRuntimeDirectoryWithCompanionUsesCapturedDevice(t *testing.T) {
 	rows, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
 	if err != nil || len(rows) != 1 || rows[0].Device.Mgmt.String() != "192.0.2.1" || rows[0].Read == nil {
 		t.Fatalf("original runtime membership: %+v, %v", rows, err)
+	}
+}
+
+func TestPinnedConfigurationRetainsAdverseEvidence(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d := device.Device{ID: "switch", Name: "sw", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: "h3c"}
+	inv, _ := device.New([]device.Device{d})
+	src, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	at := time.Now().UTC().Add(-time.Minute)
+	var ids = map[string]bool{}
+	for _, tc := range []struct {
+		origin   cache.Source
+		identity cache.IdentityStatus
+		eligible bool
+	}{
+		{cache.SourceCollected, "", true},
+		{cache.SourceReused, cache.IdentityMatched, false},
+		{cache.SourceFallback, cache.IdentityMatched, false},
+		{cache.SourceCollected, cache.IdentityUnavailable, false},
+	} {
+		if err := backup.Begin(ctx, src, inv.All()); err != nil {
+			t.Fatal(err)
+		}
+		row, err := backup.Save(ctx, src, d, []byte("sysname sw"), at, tc.origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.identity != "" {
+			row.SessionIdentity, row.CollectionID = tc.identity, "original-session"
+		}
+		if err := backup.Finish(ctx, src, []backup.FileReceipt{row}); err != nil {
+			t.Fatal(err)
+		}
+		_, set, err := snapshot.ImportSet(ctx, root, "lab", inv, src.Root(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids[set.ID] {
+			t.Fatal("different evidence reused a snapshot ID")
+		}
+		ids[set.ID] = true
+		set, err = snapshot.OpenSet(ctx, root, set.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets, err := source.NewPinnedSet(set, nil).Scan(ctx)
+		if err != nil || len(targets) != 1 || targets[0].Read == nil {
+			t.Fatalf("missing review: %v", err)
+		}
+		body, proof, err := targets[0].Read(ctx)
+		if err != nil || body != "sysname sw" || proof.Snapshot != evidence.Digest(set.ID) || proof.VerifiedForClosure() != tc.eligible || !proof.CapturedAt.Equal(at) {
+			t.Fatalf("unexpected fixed proof (%s/%s): %+v, %v", tc.origin, tc.identity, proof, err)
+		}
+	}
+}
+
+func TestRuntimeSnapshotRejectsExplicitMismatch(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeCapture(t, root, "192.0.2.1", capture.Output{Command: "display current-configuration", Raw: acConfig, Prompt: "<LAB-AC>", RecordedAt: time.Now().UTC(), Identity: cache.IdentityMismatch})
+	rows, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].Read != nil || rows[0].Source.Status != backup.StatusConflict || rows[0].Source.Identity != cache.IdentityMismatch {
+		t.Fatalf("mismatched device became readable: %v", err)
 	}
 }

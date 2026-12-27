@@ -44,7 +44,9 @@
 - `TestRemediationNativeComware` 使用模拟终端逐字核对配置、业务验证、保存和启动配置回读。测试中注入的可执行计划会被生产入口拒绝。`TestCandidateCommitRequiresOwnedLocksAndUnchangedConfig` 验证 PAN-OS 双锁、版本、候选漂移和外部换锁。`TestCanaryStopsAndUncertainIsNeverRepeated` 验证试点失败、后续停批、恢复原状及再次显式审批。
 - `go test -run '^$' -bench 'BenchmarkFleet|BenchmarkCredentialRefs' -benchmem ./internal/workflow ./internal/deploy` 可复测开销。一次 Go 1.27.5、darwin/arm64、200 台合成设备、4 个工作协程的独立测试进程样本中，策略解析约 0.83 ms/批，拓扑专项 9.87 ms/批，全量 6.59 ms/批。各运行 10 次，进程峰值驻留内存约 38 MiB。样本中设备仅含一个端口，结果只用于回归对照，不能推算真实设备容量。
 
-报告外层协议不变，内容 `schema_version` 升至 4。可读取 2、3、4，缺少旧证据时保守返回 `insufficient_evidence`。试算报告只可审阅。计划 `schema` 升至 2。旧计划限审阅和对已有执行的只读复验。`recheck` 只判断配置，退出码 0 表示全部配置已销项或没有待办，3 表示仍有未结项，1 包括证据不足、豁免或策略变化。`change --verify` 还核验业务与持久化。详见[操作手册](remediation.md)。
+### 当前候选版本
+
+外层使用 `gatework.operation.v2`。报告 `result_version=1`，`result.schema_version=5`。在该外层中，版本 2、3、4 的历史报告和策略试算仅供解释。正式整改和复验要求版本 5。计划 `schema` 升至 3。旧计划限审阅和对已有执行的只读复验。`recheck` 只判断配置，退出码 0 表示全部配置已销项或没有待办，3 表示仍有未结项，1 包括证据不足、豁免或策略变化。`change --verify` 还核验业务与持久化。详见[操作手册](remediation.md)。
 
 ## 跨仓验收
 

@@ -8,17 +8,16 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/policy"
@@ -80,8 +79,6 @@ type Runner struct {
 	o        Options
 	checks   []report.Check
 	dialects []evidence.Dimension
-	mu       sync.Mutex
-	profiles map[string]*assess.Engine[*baseline.Posture]
 }
 
 // New builds a runner from its ports and validates the catalog and options.
@@ -102,7 +99,7 @@ func New(src Source, vendors Vendors, pol *policy.Policy, catalog *assess.Catalo
 		// Without a classifier, an injected catalog may declare secret-valued parameters.
 		o.SensitiveParam = func(string, string) bool { return true }
 	}
-	r := &Runner{src: src, vendors: vendors, policy: pol, catalog: catalog, o: o, profiles: make(map[string]*assess.Engine[*baseline.Posture])}
+	r := &Runner{src: src, vendors: vendors, policy: pol, catalog: catalog, o: o}
 	for rule := range catalog.Rules() {
 		m := rule.Meta()
 		c := report.Declaration(m, o.SensitiveParam)
@@ -227,6 +224,7 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 	now := r.o.Now()
 	checks := slices.DeleteFunc(slices.Clone(r.checks), func(c report.Check) bool { return scope.excluded[c.ID] })
 	policies := make([]applied, len(ts))
+	profiles := make(profileCache)
 	for i, t := range ts {
 		if err := ctx.Err(); err != nil {
 			return report.Report{}, err
@@ -240,7 +238,7 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 				resolved.Policy.Rules[id] = rp
 			}
 			policies[i].resolved = resolved
-			policies[i].engine, err = r.engine(resolved.Policy)
+			policies[i].engine, err = r.engine(profiles, resolved.Policy)
 		}
 		if err != nil {
 			invalid := report.Device{Device: t.Device, Source: t.Source, Error: CodePolicy}
@@ -249,6 +247,7 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 	}
 	evaluate := func(ctx context.Context, i int, x Extracted) report.Device {
 		d := r.evaluate(ctx, x, policies[i], checks, scope)
+		policies[i] = applied{}
 		if emit != nil {
 			return emit(d, x.Extraction.Posture, checks)
 		}
@@ -431,6 +430,7 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 		}
 		d.Results = append(d.Results, res)
 	}
+	r.recordObjects(&d, &model, p.resolved.Policy)
 	return d
 }
 

@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/batch"
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"

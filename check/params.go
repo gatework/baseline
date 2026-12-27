@@ -32,6 +32,18 @@ func ValidateParams(id string, params map[string]any) error {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(params)) {
+		// A layer may switch from hosts to qualified endpoints, or vice
+		// versa, by explicitly clearing the inherited alternative.
+		switch name {
+		case "servers", "endpoints":
+			if listLen(params["servers"]) == 0 && listLen(params["endpoints"]) == 0 {
+				return fmt.Errorf("%w: %s.%s: %s", ErrParam, id, name, paramEmptyList)
+			}
+		case "forbidden", "names":
+			if listLen(params[name]) == 0 {
+				return fmt.Errorf("%w: %s.%s: %s", ErrParam, id, name, paramEmptyList)
+			}
+		}
 		if message := paramConstraint(name, params[name]); message != "" {
 			return fmt.Errorf("%w: %s.%s: %s", ErrParam, id, name, message)
 		}
@@ -78,21 +90,36 @@ func paramConstraint(name string, value any) string {
 		if _, err := path.Match(s, ""); err != nil {
 			return paramGlob
 		}
-	case "names", "exempt_interfaces", "exempt_descriptions", "exempt_vlans":
+	case "servers", "forbidden", "names", "exempt_interfaces", "exempt_descriptions", "exempt_vlans":
 		return validateList(name, value)
 	}
 	return ""
 }
 
 func validateList(name string, value any) string {
+	seen := map[string]bool{}
 	validate := func(s string) string {
-		if name == "exempt_vlans" {
+		if strings.TrimSpace(s) == "" {
+			return paramEmptyItem
+		}
+		switch name {
+		case "servers":
+			host := strings.ToLower(strings.TrimSpace(s))
+			if seen[host] {
+				return paramDuplicateHost
+			}
+			seen[host] = true
+		case "forbidden":
+			// Literal values, not patterns.
+		case "exempt_vlans":
 			n, err := strconv.Atoi(s)
 			if err != nil || n < 1 || n > 4094 || strconv.Itoa(n) != s {
 				return paramVLAN
 			}
-		} else if _, err := path.Match(s, ""); err != nil {
-			return paramGlob
+		default:
+			if _, err := path.Match(s, ""); err != nil {
+				return paramGlob
+			}
 		}
 		return ""
 	}
@@ -105,10 +132,12 @@ func validateList(name string, value any) string {
 		}
 	case []any:
 		for _, item := range items {
-			if s, ok := item.(string); ok {
-				if msg := validate(s); msg != "" {
-					return msg
-				}
+			s, ok := item.(string)
+			if !ok {
+				return paramEmptyItem
+			}
+			if msg := validate(s); msg != "" {
+				return msg
 			}
 		}
 	}

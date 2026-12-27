@@ -12,9 +12,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/cli"
@@ -42,7 +42,7 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 			t.Errorf("%s: code %d, source %+v", command, code, c)
 		}
 		code, out, errText := runStreams(t, command, fixtureBackup, fixtures, "--select", "region=absent", "--json")
-		if code != cli.ExitIncomplete || !json.Valid([]byte(out)) || !strings.Contains(out, `"code": "operation_failed"`) || strings.TrimSpace(errText) != "operation_failed" {
+		if code != cli.ExitIncomplete || !hasIssue(out, "no_targets") || strings.TrimSpace(errText) != "no_targets (select): no_match" {
 			t.Errorf("%s: empty selection: %d %q %q", command, code, out, errText)
 		}
 	}
@@ -51,7 +51,7 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errs := runStreams(t, "check", fixtureBackup, fixtures, "--policy", path, "--select", "192.0.2.99", "--json")
-	if code != cli.ExitUsage || !json.Valid([]byte(out)) || !strings.Contains(out, `"code": "invalid_arguments"`) || strings.TrimSpace(errs) != "invalid_arguments" {
+	if code != cli.ExitUsage || !hasIssue(out, "invalid_arguments") || strings.TrimSpace(errs) != "invalid_arguments" {
 		t.Fatalf("invalid policy: %d %q %q", code, out, errs)
 	}
 	_, _, errs = runStreams(t, "check", fixtureBackup, fixtures, "--policy", path, "--select", "192.0.2.99")
@@ -97,7 +97,11 @@ func TestExplainSavedReportMasksSecrets(t *testing.T) {
 	if code != cli.ExitOK || strings.Contains(out+errText, secret) {
 		t.Fatalf("saved explain exit %d or unmasked value", code)
 	}
-	for _, want := range []string{"baseline.explain.v1", "[REDACTED]", "W-LAB", "custom", "waived", string(doc.Result.Devices[0].Source.Digest)} {
+	var header operationHeader
+	if json.Unmarshal([]byte(out), &header) != nil || !header.matches("explain") {
+		t.Fatalf("wrong explain contract: %+v", header)
+	}
+	for _, want := range []string{"[REDACTED]", "W-LAB", "custom", "waived", string(doc.Result.Devices[0].Source.Digest)} {
 		if !strings.Contains(out, want) {
 			t.Errorf("explanation lacks %q", want)
 		}
@@ -126,7 +130,7 @@ func TestExplainSavedWiredInterface(t *testing.T) {
 	saved := filepath.Join(t.TempDir(), "check.json")
 	writeSnapshot := func() {
 		t.Helper()
-		body, err := json.Marshal(map[string]any{"schema": "baseline.check.v1", "result": rep})
+		body, err := json.Marshal(map[string]any{"schema": "gatework.operation.v2", "operation": "baseline.check", "result_version": 1, "status": "ok", "result": rep})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,7 +184,7 @@ func TestExplainSavedWiredInterface(t *testing.T) {
 	rep.SchemaVersion = 2
 	rep.Devices[0].PortAccess = nil
 	writeSnapshot()
-	if code, out := run(t, "explain", "nac.ports", "--device", hostname, "--report", saved); code != cli.ExitOK || !strings.Contains(out, "training") {
+	if code, out := run(t, "explain", "nac.ports", "--device", hostname, "--report", saved); code != cli.ExitIncomplete || !strings.Contains(out, "training") || !strings.Contains(out, "未记录逐口判定") {
 		t.Errorf("previous snapshot: %d %s", code, out)
 	}
 	if code, out := run(t, "explain", "nac.ports", "--device", hostname, "--report", saved, "--interface", "Gi1/0/1"); code != cli.ExitIncomplete || !strings.Contains(out, "未记录逐口判定") {
@@ -230,7 +234,7 @@ func TestExplainKnownViolationWithPartialConfiguration(t *testing.T) {
 		}
 	}
 	code, out, errs := runStreams(t, "check", "--no-settings", fixtureBackup, dir, "--select", "LAB-CN", "--check", "line.vty_ssh_only,text.comware.password_recovery")
-	if code != cli.ExitIncomplete || !strings.Contains(out, "不适用 1") || !strings.Contains(out, "已确认不合规且检查不完整的设备 1 台") {
+	if code != cli.ExitIncomplete || !strings.Contains(out, "不支持 1") || !strings.Contains(out, "已确认不合规且检查不完整的设备 1 台") {
 		t.Fatalf("partial finding and unrelated unsupported rule: exit %d, stdout %q, stderr %q", code, out, errs)
 	}
 }

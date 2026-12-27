@@ -7,16 +7,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"net/netip"
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/cache"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/cache"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/workflow"
@@ -89,7 +88,7 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 		case !errors.Is(err, fs.ErrNotExist):
 			return backup.Observations{}, runError(err)
 		case profile != nil:
-			app, err := bootstrap.BuildEnvironment(ctx, c, a.runtimeEnv(), *profile, cache.ModeOffline, slog.New(slog.DiscardHandler), a.env.Now)
+			app, err := bootstrap.BuildEnvironment(ctx, c, a.runtimeEnv(), *profile, cache.ModeOffline, c.Logger, a.env.Now)
 			if err != nil {
 				return backup.Observations{}, err
 			}
@@ -106,7 +105,7 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 			return status, runError(err)
 		}
 	}
-	app, err := bootstrap.Build(c, slog.New(slog.DiscardHandler))
+	app, err := bootstrap.BuildAt(ctx, c, c.Logger, a.env.Now)
 	if err != nil {
 		return backup.Observations{}, err
 	}

@@ -8,9 +8,9 @@ import (
 	"strings"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -21,6 +21,7 @@ import (
 func (x *explanation) selectPort(name string) error {
 	assessment, results := x.PortAccess, x.Results
 	x.Interface, x.PortAccess, x.Actual, x.Issues = name, nil, nil, nil
+	x.Objects = nil // The selected Port below is the only object in scope.
 	x.Results = []report.Result{}
 	x.Outcome.Findings = 0
 	if assessment == nil {

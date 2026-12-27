@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/operator/replay"
-	"github.com/gatework/netops/operator/replay/replaytest"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/operator/replay"
+	"github.com/gatework/netops/v2/operator/replay/replaytest"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 func configRequest(t *testing.T, fixture string) replay.Request {

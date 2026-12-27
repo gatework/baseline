@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -42,9 +42,9 @@ func (x *extraction) line(n *parse.Node, w token.Words) {
 // decodeLine applies Comware defaults, then the line class, then the
 // line's own options.
 func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
-	w := token.Split(n.Text)
+	w := token.Split(n.Text())
 	k, _ := lineKind(w.At(1))
-	l := baseline.Line{Kind: k, Range: strings.Join(w.From(2), " "), Idle: defaultIdle, IdleSet: true, Line: n.Line.Number}
+	l := baseline.Line{Kind: k, Range: strings.Join(w.From(2), " "), Idle: defaultIdle, IdleSet: true, Line: n.Line().Number}
 	switch k {
 	case baseline.LineVTY:
 		l.Auth = baseline.LineAuthPassword
@@ -60,8 +60,8 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 }
 
 func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
+	for c := range n.Children() {
+		w := token.Split(c.Text())
 		switch {
 		case w.Prefix("authentication-mode"):
 			switch w.At(1) {
@@ -77,7 +77,7 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 		case w.Prefix("set", "authentication", "password"):
 			l.PasswordSet = true
 		case w.Prefix("protocol", "inbound"):
-			l.ProtocolLine, l.ProtocolUnknown = c.Line.Number, false
+			l.ProtocolLine, l.ProtocolUnknown = c.Line().Number, false
 			switch w.At(2) {
 			case "all":
 				l.Protocols = []string{"ssh", "telnet"}
@@ -99,12 +99,12 @@ func (x *extraction) lineOptions(l *baseline.Line, n *parse.Node) {
 			l.Idle = time.Duration(minutes)*time.Minute + time.Duration(seconds)*time.Second
 		case w.Prefix("acl"):
 			if !w.Has("outbound") {
-				l.ACL, l.ACLLine = aclRef(w.From(1)), c.Line.Number
+				l.ACL, l.ACLLine = aclRef(w.From(1)), c.Line().Number
 			}
 		case w.Prefix("command", "authorization"):
-			l.CommandAuthorization, l.CommandAuthorizationLine = true, c.Line.Number
+			l.CommandAuthorization, l.CommandAuthorizationLine = true, c.Line().Number
 		case w.Prefix("command", "accounting"):
-			l.CommandAccounting, l.CommandAccountingLine = true, c.Line.Number
+			l.CommandAccounting, l.CommandAccountingLine = true, c.Line().Number
 		case slices.Contains(lineIgnored, w.At(0)), w.Prefix("set", "authentication"):
 		default:
 			x.unknown(c, baseline.FacetLine)
@@ -120,7 +120,7 @@ func (x *extraction) service(n *parse.Node, w token.Words, undo bool) {
 		state = baseline.StateDisabled
 	}
 	set := func(svc *baseline.Service) {
-		svc.State, svc.Line = state, n.Line.Number
+		svc.State, svc.Line = state, n.Line().Number
 	}
 	switch {
 	case w.Prefix("ssh", "server", "enable"), w.Prefix("stelnet", "server", "enable"):
@@ -128,7 +128,7 @@ func (x *extraction) service(n *parse.Node, w token.Words, undo bool) {
 	case w.Prefix("ssh", "server", "compatible-ssh1x"):
 		set(&s.SSHv1)
 	case w.Prefix("ssh", "server", "acl"):
-		s.SSH.ACL, s.SSH.AccessLine = aclRef(w.From(3)), n.Line.Number
+		s.SSH.ACL, s.SSH.AccessLine = aclRef(w.From(3)), n.Line().Number
 		if undo {
 			s.SSH.ACL = ""
 		} else if s.SSH.ACL == "" {
@@ -169,9 +169,9 @@ func (x *extraction) account(n *parse.Node, w token.Words) {
 		return
 	}
 	// Comware allows no service until service-type names one.
-	a := baseline.Account{Name: w.At(1), Services: []string{}, Line: n.Line.Number}
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	a := baseline.Account{Name: w.At(1), Services: []string{}, Line: n.Line().Number}
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		switch {
 		case cw.Prefix("password"):
 			a.PasswordSet = true

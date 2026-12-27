@@ -2,16 +2,18 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"io"
 	"maps"
 	"os"
 	"slices"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/report"
 )
@@ -27,96 +29,127 @@ func readRecheckReport(ctx context.Context, path string, sel device.Selector, id
 	return decodeRecheckReport(ctx, f, sel, ids, scope)
 }
 
+// The same strict decoder is used by review, explanation and planning.
+// Recheck projects one device at a time. Unknown fields still participate in
+// duplicate-name checks even when their contents are not retained.
+const maxReportBytes = 32 << 20
+
+func readReport(path string) (report.Report, error) {
+	return openReport(path, &reportBinding{historical: true})
+}
+
+func openReport(path string, b *reportBinding) (report.Report, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return report.Report{}, runError(err)
+	}
+	defer f.Close()
+	return decodeReport(f, b)
+}
+
+func decodeReport(input io.Reader, b *reportBinding, opts ...jsonv2.Options) (report.Report, error) {
+	var doc struct {
+		Schema        string        `json:"schema"`
+		Operation     string        `json:"operation"`
+		ResultVersion int           `json:"result_version"`
+		Status        string        `json:"status"`
+		Result        report.Report `json:"result"`
+	}
+	limited := &io.LimitedReader{R: input, N: maxReportBytes + 1}
+	if err := jsonv2.UnmarshalRead(limited, &doc, opts...); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return report.Report{}, err
+		}
+		if _, ok := term.IssueOf(err); ok {
+			return report.Report{}, err
+		}
+		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
+	}
+	if limited.N == 0 || !supportedReport(doc.Schema, doc.Operation, doc.ResultVersion, doc.Result.SchemaVersion) || len(doc.Result.Checks) == 0 || (!b.historical && doc.Result.SchemaVersion != report.SchemaVersion) {
+		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
+	}
+	switch doc.Status {
+	case "ok", "findings":
+	case "partial":
+		b.partial = true
+	default:
+		return report.Report{}, rejectedReport("invalid_report_status", errReport)
+	}
+	known := make(map[assess.RuleID]bool, len(doc.Result.Checks))
+	for _, c := range doc.Result.Checks {
+		if c.ID == "" || known[c.ID] {
+			return report.Report{}, rejectedReport("invalid_report_checks", errReport)
+		}
+		known[c.ID] = true
+	}
+	seen := make(map[string]bool, len(doc.Result.Devices))
+	for _, d := range doc.Result.Devices {
+		if d.Device.ID == "" || seen[d.Device.ID] {
+			return report.Report{}, rejectedReport("invalid_report_device", errReport)
+		}
+		seen[d.Device.ID] = true
+		for _, r := range d.Results {
+			if !known[r.Finding.Rule] {
+				return report.Report{}, rejectedReport("report_check_missing", errRecheckScope)
+			}
+		}
+	}
+	return doc.Result, nil
+}
+
 func decodeRecheckReport(ctx context.Context, input io.Reader, sel device.Selector, ids []assess.RuleID, scope *reportBinding) (report.Report, error) {
-	dec := json.NewDecoder(input)
+	if err := ctx.Err(); err != nil {
+		return report.Report{}, err
+	}
 	wanted := make(map[assess.RuleID]bool, len(ids))
 	for _, id := range ids {
 		wanted[id] = true
 	}
-	var schema string
-	var out report.Report
-	err := readMembers(ctx, dec, func(name string) error {
-		switch name {
-		case "schema":
-			return dec.Decode(&schema)
-		case "result":
-			return readReviewResult(ctx, dec, &out, sel, wanted, scope)
-		default:
-			return dec.Decode(new(skippedJSON))
+	rows := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, devices *[]report.Device) error {
+		start, err := dec.ReadToken()
+		if err != nil {
+			return err
 		}
+		if start.Kind() != '[' {
+			return rejectedReport("invalid_report_schema", errReport)
+		}
+		seen := map[string]bool{}
+		for dec.PeekKind() != ']' {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var row archivedReviewDevice
+			if err := jsonv2.UnmarshalDecode(dec, &row); err != nil {
+				return err
+			}
+			if row.Device.ID == "" || seen[row.Device.ID] {
+				return rejectedReport("invalid_report_device", errReport)
+			}
+			seen[row.Device.ID] = true
+			if err := scope.check(row.Device, row.Source.Environment); err != nil {
+				return err
+			}
+			if sel.Match(row.Device) {
+				*devices = append(*devices, row.review(wanted))
+			}
+		}
+		_, err = dec.ReadToken()
+		return err
 	})
+	out, err := decodeReport(input, scope, jsonv2.WithUnmarshalers(rows))
 	if err != nil {
-		return report.Report{}, fmt.Errorf("%s: %w", errReport, err)
-	}
-	if !supportedReport(schema, out.SchemaVersion) || dec.Decode(new(skippedJSON)) != io.EOF {
-		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
+		return report.Report{}, err
 	}
 	if err := scope.validate(&out); err != nil {
 		return report.Report{}, err
 	}
-	for _, c := range out.Checks {
-		delete(wanted, c.ID)
-	}
 	if len(wanted) > 0 {
-		return report.Report{}, rejectedReport("report_check_missing", errRecheckScope)
-	}
-	if len(out.Checks) == 0 {
-		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
+		out.Checks = slices.DeleteFunc(out.Checks, func(c report.Check) bool { return !wanted[c.ID] })
+		if len(out.Checks) != len(wanted) {
+			return report.Report{}, rejectedReport("report_check_missing", errRecheckScope)
+		}
 	}
 	return out, nil
-}
-
-func readReviewResult(ctx context.Context, dec *json.Decoder, out *report.Report, sel device.Selector, wanted map[assess.RuleID]bool, scope *reportBinding) error {
-	return readMembers(ctx, dec, func(name string) error {
-		switch name {
-		case "environment":
-			return dec.Decode(&out.Environment)
-		case "policy_basis":
-			return dec.Decode(&out.PolicyBasis)
-		case "policy_sha256":
-			return dec.Decode(&out.PolicyDigest)
-		case "schema_version":
-			return dec.Decode(&out.SchemaVersion)
-		case "checks":
-			if err := dec.Decode(&out.Checks); err != nil {
-				return err
-			}
-			if len(wanted) > 0 {
-				out.Checks = slices.DeleteFunc(out.Checks, func(c report.Check) bool { return !wanted[c.ID] })
-			}
-			return nil
-		case "devices":
-			return readReviewDevices(ctx, dec, out, sel, wanted, scope)
-		default:
-			return dec.Decode(new(skippedJSON))
-		}
-	})
-}
-
-func readReviewDevices(ctx context.Context, dec *json.Decoder, out *report.Report, sel device.Selector, wanted map[assess.RuleID]bool, scope *reportBinding) error {
-	t, err := dec.Token()
-	if err != nil || t == nil {
-		return err
-	}
-	if t != json.Delim('[') {
-		return rejectedReport("invalid_report_schema", errReport)
-	}
-	for dec.More() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var row archivedReviewDevice
-		if err := dec.Decode(&row); err != nil {
-			return err
-		}
-		if err := scope.check(row.Device, row.Source.Environment); err != nil {
-			return err
-		}
-		if sel.Match(row.Device) {
-			out.Devices = append(out.Devices, row.review(wanted))
-		}
-	}
-	return requireDelimiter(dec, ']')
 }
 
 // Decode only inputs to old-policy comparison and deviation matching. In
@@ -140,7 +173,7 @@ type archivedReviewResult struct {
 		Expected string           `json:"expected"`
 		Actual   string           `json:"actual"`
 	} `json:"finding"`
-	Waiver *skippedJSON `json:"waiver"`
+	Waiver *struct{} `json:"waiver"`
 }
 
 func (row archivedReviewDevice) review(wanted map[assess.RuleID]bool) report.Device {
@@ -156,44 +189,4 @@ func (row archivedReviewDevice) review(wanted map[assess.RuleID]bool) report.Dev
 		maps.DeleteFunc(row.EnabledBy, func(id assess.RuleID, _ string) bool { return !wanted[id] })
 	}
 	return report.Device{Device: row.Device, Vendor: row.Vendor, Source: row.Source, Layers: row.Layers, Policy: row.Policy, EnabledBy: row.EnabledBy, Results: results}
-}
-
-type skippedJSON struct{}
-
-func (*skippedJSON) UnmarshalJSON([]byte) error { return nil }
-
-func readMembers(ctx context.Context, dec *json.Decoder, read func(string) error) error {
-	if err := requireDelimiter(dec, '{'); err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for dec.More() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		t, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		key, ok := t.(string)
-		if !ok || seen[key] {
-			return rejectedReport("invalid_report_schema", errReport)
-		}
-		seen[key] = true
-		if err := read(key); err != nil {
-			return err
-		}
-	}
-	return requireDelimiter(dec, '}')
-}
-
-func requireDelimiter(dec *json.Decoder, want json.Delim) error {
-	t, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if t != want {
-		return rejectedReport("invalid_report_schema", errReport)
-	}
-	return nil
 }

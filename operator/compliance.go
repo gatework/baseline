@@ -6,9 +6,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/operator/replay"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/operator/replay"
+	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/policy"

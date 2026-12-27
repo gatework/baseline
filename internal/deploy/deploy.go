@@ -8,18 +8,19 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/lease"
-	"github.com/gatework/netops/operator"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/journal"
-	leasefile "github.com/gatework/netops/store/lease"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/lease"
+	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/journal"
+	leasefile "github.com/gatework/netops/v2/store/lease"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/remediate"
@@ -33,7 +34,7 @@ type Session interface {
 	// and persistence before dispatch. No blocks means a save-only retry.
 	PreflightStages(ctx context.Context, stages [][]change.Command) error
 	Apply(ctx context.Context, lines []change.Command) (Ack, error)
-	Save(ctx context.Context) error
+	ops.ReviewedSaver
 }
 
 // Ack contains only non-sensitive confirmed line counts or commit evidence.
@@ -57,8 +58,14 @@ type Assessment func(remediate.Action, *remediate.Stage) (bool, error)
 // AssessFunc parses one fresh readback and evaluates the selected policy once.
 type AssessFunc func(context.Context, remediate.DevicePlan, string) (Assessment, error)
 
+// DefaultMaxDevices limits a single reviewed execution across all waves.
+const DefaultMaxDevices = 16
+
 // Options are operator-owned services, outside the reviewed plan.
 type Options struct {
+	Actor          string
+	Ticket         string
+	Policy         governance.Policy
 	Configure      func(*Options) error // resolves live services after the durable binding
 	CheckCommunity func(context.Context, device.Device, secret.Secret) error
 	LeaseDir       string
@@ -75,7 +82,7 @@ type Options struct {
 // Run validates the manifest and uses the reviewed waves and devices verbatim.
 // VerifyOnly collects fresh evidence without issuing configuration or save commands.
 func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
-	r := Report{Actor: operator.ManagedActor(ctx), Plan: p.Digest, Origin: opt.Origin, Operation: "apply", Devices: make(map[string]*DeviceReceipt)}
+	r := Report{Actor: cmp.Or(operator.ManagedActor(ctx), opt.Actor), Ticket: opt.Ticket, Plan: p.Digest, Origin: opt.Origin, Operation: "apply", Devices: make(map[string]*DeviceReceipt)}
 	if opt.VerifyOnly {
 		r.Operation = "verify"
 	}
@@ -86,7 +93,7 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 		if opt.Origin == "" {
 			return r, errors.New("deploy: verification requires an apply attempt")
 		}
-	} else if p.Schema != remediate.PlanSchema {
+	} else if p.Schema != remediate.PlanSchema || p.SavePolicy != 1 {
 		return r, errors.New("deploy: historical plan is read-only; regenerate for deployment")
 	} else if opt.Confirm != p.Digest {
 		return r, errors.New("deploy: confirmation does not match reviewed plan")
@@ -114,7 +121,7 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 	defer j.Close()
 	r.Run, r.Status = j.ID, "running"
 	r.initialize(p)
-	if _, err := files.WriteJSON(ctx, reportPath(r.Run), r); err != nil {
+	if _, err := files.WriteJSONLimit(ctx, reportPath(r.Run), r, store.DefaultLimit); err != nil {
 		r.Status, r.Failure = "incomplete", failure.CodeStorage
 		return r, failure.Wrap(failure.CodeStorage, "deploy: start report", err)
 	}
@@ -122,7 +129,9 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 	if err == nil && r.outstanding() {
 		err = failure.New(failure.CodeIncomplete, "deploy: plan has unresolved actions")
 	}
-	return finishReport(ctx, r, err, files.WriteJSON)
+	return finishReport(ctx, r, err, func(ctx context.Context, path string, value any) (store.Receipt, error) {
+		return files.WriteJSONLimit(ctx, path, value, store.DefaultLimit)
+	})
 }
 
 func execute(ctx context.Context, p remediate.Plan, opt Options, r Report, files *store.Store, j *journal.Attempt) (Report, error) {
@@ -162,6 +171,16 @@ func execute(ctx context.Context, p remediate.Plan, opt Options, r Report, files
 		req.Mode = apply.ModeDryRun
 		req.Save = false
 		req.Strategy.MaxFailures = len(p.Devices)
+	} else {
+		// Cap the complete operation, independent of the requested wave sizes.
+		policy := opt.Policy
+		if policy.MaxDevices == nil {
+			policy.MaxDevices = map[governance.Class]int{governance.ClassNormal: DefaultMaxDevices}
+		}
+		if policy.MaxDevices[governance.ClassNormal] <= 0 {
+			return r, errors.New("deploy: positive device limit required")
+		}
+		req.Governance = &ops.Governance{Request: governance.Request{Class: governance.ClassNormal, Ticket: opt.Ticket}, Policy: policy}
 	}
 	if err := dial.addPlans(ctx, p, opt, r, files, &req); err != nil {
 		return r, err

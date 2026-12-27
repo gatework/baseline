@@ -3,7 +3,7 @@ package mgmt
 import (
 	"net/netip"
 
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/set/ipset"
 
 	"github.com/gatework/baseline"
 )

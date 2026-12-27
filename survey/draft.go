@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/gatework/netops/v2/device"
 )
 
 // draftDoc mirrors the policy document layout.
@@ -45,7 +47,9 @@ func (s Survey) Draft() ([]byte, error) {
 		if template {
 			doc.Layers[0].Checks[k.Check] = draftCheck{Params: map[string]any{k.Param: "${region}"}}
 		} else if g.Reached {
-			doc.Layers[0].Checks[k.Check] = draftCheck{Params: params(k, g.Consensus)}
+			if err := setLiteral(doc.Layers[0].Checks, k, g.Consensus); err != nil {
+				return nil, err
+			}
 		}
 		for _, d := range s.Distributions {
 			if d.Check != k.Check || d.Scope == "global" || !d.Reached {
@@ -57,12 +61,17 @@ func (s Survey) Draft() ([]byte, error) {
 			if regional[d.Scope] == nil {
 				regional[d.Scope] = map[string]draftCheck{}
 			}
-			regional[d.Scope][k.Check] = draftCheck{Params: params(k, d.Consensus)}
+			if err := setLiteral(regional[d.Scope], k, d.Consensus); err != nil {
+				return nil, err
+			}
 		}
 	}
 	scopes := slices.Sorted(maps.Keys(regional))
 	for _, scope := range scopes {
-		name := strings.ReplaceAll(scope, "=", "-")
+		if !exactScope(scope) {
+			return nil, fmt.Errorf("survey: draft: scope %q cannot be represented by a single selector", scope)
+		}
+		name := strings.Replace(scope, "=", "-", 1)
 		doc.Layers = append(doc.Layers, draftLayer{Name: name, Scope: []string{scope}, Checks: regional[scope]})
 	}
 	body, err := yaml.Marshal(doc)
@@ -72,6 +81,27 @@ func (s Survey) Draft() ([]byte, error) {
 	header := fmt.Sprintf("# Draft baseline policy from %d devices at quorum %g.\n"+
 		"# Review expectations and outliers with `baseline survey` before use.\n", s.Devices, s.Quorum)
 	return append([]byte(header), body...), nil
+}
+
+// A comma or whitespace can turn an inventory literal into several terms.
+// Require the generated selector to match its original field verbatim.
+func exactScope(scope string) bool {
+	key, value, ok := strings.Cut(scope, "=")
+	if !ok || strings.ContainsAny(value, ", \t\n\r") {
+		return false
+	}
+	var probe device.Device
+	switch key {
+	case "site":
+		probe.Site = value
+	case "region":
+		scope = "label:" + scope
+		probe.Labels = map[string]string{"region": value}
+	default:
+		return false
+	}
+	sel, err := device.ParseSelection([]string{scope}, nil)
+	return err == nil && sel.Match(probe)
 }
 
 // inherited returns the effective expectation before d's layer is applied.
@@ -94,15 +124,23 @@ func (s Survey) inherited(d, global Distribution, template bool) string {
 }
 
 // regionNamed requires agreement in every represented region and a known
-// region for every eligible device before writing a fleet-wide template.
+// region for every device, including unsupported devices, because policy
+// resolution precedes capability checks.
 func (s Survey) regionNamed(k Key, global Distribution) bool {
 	if k.Param != "domain" {
 		return false
 	}
-	var regions, eligible int
+	var regions, eligible, represented int
 	for _, d := range s.Distributions {
 		region, ok := strings.CutPrefix(d.Scope, "region=")
-		if !ok || d.Check != k.Check || d.Eligible == 0 {
+		if !ok || d.Check != k.Check {
+			continue
+		}
+		represented += d.Eligible + d.Unsupported
+		if strings.TrimSpace(region) == "" {
+			return false
+		}
+		if d.Eligible == 0 {
 			continue
 		}
 		if !d.Reached || !strings.EqualFold(d.Consensus, region) {
@@ -111,13 +149,18 @@ func (s Survey) regionNamed(k Key, global Distribution) bool {
 		regions++
 		eligible += d.Eligible
 	}
-	return regions > 1 && eligible == global.Eligible
+	return regions > 1 && eligible == global.Eligible && represented == s.Devices
 }
 
-func params(k Key, value string) map[string]any {
-	if k.Param != "servers" {
-		return map[string]any{k.Param: value}
+func setLiteral(checks map[string]draftCheck, k Key, value string) error {
+	if strings.Contains(value, "${") {
+		return fmt.Errorf("survey: draft: %s contains a policy variable delimiter", k.Check)
 	}
-	servers := Split(value)
-	return map[string]any{"servers": servers, "order": "strict", "min": len(servers)}
+	params := map[string]any{k.Param: value}
+	if k.Param == "servers" {
+		servers := Split(value)
+		params[k.Param], params["order"], params["min"] = servers, "strict", len(servers)
+	}
+	checks[k.Check] = draftCheck{Params: params}
+	return nil
 }

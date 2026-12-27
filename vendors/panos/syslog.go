@@ -8,7 +8,7 @@ import (
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 )
 
 type receiverID struct{ profile, name string }
@@ -23,7 +23,7 @@ type syslogReceiver struct {
 func (x *extraction) syslog(n *parse.Node, w token.Words) {
 	id := receiverID{profile: w.At(3), name: w.At(5)}
 	if id.profile == "" || id.name == "" || len(w) < 7 {
-		x.tally.Unrecognized(baseline.FacetLogging, n.Line.Number, "syslog server")
+		x.tally.Unrecognized(baseline.FacetLogging, n.Line().Number, "syslog server")
 		return
 	}
 	if x.receivers == nil {
@@ -31,13 +31,13 @@ func (x *extraction) syslog(n *parse.Node, w token.Words) {
 	}
 	r := x.receivers[id]
 	if r == nil {
-		r = &syslogReceiver{firstLine: n.Line.Number}
+		r = &syslogReceiver{firstLine: n.Line().Number}
 		r.server.Rank = baseline.RankOrdered
 		x.receivers[id] = r
 		x.receiverOrder = append(x.receiverOrder, id)
 	}
-	if !r.set(w, n.Line.Number) {
-		x.tally.Unrecognized(baseline.FacetLogging, n.Line.Number, "syslog server")
+	if !r.set(w, n.Line().Number) {
+		x.tally.Unrecognized(baseline.FacetLogging, n.Line().Number, "syslog server")
 	}
 }
 

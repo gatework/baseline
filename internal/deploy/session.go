@@ -5,12 +5,14 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/gatework/netops/apply"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/v2/apply"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
 
 	"github.com/gatework/baseline/remediate"
 )
@@ -31,6 +33,7 @@ type stageSession struct {
 	plan, run          string
 	files              *store.Store
 	receipt            *DeviceReceipt
+	saveReceipt        ops.SaveReceipt
 	before, observed   evidence.Digest
 	pending, retry     pending
 	allowSaveOnly      bool
@@ -70,7 +73,7 @@ func (s *stageSession) Checkpoint(context.Context, string) error {
 func (s *stageSession) Rollback(context.Context, string) error {
 	return errors.New("deploy: restore requires reviewed recovery")
 }
-func (s *stageSession) Collect(context.Context, []string) (capture.Capture, error) {
+func (s *stageSession) Collect(context.Context, []string, *budget.Budget) (capture.Capture, error) {
 	return capture.Capture{}, errors.New("deploy: use configuration readback")
 }
 
@@ -88,7 +91,7 @@ func (s *stageSession) writeStage(ctx context.Context, k stageKey) error {
 		return err
 	}
 	s.pending = pending{Plan: s.plan, Run: s.run}
-	if _, err := s.files.WriteJSON(ctx, s.pendingPath(), s.pending); err != nil {
+	if _, err := s.files.WriteJSONLimit(ctx, s.pendingPath(), s.pending, store.DefaultLimit); err != nil {
 		return err
 	}
 	item := StageReceipt{Action: k.action, Stage: k.stage, Business: "pending"}
@@ -123,7 +126,7 @@ func (s *stageSession) writeStage(ctx context.Context, k stageKey) error {
 	}
 	s.pending.Observed = s.observed
 	s.pending.Committed = new(s.committed)
-	if _, err := s.files.WriteJSON(ctx, s.pendingPath(), s.pending); err != nil {
+	if _, err := s.files.WriteJSONLimit(ctx, s.pendingPath(), s.pending, store.DefaultLimit); err != nil {
 		return err
 	}
 	if err := s.probe(ctx, "verify", &k); err != nil {
@@ -196,7 +199,7 @@ func (s *stageSession) stop(reason string) error {
 func (s *stageSession) record(ctx context.Context) error {
 	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), apply.DefaultPersistTimeout)
 	defer cancel()
-	ack, err := s.files.WriteJSON(persist, "runs/"+s.run+"/devices/"+store.Name(s.d.Device.ID)+".json", s.receipt)
+	ack, err := s.files.WriteJSONLimit(persist, "runs/"+s.run+"/devices/"+store.Name(s.d.Device.ID)+".json", s.receipt, store.DefaultLimit)
 	if err != nil || !ack.Durable {
 		return failure.Wrap(failure.CodeStorage, "deploy: device receipt not durable", err)
 	}

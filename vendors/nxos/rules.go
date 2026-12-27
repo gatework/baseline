@@ -3,7 +3,7 @@ package nxos
 import (
 	_ "embed"
 
-	textrule "github.com/gatework/netops/baseline"
+	textrule "github.com/gatework/netops/v2/baseline"
 )
 
 //go:embed rules.yml

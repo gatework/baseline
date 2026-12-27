@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/remediate"
@@ -27,10 +27,20 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 	old.Rules = []assess.RuleOutcome{{Rule: id, State: assess.RuleRan}}
 	old.Results = []report.Result{{Finding: assess.Finding{Rule: id, Subject: assess.NewSubject("device", old.Device.Label()).Child("snmp-trap", "servers")}}}
 	tests := map[string]func(*report.Device){
-		"verified":              func(*report.Device) {},
-		"unbound_model":         func(d *report.Device) { d.Source.Digest = evidence.DigestString("other configuration") },
-		"missing_time":          func(d *report.Device) { d.Source.CapturedAt = time.Time{} },
-		"same_time":             func(d *report.Device) { d.Source.CapturedAt = old.Source.CapturedAt },
+		"verified":          func(*report.Device) {},
+		"unbound_model":     func(d *report.Device) { d.Source.Digest = evidence.DigestString("other configuration") },
+		"missing_time":      func(d *report.Device) { d.Source.CapturedAt = time.Time{} },
+		"same_time":         func(d *report.Device) { d.Source.CapturedAt = old.Source.CapturedAt },
+		"loose":             func(d *report.Device) { d.Source.Origin = "" },
+		"reused":            func(d *report.Device) { d.Source.Origin = cache.SourceReused },
+		"cached":            func(d *report.Device) { d.Source.Cached = true },
+		"missing_proof":     func(d *report.Device) { d.Source.Identity = "" },
+		"identity_unknown":  func(d *report.Device) { d.Source.Identity = cache.IdentityUnavailable },
+		"identity_mismatch": func(d *report.Device) { d.Source.Identity = cache.IdentityMismatch },
+		"unpinned":          func(d *report.Device) { d.Source.Origin = cache.SourceStored },
+		"pinned": func(d *report.Device) {
+			d.Source.Origin, d.Source.Identity, d.Source.Snapshot = cache.SourceStored, "", evidence.DigestString("snapshot")
+		},
 		"fallback":              func(d *report.Device) { d.Source.Origin = cache.SourceFallback },
 		"failed_refresh":        func(d *report.Device) { d.Source.Attempt = &cache.Status{Failure: failure.CodeIncomplete} },
 		"different_environment": func(d *report.Device) { d.Source.Environment = "other" },
@@ -46,7 +56,7 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 			update(&now)
 			rows := remediate.Recheck(old, now, model, checks, checks)
 			want := "insufficient_evidence"
-			if name == "verified" {
+			if name == "verified" || name == "pinned" {
 				want = "config_resolved"
 			}
 			if len(rows) != 1 || rows[0].State != want {
@@ -116,5 +126,53 @@ func TestAAACannotCloseWithUnusedListOrMissingKey(t *testing.T) {
 	p.AAA.Groups[0].Servers[0].Keyed = false
 	if action.Satisfied(now, p) {
 		t.Fatal("missing remote key accepted")
+	}
+}
+
+func TestBindingAndInterfaceClosureNeedsPositiveObjectEvidence(t *testing.T) {
+	t.Parallel()
+	rep, models := sample(t)
+	old := rep.Devices[0]
+	const domain, edge = "nac.domain", "iface.edge"
+	checks := []report.Check{{ID: domain}, {ID: edge}}
+	old.Rules = []assess.RuleOutcome{{Rule: domain, State: assess.RuleRan}, {Rule: edge, State: assess.RuleRan}}
+	root := assess.NewSubject("device", old.Device.Label())
+	bad := func(name string, bindings ...string) report.Result {
+		f := assess.Finding{Rule: domain, Subject: root.Child("nac-domain", name)}
+		for _, b := range bindings {
+			f.Fields = append(f.Fields, evidence.Field{Key: "binding", Value: b})
+		}
+		return report.Result{Finding: f}
+	}
+	const a, b = "dot1x GE1/0/1", "dot1x GE1/0/2"
+	old.Results = []report.Result{bad("wrong", a, b), {Finding: assess.Finding{Rule: edge, Subject: root.Child("ports", "edge"), Fields: []evidence.Field{
+		{Key: "interface", Value: "GE1/0/1"}, {Key: "interface", Value: "GE1/0/2"}, {Key: "interface", Value: "GE1/0/3"},
+	}}}}
+	now := old
+	now.Source.CapturedAt = old.Source.CapturedAt.Add(time.Hour)
+	now.Results = []report.Result{bad("still-wrong", b)}
+	now.Objects = map[assess.RuleID][]report.Object{
+		domain: {{Subject: report.ObjectKey("binding", a), Status: report.StatusPass}, {Subject: report.ObjectKey("binding", b), Status: report.StatusFail}},
+		edge:   {{Subject: report.ObjectKey("interface", "GE1/0/1"), Status: report.StatusNotApplicable}, {Subject: report.ObjectKey("interface", "GE1/0/3"), Status: report.StatusPass}},
+	}
+	rows := remediate.Recheck(old, now, models[old.Device.ID], checks, checks)
+	want := []string{"config_resolved", "still_open", "not_applicable", "object_missing", "config_resolved"}
+	if len(rows) != len(want) || rows[0].Binding != a || rows[1].Binding != b {
+		t.Fatalf("unexpected object grouping: %+v", rows)
+	}
+	for i, state := range want {
+		if rows[i].State != state {
+			t.Errorf("row %d want %s got %+v", i, state, rows[i])
+		}
+	}
+	now.Objects[edge] = nil
+	rows = remediate.Recheck(old, now, models[old.Device.ID], checks, checks)
+	if rows[2].State != "object_missing" {
+		t.Errorf("empty scope: %+v", rows)
+	}
+	delete(now.Objects, edge)
+	rows = remediate.Recheck(old, now, models[old.Device.ID], checks, checks)
+	if rows[2].State != "insufficient_evidence" {
+		t.Errorf("unrecorded scope: %+v", rows)
 	}
 }

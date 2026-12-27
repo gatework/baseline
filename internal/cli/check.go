@@ -12,11 +12,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/batch"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/batch"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/workbook"
@@ -201,9 +201,9 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 	}
 	if a.env.OperatorEnvironment != "" {
 		result.Environment, result.PolicyBasis = a.env.OperatorEnvironment, policyFormal
-		if a.policy != "" {
-			result.PolicyBasis, result.PolicyDigest = policyTrial, a.trialDigest
-		}
+	}
+	if a.trialDigest.Valid() {
+		result.PolicyBasis, result.PolicyDigest = policyTrial, a.trialDigest
 	}
 	result.Evidence, err = app.Observations(cmd.Context(), included, result.Devices)
 	result.Source = result.Evidence.Counts

@@ -7,8 +7,8 @@ import (
 	"strconv"
 
 	"github.com/gatework/baseline/internal/token"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/set/ipset"
 )
 
 // SourceSet evaluates a basic IPv4 ACL in first-match order. Unsupported
@@ -16,9 +16,9 @@ import (
 func SourceSet(n *parse.Node, comware bool) (*ipset.Set, *parse.Node) {
 	var rules []sourceRule
 	last := -1
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
-		if len(c.Children) > 0 {
+	for c := range n.Children() {
+		w := token.Split(c.Text())
+		if c.ChildCount() > 0 {
 			return nil, c
 		}
 		if w.At(0) == "description" && comware {

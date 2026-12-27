@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -58,8 +58,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	x.hardware = strings.ToUpper(d.Model)
 	x.version = d.Version
 	x.defaultDown = true
-	for _, n := range doc.Root().Children {
-		switch n.Text {
+	for n := range doc.Root().Children() {
+		switch n.Text() {
 		case "system default switchport":
 			x.defaultAccess = true
 		case "no system default switchport":
@@ -69,8 +69,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		case "no system default switchport shutdown":
 			x.defaultDown = false
 		default:
-			if strings.HasPrefix(n.Text, "version ") {
-				x.version = token.Split(n.Text).At(1)
+			if strings.HasPrefix(n.Text(), "version ") {
+				x.version = token.Split(n.Text()).At(1)
 			}
 		}
 	}
@@ -80,7 +80,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		&p.Services.HTTPS, &p.Services.NETCONF} {
 		s.State = baseline.StateDisabled
 	}
-	for i, n := range doc.Root().Children {
+	for i := range doc.Root().ChildCount() {
+		n := doc.Root().ChildAt(i)
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
 		}
@@ -116,7 +117,7 @@ type member struct {
 }
 
 func (x *extraction) statement(n *parse.Node) {
-	w := token.Split(n.Text)
+	w := token.Split(n.Text())
 	no := w.At(0) == "no"
 	if no {
 		w = w.From(1)
@@ -134,7 +135,7 @@ func (x *extraction) statement(n *parse.Node) {
 			if no {
 				state = baseline.StateDisabled
 			}
-			x.p.Services.HTTP.State, x.p.Services.HTTP.Line = state, n.Line.Number
+			x.p.Services.HTTP.State, x.p.Services.HTTP.Line = state, n.Line().Number
 		}
 	case "ssh":
 		if w.Prefix("ssh", "login-attempts") || w.Prefix("ssh", "key") || w.Prefix("ssh", "idle-timeout") {
@@ -181,15 +182,15 @@ func (x *extraction) feature(n *parse.Node, w token.Words, no bool) {
 	s := &x.p.Services
 	switch w.At(1) {
 	case "telnet":
-		s.Telnet.State, s.Telnet.Line = state, n.Line.Number
+		s.Telnet.State, s.Telnet.Line = state, n.Line().Number
 	case "ssh":
-		s.SSH.State, s.SSH.Line = state, n.Line.Number
+		s.SSH.State, s.SSH.Line = state, n.Line().Number
 	case "nxapi":
-		s.HTTPS.State, s.HTTPS.Line = state, n.Line.Number
+		s.HTTPS.State, s.HTTPS.Line = state, n.Line().Number
 	case "netconf":
-		s.NETCONF.State, s.NETCONF.Line = state, n.Line.Number
+		s.NETCONF.State, s.NETCONF.Line = state, n.Line().Number
 	case "dot1x":
-		x.p.NAC.Dot1x, x.p.NAC.Dot1xLine, x.p.NAC.Line = !no, n.Line.Number, n.Line.Number
+		x.p.NAC.Dot1x, x.p.NAC.Dot1xLine, x.p.NAC.Line = !no, n.Line().Number, n.Line().Number
 	}
 }
 
@@ -229,8 +230,6 @@ func (x *extraction) finish() {
 				}
 				if g, ok := x.p.AAA.Group(l[j].Group); ok {
 					l[j].Protocol = g.Protocol
-				} else {
-					x.tally.Unrecognized(baseline.FacetAAA, set.Line, "aaa")
 				}
 			}
 		}
@@ -258,5 +257,5 @@ func (x *extraction) resolveGroups() {
 }
 
 func (x *extraction) unknown(n *parse.Node, facet evidence.Dimension) {
-	x.tally.Unrecognized(facet, n.Line.Number, token.Keyword(n, x.p.Config.Dialect()))
+	x.tally.Unrecognized(facet, n.Line().Number, token.Keyword(n, x.p.Config.Dialect()))
 }

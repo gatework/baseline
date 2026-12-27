@@ -2,12 +2,40 @@ package check_test
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/set/ipset"
 
 	"github.com/gatework/baseline"
 )
+
+func TestEndpointFindingsCiteInheritedSource(t *testing.T) {
+	t.Parallel()
+	p := posture()
+	p.Logging.SourceLine = 27
+	p.Time.SourceLine = 39
+	const rules = `rules:
+  logging.hosts: {params: {endpoints: ["192.0.2.1 source=Vlan20"]}}
+  ntp.servers: {params: {endpoints: ["192.0.2.2 source=Vlan20"]}}`
+	seen := map[int]bool{}
+	for _, f := range run(t, p, full(t), rules).Findings {
+		line := 0
+		switch f.Rule {
+		case "logging.hosts":
+			line = p.Logging.SourceLine
+		case "ntp.servers":
+			line = p.Time.SourceLine
+		default:
+			continue
+		}
+		seen[line] = slices.ContainsFunc(f.Evidence, func(ref evidence.SourceRef) bool { return ref.Line == line })
+	}
+	if !seen[27] || !seen[39] {
+		t.Fatalf("inherited source evidence was lost: %+v", seen)
+	}
+}
 
 func TestSharedACLKeepsCommunityDeclarationFirst(t *testing.T) {
 	t.Parallel()

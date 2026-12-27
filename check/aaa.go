@@ -3,8 +3,8 @@ package check
 import (
 	"context"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 )
@@ -18,8 +18,9 @@ func aaaRules() []Rule {
 		assess.Check(meta("aaa.login_fallback", titleAAAFallback, assess.SeverityHigh, assess.CategorySecurity, aaa),
 			loginFallback),
 		assess.Check(meta("aaa.command_authorization", titleAAACommandAuthz, assess.SeverityMedium,
-			assess.CategorySecurity, aaa), commandAuthorization),
-		assess.Check(meta("aaa.accounting", titleAAAAccounting, assess.SeverityMedium, assess.CategoryCompliance, aaa),
+			assess.CategorySecurity, facets(baseline.FacetAAA, baseline.FacetAAACommandAuthorization)), commandAuthorization),
+		assess.Check(meta("aaa.accounting", titleAAAAccounting, assess.SeverityMedium, assess.CategoryCompliance,
+			facets(baseline.FacetAAA, baseline.FacetAAAAccounting)),
 			accounting),
 		assess.NewRule(meta("aaa.servers", titleAAAServers, assess.SeverityMedium, assess.CategoryConfiguration, aaa,
 			serverParams(2)...), aaaServers),

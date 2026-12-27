@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/tz"
@@ -26,10 +26,10 @@ func loggingRules() []Rule {
 			append(serverParams(1), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
 			return serverList(in, "logging", in.Model.Logging.Hosts, fixLogging)
 		}),
-		assess.Check(meta("logging.source", titleLoggingSource, assess.SeverityLow, assess.CategoryConfiguration, f,
+		assess.Check(meta("logging.source", titleLoggingSource, assess.SeverityLow, assess.CategoryConfiguration, facets(baseline.FacetLoggingSource),
 			assess.Text("interface", "")), func(in Input) []assess.Finding {
 			p := in.Model
-			return sourceCheck(p, device(p).Child("logging", "source"), p.Logging.Source, in.Params.Text("interface"), fixLogging, 0)
+			return sourceCheck(p, device(p).Child("logging", "source"), p.Logging.Source, in.Params.Text("interface"), fixLogging, p.Logging.SourceLine)
 		}),
 	}
 }
@@ -43,7 +43,7 @@ func timeRules() []Rule {
 			append(serverParams(2), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
 			return serverList(in, "ntp", in.Model.Time.NTP, fixNTP)
 		}),
-		assess.Check(meta("ntp.source", titleNTPSource, assess.SeverityLow, assess.CategoryConfiguration, f,
+		assess.Check(meta("ntp.source", titleNTPSource, assess.SeverityLow, assess.CategoryConfiguration, facets(baseline.FacetNTP, baseline.FacetNTPSource),
 			assess.Text("interface", "")), func(in Input) []assess.Finding {
 			p := in.Model
 			var out []assess.Finding
@@ -60,7 +60,7 @@ func timeRules() []Rule {
 			}
 			return out
 		}),
-		assess.Check(meta("ntp.auth", titleNTPAuth, assess.SeverityLow, assess.CategorySecurity, f),
+		assess.Check(meta("ntp.auth", titleNTPAuth, assess.SeverityLow, assess.CategorySecurity, facets(baseline.FacetNTP, baseline.FacetNTPAuth)),
 			func(in Input) []assess.Finding {
 				if in.Model.Time.Auth {
 					return nil
@@ -84,7 +84,8 @@ func snmpRules() []Rule {
 		assess.Check(meta("snmp.v3_only", titleSNMPV3Only, assess.SeverityMedium, assess.CategorySecurity, f), v3Only),
 		assess.Check(meta("snmp.v3_privacy", titleSNMPV3Privacy, assess.SeverityMedium, assess.CategorySecurity, f),
 			v3Privacy),
-		assess.NewRule(meta("snmp.trap_hosts", titleSNMPTrapHosts, assess.SeverityLow, assess.CategoryConfiguration, f,
+		assess.NewRule(meta("snmp.trap_hosts", titleSNMPTrapHosts, assess.SeverityLow, assess.CategoryConfiguration,
+			facets(baseline.FacetSNMP, baseline.FacetSNMPTrapHosts),
 			assess.List("servers"), assess.Text("order", string(OrderAny)), assess.Bool("exclusive", false),
 			assess.Integer("min", 1)),
 			func(_ context.Context, in Input) ([]assess.Finding, error) {
@@ -118,40 +119,46 @@ func serverList(in Input, kind string, servers []baseline.Server, fix string) ([
 		return nil, err
 	}
 	p := in.Model
+	var endpoints []Endpoint
 	if kind == "logging" || kind == "ntp" {
-		endpoints, err := ParseEndpoints(in.Params.List("endpoints"), kind == "ntp")
+		endpoints, err = ParseEndpoints(in.Params.List("endpoints"), kind == "ntp")
 		if err != nil {
 			return nil, err
 		}
-		if len(endpoints) > 0 {
-			if len(spec.Expected) > 0 {
-				return nil, fmt.Errorf(errEndpointConflict, ErrParam)
-			}
-			spec.EndpointIdentity = true
-			for _, e := range endpoints {
-				spec.Expected = append(spec.Expected, e.String())
-			}
-			source := p.Logging.Source
-			if kind == "ntp" {
-				source = p.Time.Source
-			}
-			var actual []string
-			for _, s := range baseline.Ordered(servers) {
-				key := EndpointOf(s, kind == "ntp", source).String()
-				if !slices.Contains(actual, key) {
-					actual = append(actual, key)
-				}
-			}
-			findings := serverFindings(p, device(p).Child(kind, "servers"), firstLine(servers), fix, spec, actual)
-			for i := range findings {
-				for _, s := range servers {
-					findings[i].Evidence = appendLines(findings[i].Evidence, p, s.Line, s.PortLine, s.SourceLine)
-				}
-			}
-			return findings, nil
+	}
+	sub := device(p).Child(kind, "servers")
+	if len(endpoints) == 0 {
+		return serverFindings(p, sub, firstLine(servers), fix, spec, baseline.Hosts(servers)), nil
+	}
+	if len(spec.Expected) > 0 {
+		return nil, fmt.Errorf(errEndpointConflict, ErrParam)
+	}
+	spec.EndpointIdentity = true
+	for _, e := range endpoints {
+		spec.Expected = append(spec.Expected, e.String())
+	}
+	source, sourceLine := p.Logging.Source, p.Logging.SourceLine
+	if kind == "ntp" {
+		source, sourceLine = p.Time.Source, p.Time.SourceLine
+	}
+	var actual []string
+	for _, s := range baseline.Ordered(servers) {
+		key := EndpointOf(s, kind == "ntp", source).String()
+		if !slices.Contains(actual, key) {
+			actual = append(actual, key)
 		}
 	}
-	return serverFindings(p, device(p).Child(kind, "servers"), firstLine(servers), fix, spec, baseline.Hosts(servers)), nil
+	findings := serverFindings(p, sub, firstLine(servers), fix, spec, actual)
+	for i := range findings {
+		for _, s := range servers {
+			line := s.SourceLine
+			if s.Source == "" {
+				line = sourceLine
+			}
+			findings[i].Evidence = appendLines(findings[i].Evidence, p, s.Line, s.PortLine, line)
+		}
+	}
+	return findings, nil
 }
 
 func timezone(_ context.Context, in Input) ([]assess.Finding, error) {

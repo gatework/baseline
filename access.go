@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/set/ipset"
 )
 
 // LineKind is the kind of a login line.
