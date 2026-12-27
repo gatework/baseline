@@ -32,6 +32,7 @@ type capabilityInput struct {
 }
 
 type scope struct {
+	readers                *catalogReaders
 	environment, artifacts string
 	bound                  bool
 }
@@ -82,19 +83,23 @@ func routes() []op.Route {
 	return append(routes, op.Route{Path: "recheck", Action: "live", Effect: "collect", Flags: "check parallel quiet", Fixed: []string{"--live"}})
 }
 
-func operations(s scope) []op.Operation {
-	items := op.Catalog(domain.OperatorCommands(), func(ctx context.Context, args []string, out, errOut io.Writer) int {
+func cliOperations() []op.Operation {
+	return op.Catalog(domain.OperatorCommands(), func(ctx context.Context, args []string, out, errOut io.Writer) int {
 		c, ok := ctx.Value(invocationKey{}).(*invocation)
 		if !ok {
 			return domain.ExitError
 		}
 		return c.run(ctx, args, out, errOut)
 	}, routes())
+}
+
+func operations(s scope) []op.Operation {
+	items := cliOperations()
 	for i := range items {
 		configure(s, &items[i])
 	}
 	items = append(items, replay.Operations(items, "baseline", s.environment, s.bound)...)
-	items = append(items, modelOperation(s))
+	items = append(items, modelOperation(s, baselineModel))
 	for i := range items {
 		items[i] = items[i].WithResultVersions(1)
 	}
@@ -116,7 +121,7 @@ func (s scope) metadata(ctx context.Context, environment string) (app.Config, er
 	}
 	home, _ := os.UserHomeDir()
 	env := bootstrap.Env{App: app.Name, Home: home, Environ: bootstrap.Environ(os.Environ())}
-	if env.Managed() && env.Environ["GATEWORK_ENVIRONMENT"] == "" {
+	if env.Managed() && (s.bound || environment != "") {
 		env.Environ["GATEWORK_ENVIRONMENT"] = environment
 		if s.bound {
 			env.Environ["GATEWORK_ENVIRONMENT"] = s.environment
@@ -137,7 +142,10 @@ func (s scope) metadata(ctx context.Context, environment string) (app.Config, er
 		}
 	}
 	if bound != "" && cfg.Environment != "" && cfg.Environment != bound {
-		return app.Config{}, nil
+		return app.Config{}, bootstrap.ErrConfig
+	}
+	if bound != "" {
+		cfg.Environment = bound
 	}
 	return cfg, nil
 }

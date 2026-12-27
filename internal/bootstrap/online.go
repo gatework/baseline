@@ -128,17 +128,7 @@ func collectManaged(ctx context.Context, c Config, configs *collection.Configura
 		if !ok {
 			return batchRead{}, failure.New(failure.CodeInvalid, "missing inventory member")
 		}
-		var obs archive.Observation
-		var err error
-		if !events.Preview && c.MaxAge > 0 {
-			obs, err = configs.Read(ctx, member, cache.ModeOffline)
-			if ctx.Err() != nil {
-				return batchRead{}, ctx.Err()
-			}
-		}
-		if err != nil || !obs.Reusable(now, c.MaxAge) {
-			obs, err = configs.Read(ctx, member, cache.ModeLive)
-		}
+		obs, err := configs.ReadWithin(ctx, member, c.MaxAge)
 		r := batchRead{Text: obs.Text, ObservedAt: obs.RecordedAt, reused: obs.Cached}
 		if proof := obs.Proof(); proof != nil {
 			r.Identity, r.CollectionID = proof.Identity, proof.CollectionID
@@ -227,23 +217,23 @@ type batchSource struct {
 
 // Scan retains inventory aliases for the topology rules without widening
 // the collection, progress events, report rows, or remediation target list.
-func (s *batchSource) Scan(ctx context.Context) ([]workflow.Target, error) {
+func (s *batchSource) Scan(ctx context.Context) (workflow.Scan, error) {
 	selected, err := s.Dir.Scan(ctx)
 	if err != nil || s.peers == nil {
 		return selected, err
 	}
-	seen := make(map[string]bool, len(selected))
-	for _, t := range selected {
+	seen := make(map[string]bool, len(selected.Targets))
+	for _, t := range selected.Targets {
 		seen[t.Device.ID] = true
 	}
 	peers, err := s.peers.Scan(ctx)
 	if err != nil {
-		return nil, err
+		return workflow.Scan{}, err
 	}
-	for _, t := range peers {
+	for _, t := range peers.Targets {
 		if !seen[t.Device.ID] {
 			t.PeerOnly, t.Read = true, nil
-			selected = append(selected, t)
+			selected.Targets = append(selected.Targets, t)
 		}
 	}
 	return selected, nil
@@ -288,7 +278,6 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 		events.Batch(result.Path, len(targets))
 	}
 	src.Dir = source.NewCollectedBatch(result.Path, c.Environment, ncboot.CleanConfig)
-	app.Observations = src.Observations
 	if err = backup.Begin(ctx, files.Store, targets); err != nil {
 		return nil, result, err
 	}

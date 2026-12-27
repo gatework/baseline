@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/netops/v2/config"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/parse"
 	"github.com/gatework/netops/v2/secret"
 	"github.com/gatework/netops/v2/store/backup"
@@ -31,7 +32,9 @@ const (
 	CodeUnsupported = "unsupported_vendor"
 	CodeParse       = "parse_failed"
 	CodeExtract     = "extract_failed"
-	CodeCancelled   = "cancelled"
+	CodeCancelled   = string(failure.CodeCancelled)
+	CodeTimeout     = string(failure.CodeTimeout)
+	CodeInternal    = string(failure.CodeInternal)
 	CodePolicy      = "policy_failed"
 	CodeCheck       = "check_failed"
 )
@@ -53,7 +56,7 @@ type Target struct {
 
 // Source indexes the inventory once per operation, including unavailable targets.
 type Source interface {
-	Scan(ctx context.Context) ([]Target, error)
+	Scan(ctx context.Context) (Scan, error)
 }
 
 // Vendors picks the extractor by inventory identity or configuration.
@@ -152,8 +155,10 @@ func (r *Runner) Extract(ctx context.Context, sel device.Selector) ([]Extracted,
 	if err := r.ValidateDevices(ctx, devices); err != nil {
 		return nil, err
 	}
-	return runTargets(ctx, ts, r.o, batch.Events[Extracted]{}, func(ctx context.Context, i int) Extracted { return r.extract(ctx, ts[i]) },
-		func(i int, code string) Extracted { return r.unavailable(ts[i], code) })
+	return withReadView(ctx, selection.scan.WithReadView, devices, func(ctx context.Context) ([]Extracted, error) {
+		return runTargets(ctx, ts, r.o, batch.Events[Extracted]{}, func(ctx context.Context, i int) Extracted { return r.extract(ctx, ts[i]) },
+			func(i int, code string) Extracted { return r.unavailable(ts[i], code) })
+	})
 }
 
 type applied struct {
@@ -230,7 +235,8 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 	}
 	// Authorize the final selection, after single-device narrowing and before
 	// any worker can read configuration. Archived peers stay outside this set.
-	if err := collection.ValidateTargets(ctx, selection.Devices()); err != nil {
+	devices := selection.Devices()
+	if err := collection.ValidateTargets(ctx, devices); err != nil {
 		return report.Report{}, err
 	}
 	now := r.o.Now()
@@ -258,6 +264,11 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 		}
 	}
 	evaluate := func(ctx context.Context, i int, x Extracted) report.Device {
+		// A deadline can expire after the visitor ran but before batch.Run
+		// classified its result. Never visit the same device twice.
+		if policies[i].engine == nil {
+			return x.DeviceResult()
+		}
 		d := r.evaluate(ctx, x, policies[i], checks, scope)
 		policies[i] = applied{}
 		if emit != nil {
@@ -265,14 +276,16 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 		}
 		return d
 	}
-	var results []report.Device
-	var err error
-	if scope.topology() {
-		results, err = r.checkTargets(ctx, selection.all, ts, events, evaluate)
-	} else {
-		results, err = runTargets(ctx, ts, r.o, events, func(ctx context.Context, i int) report.Device {
+	results, err := withReadView(ctx, selection.scan.WithReadView, devices, func(ctx context.Context) ([]report.Device, error) {
+		if scope.topology() {
+			return r.checkTargets(ctx, selection.scan.Targets, ts, events, evaluate)
+		}
+		return runTargets(ctx, ts, r.o, events, func(ctx context.Context, i int) report.Device {
 			return evaluate(ctx, i, r.extract(ctx, ts[i]))
 		}, func(i int, code string) report.Device { return evaluate(ctx, i, r.unavailable(ts[i], code)) })
+	})
+	if err != nil && results == nil {
+		return report.Report{}, err
 	}
 	return report.NewWithChecks(now, checks, results), err
 }
@@ -297,21 +310,49 @@ func runTargets[T any](ctx context.Context, ts []Target, o Options, events batch
 		indices[t.Device.ID] = i
 		devices = append(devices, t.Device)
 	}
-	rep, err := batch.Run(ctx, devices, batch.Options[T]{Workers: o.Workers, Now: o.Now, Events: events,
-		Task: func(ctx context.Context, d device.Device) (T, error) { return run(ctx, indices[d.ID]), nil },
+	// Worker failures and skipped jobs need the same final row in both
+	// progress and the report. Fill them after the batch has joined.
+	workerEvents := events
+	if events.Finished != nil {
+		workerEvents.Finished = func(res batch.Result[T]) {
+			if res.State == batch.StateSucceeded {
+				events.Finished(res)
+			}
+		}
+	}
+	rep, err := batch.Run(ctx, devices, batch.Options[T]{Workers: o.Workers, Now: o.Now, Events: workerEvents,
+		Task: func(ctx context.Context, d device.Device) (T, error) {
+			value := run(ctx, indices[d.ID])
+			return value, ctx.Err()
+		},
 	})
 	for _, res := range rep.Results {
 		i := indices[res.Device.ID]
-		if res.State == batch.StateSucceeded {
-			out[i] = res.Value
-		} else {
-			out[i] = unavailable(i, CodeCancelled)
+		if res.State != batch.StateSucceeded {
+			if res.Err == nil {
+				res.Err = ctx.Err()
+				res.Codes = failure.Classify(res.Err)
+			}
+			code := failure.Primary(res.Err)
+			if code == failure.CodeUnset {
+				code = failure.CodeInternal
+			}
+			res.Value = unavailable(i, string(code))
+			if events.Finished != nil {
+				events.Finished(res)
+			}
 		}
+		out[i] = res.Value
 	}
+
 	return out, err
 }
 
 func (r *Runner) unavailable(t Target, code string) Extracted {
+	if code == CodeInternal {
+		// The adapter itself may have panicked. Do not call it again.
+		return r.failed(t, code, nil)
+	}
 	adapter, ok := r.vendors.For(t.Device, "")
 	if !ok {
 		adapter = nil
@@ -437,14 +478,43 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 	}
 	d.Rules = a.Rules
 	for _, f := range a.Findings {
-		res := report.Result{Finding: f}
-		if w, ok := r.waiver(p.resolved, &model, f); ok {
-			res.Waiver = &report.Waiver{ID: w.ID, Reason: w.Reason, Owner: w.Owner, Expires: w.Expires}
-		}
-		d.Results = append(d.Results, res)
+		r.recordFinding(&d, p.resolved, &model, f)
 	}
 	r.recordObjects(&d, &model, p.resolved.Policy)
 	return d
+}
+
+func (r *Runner) recordFinding(d *report.Device, resolved policy.Resolved, p *baseline.Posture, f assess.Finding) {
+	var group *report.Waiver
+	if w, ok := r.waiver(resolved, p, f); ok {
+		group = accepted(w)
+	}
+	rule, _ := r.catalog.Lookup(f.Rule)
+	split, ok := rule.(interface {
+		SplitMembers(p *baseline.Posture, f assess.Finding, selected func(assess.Subject) bool) []assess.Finding
+	})
+	if !ok || !resolved.HasSubjectWaiver(f.Rule) {
+		d.Results = append(d.Results, report.Result{Finding: f, Waiver: group})
+		return
+	}
+	waivers := map[string]*report.Waiver{f.Subject.String(): group}
+	parts := split.SplitMembers(p, f, func(member assess.Subject) bool {
+		w, selected := resolved.MemberWaiver(f, member)
+		if selected {
+			waivers[member.String()] = accepted(w)
+		}
+		return selected
+	})
+	for _, part := range parts {
+		d.Results = append(d.Results, report.Result{Finding: part, Waiver: waivers[part.Subject.String()]})
+	}
+	if i := slices.IndexFunc(d.Rules, func(o assess.RuleOutcome) bool { return o.Rule == f.Rule }); i >= 0 {
+		d.Rules[i].Findings += len(parts) - 1
+	}
+}
+
+func accepted(w policy.Waiver) *report.Waiver {
+	return &report.Waiver{ID: w.ID, Reason: w.Reason, Owner: w.Owner, Expires: w.Expires}
 }
 
 // waiver preserves name-based policy subjects for rules that migrated to a

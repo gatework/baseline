@@ -8,8 +8,26 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
+
 	"github.com/gatework/baseline"
 )
+
+// Endpoint identity includes the absence of a source. Host-only policies
+// can still run when the extractor cannot determine the source.
+type endpointRule struct {
+	objectRule
+
+	source evidence.Dimension
+}
+
+func (r endpointRule) AdditionalEvidence(policy assess.RulePolicy) []evidence.Dimension {
+	if listLen(policy.Params["endpoints"]) == 0 {
+		return nil
+	}
+	return []evidence.Dimension{r.source}
+}
 
 // Endpoint describes a monitoring association. Empty VRF and source select
 // the default instance and the absence of an explicit or inherited source.

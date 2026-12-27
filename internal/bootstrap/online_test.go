@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gatework/baseline/report"
+	"github.com/gatework/netops/v2/batch"
 	nboot "github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/collection"
@@ -64,11 +66,15 @@ devices:
 		t.Fatal(err)
 	}
 	for _, a := range []*App{app, replay} {
-		report, err := a.Runner.Check(t.Context(), sel)
+		selection, err := a.Runner.Select(t.Context(), sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := a.Runner.CheckSelection(t.Context(), selection, nil, batch.Events[report.Device]{})
 		if err != nil || len(report.Devices) != 2 || len(report.Failed()) != 1 || report.Devices[0].Device.Role != "edge" || len(report.Devices[0].Results) == 0 {
 			t.Fatalf("invalid check or replay: %v", err)
 		}
-		observations, err := a.Observations(t.Context(), nil, report.Devices)
+		observations, err := selection.Observations(t.Context(), report.Devices)
 		if err != nil || observations.Counts.Available != 1 || observations.Counts.Missing != 1 {
 			t.Fatalf("observations %+v, error %v", observations, err)
 		}

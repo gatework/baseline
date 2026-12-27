@@ -346,3 +346,19 @@ func TestMonitoringSurveyUsesSpecificCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestTrapConsensusExcludesDisabledSNMP(t *testing.T) {
+	t.Parallel()
+	on, off := sample("on", "", "", nil, ""), sample("off", "", "", nil, "")
+	on.Posture.SNMP.State, off.Posture.SNMP.State = baseline.StateEnabled, baseline.StateDisabled
+	on.Posture.SNMP.TrapHosts = []baseline.Server{{Host: "192.0.2.1"}}
+	off.Posture.SNMP.TrapHosts = []baseline.Server{{Host: "192.0.2.2"}}
+	const id = "snmp.trap_hosts"
+	d, _ := build(t, []survey.Sample{on, off}, 1).Lookup(id, "global")
+	if d.Eligible != 1 || d.NotApplicable != 1 || d.Observed != 1 || d.Consensus != "192.0.2.1" || !d.Reached {
+		t.Fatalf("disabled trap host voted: %+v", d)
+	}
+	if _, ok := survey.Observed(off.Posture, off.Coverage)[id]; ok {
+		t.Fatal("disabled SNMP reported a trap observation")
+	}
+}

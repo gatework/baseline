@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/netip"
-	"sync"
 
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/device"
@@ -32,11 +31,6 @@ type Dir struct {
 	environment  string
 	currentBatch bool
 	clean        CleanConfig
-	snapshots    []workflow.Target
-	mu           sync.RWMutex
-	index        *backup.Directory
-	verification *backup.Verification
-	rows         []rowIdentity
 }
 
 // Naming may enrich site, role and labels. These inventory fields identify
@@ -87,24 +81,19 @@ func OpenArchive(ctx context.Context, root string) (*backup.Directory, error) {
 }
 
 // Scan binds every manifest row to its own scan, including unavailable rows.
-func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
+func (d *Dir) Scan(ctx context.Context) (workflow.Scan, error) {
 	if d.pinned != nil {
-		return d.scanPinned(ctx)
+		ts, err := d.scanPinned(ctx)
+		return d.snapshotScan(ts), err
 	}
 	index, err := OpenArchive(ctx, d.root)
 	if err != nil {
-		return nil, err
+		return workflow.Scan{}, err
 	}
 	records := index.Records()
 	if len(records) == 0 {
 		ts, err := d.snapshotTargets(ctx, index.Root())
-		if err != nil {
-			return nil, err
-		}
-		d.mu.Lock()
-		d.index, d.verification, d.rows, d.snapshots = index, index.Verification(), nil, ts
-		d.mu.Unlock()
-		return ts, nil
+		return d.snapshotScan(ts), err
 	}
 	devices := make([]device.Device, len(records))
 	for i, r := range records {
@@ -134,39 +123,18 @@ func (d *Dir) Scan(ctx context.Context) ([]workflow.Target, error) {
 			out[i].ReadArchived = out[i].Read
 		}
 	}
-	d.mu.Lock()
-	d.index, d.verification, d.rows, d.snapshots = index, proof, rows, nil
-	d.mu.Unlock()
-	return out, nil
+	return workflow.Scan{Targets: out, Observations: func(ctx context.Context, devices []device.Device, _ []report.Device) (backup.Observations, error) {
+		return verifiedObservations(ctx, proof, rows, devices)
+	}}, nil
 }
 
-// Counts describes the last successful source scan.
-func (d *Dir) Counts() backup.Counts {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.index == nil {
-		return backup.Counts{}
-	}
-	return d.index.Counts()
+func (d *Dir) snapshotScan(ts []workflow.Target) workflow.Scan {
+	return workflow.Scan{Targets: ts, Observations: func(ctx context.Context, devices []device.Device, checked []report.Device) (backup.Observations, error) {
+		return d.snapshotObservations(ctx, ts, devices, checked)
+	}}
 }
 
-// VerifiedObservations reports the configurations read during the last scan.
-// A nil selection includes invalid manifest rows that have no device identity.
-func (d *Dir) VerifiedObservations(ctx context.Context, devices []device.Device) (backup.Observations, error) {
-	return d.Observations(ctx, devices, nil)
-}
-
-// Observations verifies a backup selection or returns the bytes inspected from fixed snapshots.
-func (d *Dir) Observations(ctx context.Context, devices []device.Device, checked []report.Device) (backup.Observations, error) {
-	d.mu.RLock()
-	proof, rows, snapshots := d.verification, d.rows, d.snapshots
-	d.mu.RUnlock()
-	if snapshots != nil {
-		return d.snapshotObservations(ctx, snapshots, devices, checked)
-	}
-	if proof == nil {
-		return backup.Observations{}, ErrNoConfigs
-	}
+func verifiedObservations(ctx context.Context, proof *backup.Verification, rows []rowIdentity, devices []device.Device) (backup.Observations, error) {
 	if devices == nil {
 		return proof.Observations(ctx, nil)
 	}
@@ -229,8 +197,5 @@ func (d *Dir) scanPinned(ctx context.Context) ([]workflow.Target, error) {
 		}
 		ts = append(ts, d.pinnedTarget(member))
 	}
-	d.mu.Lock()
-	d.snapshots = ts
-	d.mu.Unlock()
 	return ts, nil
 }

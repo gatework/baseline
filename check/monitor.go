@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"iter"
@@ -48,10 +49,7 @@ func timeRules() []Rule {
 			p := in.Model
 			var out []assess.Finding
 			for _, peer := range p.Time.Sources() {
-				sub := device(p).Child("ntp", "source")
-				if peer.Host != "" {
-					sub = sub.Child("peer", peer.Host)
-				}
+				sub := ntpSourceSubject(device(p).Child("ntp", "source"), peer)
 				fs := sourceCheck(p, sub, peer.Source, in.Params.Text("interface"), fixNTP, peer.Line)
 				if len(fs) > 0 && peer.SourceLine > 0 && peer.Line != peer.SourceLine {
 					fs[0].Evidence = append(fs[0].Evidence, sourceRef(p, peer.SourceLine))
@@ -61,15 +59,45 @@ func timeRules() []Rule {
 			return out
 		}),
 		assess.Check(meta("ntp.auth", titleNTPAuth, assess.SeverityLow, assess.CategorySecurity, facets(baseline.FacetNTP, baseline.FacetNTPAuth)),
-			func(in Input) []assess.Finding {
-				if in.Model.Time.Auth {
-					return nil
-				}
-				return []assess.Finding{found(in.Model, device(in.Model).Child("ntp", "auth"), 0, fixNTP, detailDisabled, "NTP 认证")}
-			}),
+			ntpAuth),
 		assess.NewRule(meta("clock.timezone", titleClockTimezone, assess.SeverityLow, assess.CategoryConfiguration,
 			facets(baseline.FacetClock), assess.Text("offset", "+08:00")), timezone),
 	}
+}
+
+// Per-slot authentication takes precedence over the global toggle. Devices
+// without slot-level evidence retain the original singleton subject.
+func visitNTPAuth(t baseline.Time, sub assess.Subject, visit func(assess.Subject, int, baseline.Server)) {
+	hasSlots := false
+	for _, s := range t.NTP {
+		if s.NTPAuth == baseline.StateUnset {
+			continue
+		}
+		hasSlots = true
+		visit(sub.Child("slot", s.Rank.String()), cmp.Or(s.NTPAuthLine, s.Line), s)
+	}
+	if !hasSlots {
+		visit(sub, 0, baseline.Server{})
+	}
+}
+
+func ntpAuth(in Input) []assess.Finding {
+	p := in.Model
+	var out []assess.Finding
+	visitNTPAuth(p.Time, device(p).Child("ntp", "auth"), func(sub assess.Subject, line int, s baseline.Server) {
+		if s.NTPAuth == baseline.StateUnset {
+			if !p.Time.Auth {
+				out = append(out, found(p, sub, 0, fixNTP, detailDisabled, "NTP 认证"))
+			}
+			return
+		}
+		if !s.NTPAuth.Enabled() {
+			f := found(p, sub, line, fixNTP, detailNTPAuthSlot, s.Host)
+			f.Evidence = appendLines(f.Evidence, p, s.Line)
+			out = append(out, f)
+		}
+	})
+	return out
 }
 
 func snmpRules() []Rule {
@@ -171,7 +199,9 @@ func timezone(_ context.Context, in Input) ([]assess.Finding, error) {
 	sub := device(p).Child("clock", "timezone")
 	switch {
 	case !z.Set:
-		return []assess.Finding{found(p, sub, 0, fixClock, detailTimezoneUnset)}, nil
+		f := found(p, sub, 0, fixClock, detailTimezoneUnset)
+		f.Expected = tz.Format(want)
+		return []assess.Finding{f}, nil
 	case z.Offset != want:
 		f := found(p, sub, z.Line, fixClock, detailTimezone, z.Name, tz.Format(z.Offset), tz.Format(want))
 		f.Expected, f.Actual = tz.Format(want), tz.Format(z.Offset)
@@ -291,7 +321,14 @@ func v3Privacy(in Input) []assess.Finding {
 	var out []assess.Finding
 	for _, u := range p.SNMP.Users {
 		if !u.Auth || !u.Privacy {
-			out = append(out, found(p, device(p).Child("snmp-user", u.Name), u.Line, fixSNMP, detailV3User, u.Name, u.Auth, u.Privacy))
+			f := found(p, device(p).Child("snmp-user", u.Name), u.Line, fixSNMP, detailV3User, u.Name, u.Auth, u.Privacy)
+			reason := "missing_auth_and_privacy"
+			if u.Auth {
+				reason = "missing_privacy"
+			} else if u.Privacy {
+				reason = "missing_auth"
+			}
+			out = append(out, withReason(f, reason))
 		}
 	}
 	return out

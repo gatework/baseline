@@ -1,11 +1,12 @@
 package remediate
 
 import (
+	"cmp"
 	"context"
 	"maps"
-	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/cache"
@@ -17,23 +18,43 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
+// EvidenceRef retains the inputs to a closure decision without any raw
+// configuration, local pathname or command receipt.
+type EvidenceRef struct {
+	CollectionID string               `json:"collection_id,omitempty"`
+	Snapshot     evidence.Digest      `json:"snapshot_id,omitempty"`
+	ObservedAt   time.Time            `json:"observed_at,omitzero"`
+	Origin       cache.Source         `json:"origin,omitempty"`
+	Identity     cache.IdentityStatus `json:"identity,omitempty"`
+	Environment  string               `json:"environment,omitempty"`
+	PolicyDigest evidence.Digest      `json:"policy_digest,omitempty"`
+}
+
+func evidenceRef(src report.Source, policy evidence.Digest) EvidenceRef {
+	return EvidenceRef{CollectionID: src.BatchID, Snapshot: src.Snapshot, ObservedAt: src.CapturedAt, Origin: src.Origin,
+		Identity: src.Identity, Environment: src.Environment, PolicyDigest: policy}
+}
+
 // RecheckReceipt is the configuration evidence for one previously open object.
 type RecheckReceipt struct {
-	CollectionID string          `json:"collection_id,omitempty"`
-	Device       string          `json:"device"`
-	Rule         assess.RuleID   `json:"rule"`
-	Subject      assess.Subject  `json:"subject"`
-	Port         string          `json:"interface,omitempty"`
-	Binding      string          `json:"binding,omitempty"`
-	Before       evidence.Digest `json:"before,omitempty"`
-	After        evidence.Digest `json:"after,omitempty"`
-	State        string          `json:"state"`
-	Deviation    string          `json:"deviation,omitempty"`
-	Endpoint     string          `json:"endpoint,omitempty"`
-	Reason       string          `json:"reason,omitempty"`
-	PriorCount   int             `json:"prior_count"`
-	OpenCount    int             `json:"open_count,omitempty"`
-	WaivedCount  int             `json:"waived_count,omitempty"`
+	ObjectKey      string          `json:"object_key"`
+	BeforeEvidence EvidenceRef     `json:"before_evidence"`
+	AfterEvidence  EvidenceRef     `json:"after_evidence"`
+	CollectionID   string          `json:"collection_id,omitempty"`
+	Device         string          `json:"device"`
+	Rule           assess.RuleID   `json:"rule"`
+	Subject        assess.Subject  `json:"subject"`
+	Port           string          `json:"interface,omitempty"`
+	Binding        string          `json:"binding,omitempty"`
+	Before         evidence.Digest `json:"before,omitempty"`
+	After          evidence.Digest `json:"after,omitempty"`
+	State          string          `json:"state"`
+	Deviation      string          `json:"deviation,omitempty"`
+	Endpoint       string          `json:"endpoint,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
+	PriorCount     int             `json:"prior_count"`
+	OpenCount      int             `json:"open_count,omitempty"`
+	WaivedCount    int             `json:"waived_count,omitempty"`
 }
 
 // Recheck compares old findings with a fresh assessment. A nil current catalog
@@ -54,34 +75,32 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 	if err != nil {
 		return nil, err
 	}
-	canClose := p != nil && p.Config != nil && sameDevice(p.Device, now.Device) && p.Config.RawDigest() == now.Source.Digest && freshForClosure(old.Source, now.Source)
+	gap := closureGap(old.Source, now, p)
 	var rows []RecheckReceipt
 	for _, c := range before {
 		if len(index.keys[c.ID]) == 0 {
 			continue
 		}
 		fresh, found := current[c.ID]
-		state := "insufficient_evidence"
-		if after != nil && !found {
-			state = "policy_changed"
-		} else if found && p != nil {
-			state = recheckState(old, now, c, fresh, statuses[c.ID])
-		}
+		review := compareRule(old, now, c, fresh, statuses[c.ID], after != nil && !found, gap)
 		members := objectStatuses(now, c.ID)
-		complete := !now.RuleIncomplete(c.ID) && (!fresh.Definition.Valid() || c.Definition.Valid())
 		for _, key := range index.keys[c.ID] {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			counts := index.observed[key]
-			receipt := RecheckReceipt{CollectionID: now.Source.BatchID, Device: old.Device.ID, Rule: c.ID, Subject: index.subjects[key.subject], Port: key.port, Binding: key.binding, Deviation: key.deviation, Endpoint: key.endpoint, PriorCount: index.prior[key], Before: old.Source.Digest, After: now.Source.Digest, State: state}
-			if after != nil && !found {
-				receipt.Reason = "rule_retired"
-			}
-			if state == "evaluated" || state == "not_applicable" {
+			receipt := review
+			receipt.Subject, receipt.PriorCount = index.subjects[key], index.prior[key]
+			receipt.Port, receipt.Binding, receipt.Deviation, receipt.Endpoint = key.part.Port, key.part.Binding, key.part.Deviation, key.part.Endpoint
+			receipt.ObjectKey = key.part.ObjectKey
+			if receipt.State == "evaluated" || receipt.State == "not_applicable" {
+				counts := index.observed[key]
 				receipt.OpenCount, receipt.WaivedCount = counts.open, counts.waived
-				verified := canClose && complete && !missingIdentity(key, index.ambiguous)
-				receipt.State = resolution(receipt, members, now, p, verified)
+				if key.part.Deviation == "problem=order" && index.hasMissingMember(key) {
+					// Comparison skips order if a required member is missing.
+					// A surviving list, even with a waived omission, proves no order.
+					receipt.Reason = cmp.Or(receipt.Reason, "order_unverified")
+				}
+				receipt.resolve(members, now, p, gap, missingIdentity(key, index.ambiguous))
 			}
 			rows = append(rows, receipt)
 		}
@@ -90,10 +109,16 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 }
 
 type deviationKey struct {
-	rule                                        assess.RuleID
-	subject, port, binding, deviation, endpoint string
+	rule assess.RuleID
+	part report.Deviation
 }
 type deviationCounts struct{ open, waived int }
+
+func (idx deviationIndex) hasMissingMember(key deviationKey) bool {
+	key.part.Deviation = "problem=missing"
+	_, found := idx.observed[key]
+	return found
+}
 
 func tallyFinding(index map[deviationKey]deviationCounts, key deviationKey, open bool) {
 	count := index[key]
@@ -103,49 +128,6 @@ func tallyFinding(index map[deviationKey]deviationCounts, key deviationKey, open
 		count.waived++
 	}
 	index[key] = count
-}
-
-// The empty deviation key represents the whole object, including for historical
-// findings that recorded individual deviations only in human-readable details.
-func deviationKeys(f assess.Finding) []deviationKey {
-	subject, _ := f.Subject.MarshalText()
-	key := deviationKey{rule: f.Rule, subject: string(subject)}
-	for _, field := range f.Fields {
-		switch field.Key {
-		case "problem", "function", "deviation":
-			key.deviation = field.Key + "=" + field.Value
-		default:
-			continue
-		}
-		break
-	}
-	var keys []deviationKey
-	switch {
-	case key.deviation == "problem=missing" || key.deviation == "problem=unexpected":
-		for _, endpoint := range findingEndpoints(f, key.deviation) {
-			key.endpoint = endpoint
-			keys = append(keys, key)
-		}
-	case f.Rule == "nac.domain":
-		for _, field := range f.Fields {
-			if field.Key == "binding" {
-				key.binding = field.Value
-				key.subject = report.ObjectKey("binding", field.Value)
-				keys = append(keys, key)
-			}
-		}
-	case f.Rule == "nac.ports" || strings.HasPrefix(string(f.Rule), "iface."):
-		for _, field := range f.Fields {
-			if field.Key == "interface" {
-				key.port = field.Value
-				keys = append(keys, key)
-			}
-		}
-	}
-	if len(keys) == 0 {
-		return []deviationKey{key}
-	}
-	return keys
 }
 
 // objectStatuses indexes the positive observations once per rule. Repeated
@@ -165,49 +147,63 @@ func objectStatuses(d report.Device, id assess.RuleID) map[string]report.Status 
 	return members
 }
 
-func resolution(r RecheckReceipt, members map[string]report.Status, d report.Device, p *baseline.Posture, verified bool) string {
+func (r *RecheckReceipt) resolve(members map[string]report.Status, d report.Device, p *baseline.Posture, gap string, ambiguous bool) {
 	switch {
 	case r.OpenCount > 0:
-		return "still_open"
+		r.State, r.Reason = "still_open", ""
 	case r.WaivedCount > 0:
-		return "waived"
-	case !verified:
-		return "insufficient_evidence"
-	}
-	var key string
-	switch {
-	case r.Binding != "":
-		key = report.ObjectKey("binding", r.Binding)
-	case r.Port != "":
-		key = report.ObjectKey("interface", r.Port)
-	case r.Rule == "nac.ports" || r.Rule == "nac.domain" || strings.HasPrefix(string(r.Rule), "iface."):
-		return "insufficient_evidence"
-	case members != nil && r.Deviation == "":
-		key = r.Subject.ObjectKey("device")
-	case r.State == "not_applicable":
-		return r.State
-	case objectPresent(r, d, p):
-		return "config_resolved"
+		r.State, r.Reason = "waived", ""
+	case gap != "" || r.Reason != "":
+		r.State, r.Reason = "insufficient_evidence", cmp.Or(gap, r.Reason)
+	case ambiguous:
+		r.State, r.Reason = "insufficient_evidence", "ambiguous_object"
 	default:
-		return "insufficient_evidence"
+		r.State, r.Reason = r.objectResolution(members, d, p)
 	}
-	if members == nil {
-		return "insufficient_evidence"
+}
+
+func (r *RecheckReceipt) objectResolution(members map[string]report.Status, d report.Device, p *baseline.Posture) (string, string) {
+	port := r.Rule == "nac.ports" || strings.HasPrefix(string(r.Rule), "iface.")
+	if port && r.Port == "" || r.Rule == "nac.domain" && r.Binding == "" {
+		return "insufficient_evidence", "missing_identity"
 	}
 	if r.Rule == "nac.ports" && r.State == "not_applicable" {
-		return r.State
+		return r.State, "outside_scope"
 	}
-	status, present := members[key]
+	if members == nil {
+		if port || r.Rule == "nac.domain" || strings.HasPrefix(string(r.Rule), "aaa.") {
+			return "insufficient_evidence", "unrecorded_scope"
+		}
+		if r.State == "not_applicable" {
+			return r.State, "outside_scope"
+		}
+		if objectPresent(*r, d, p) {
+			return "config_resolved", ""
+		}
+		return "insufficient_evidence", "object_unverified"
+	}
+	status, present := members[r.ObjectKey]
 	switch {
 	case !present:
-		return "object_missing"
+		return "object_missing", "object_unobserved"
 	case status == report.StatusNotApplicable:
-		return "not_applicable"
+		return "not_applicable", "outside_scope"
 	case status == report.StatusPass && r.State == "evaluated":
-		return "config_resolved"
+		return "config_resolved", ""
+	case listProblem(r.Deviation) && (status == report.StatusFail || status == report.StatusWaived) && objectPresent(*r, d, p):
+		// Other independent properties of the same list may still fail.
+		return "config_resolved", ""
 	default:
-		return "insufficient_evidence"
+		return "insufficient_evidence", "object_unverified"
 	}
+}
+
+func listProblem(deviation string) bool {
+	switch deviation {
+	case "problem=missing", "problem=unexpected", "problem=order", "problem=too_few":
+		return true
+	}
+	return false
 }
 
 func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool {
@@ -216,6 +212,23 @@ func objectPresent(r RecheckReceipt, d report.Device, p *baseline.Posture) bool 
 		return false
 	}
 	obj := parts[len(parts)-1]
+	if r.Deviation == "problem=unexpected" {
+		// The absence of an unexpected address proves nothing if the
+		// entire managed list was deleted.
+		switch r.Rule {
+		case "ntp.servers":
+			return len(p.Time.NTP) > 0
+		case "logging.hosts":
+			return len(p.Logging.Hosts) > 0
+		case "snmp.trap_hosts":
+			return p.SNMP.State.Enabled() && len(p.SNMP.TrapHosts) > 0
+		case "aaa.servers":
+			m, ok := activeMethod(p, obj.Key, r.Rule, r.Deviation)
+			return ok && len(p.AAA.Servers(m.Login, "authentication")) > 0
+		default:
+			return false
+		}
+	}
 	switch obj.Kind {
 	case "clock", "logging", "feature", "device":
 		return true
@@ -253,17 +266,96 @@ func usableSource(src report.Source) bool {
 	return src.Status == backup.StatusAvailable && src.Digest.Valid() && !src.Incomplete()
 }
 
-// Old observations can demonstrate a remaining deviation, never its resolution.
-func freshForClosure(before, after report.Source) bool {
-	return !before.CapturedAt.IsZero() && after.CapturedAt.After(before.CapturedAt) && after.VerifiedForClosure() &&
-		(before.BatchID == "" || before.BatchID != after.BatchID) &&
-		(before.Identity == "" || before.Identity == cache.IdentityMatched) && (!before.Snapshot.Valid() || after.Snapshot != before.Snapshot)
+// An earlier observation may confirm an open deviation. Only independent,
+// strictly newer evidence can confirm its resolution.
+func closureGap(before report.Source, now report.Device, p *baseline.Posture) string {
+	after := now.Source
+	switch {
+	case after.Origin == cache.SourceFallback:
+		return "source_fallback"
+	case after.Cached || after.Origin == cache.SourceReused:
+		return "source_reused"
+	case before.Identity != "" && before.Identity != cache.IdentityMatched || after.Identity != "" && after.Identity != cache.IdentityMatched:
+		return "identity_unverified"
+	case before.Snapshot.Valid() && after.Snapshot == before.Snapshot:
+		return "same_snapshot"
+	case before.BatchID != "" && before.BatchID == after.BatchID:
+		return "same_collection"
+	case before.CapturedAt.IsZero() || after.CapturedAt.IsZero():
+		return "missing_time"
+	case after.CapturedAt.After(time.Now()):
+		return "future_evidence"
+	case !after.CapturedAt.After(before.CapturedAt):
+		return "not_newer"
+	case !after.VerifiedForClosure():
+		return "source_unverified"
+	case p == nil || p.Config == nil || !sameDevice(p.Device, now.Device) || p.Config.RawDigest() != after.Digest:
+		return "source_model_mismatch"
+	}
+	return ""
 }
 
-func recheckState(old, now report.Device, c, current report.Check, status report.Status) string {
-	if !old.Source.Digest.Valid() || now.Source.Status != backup.StatusAvailable || !now.Source.Digest.Valid() || now.Error != "" || !sameDevice(old.Device, now.Device) || old.Source.Environment != now.Source.Environment || now.Vendor != old.Vendor || (!now.Source.CapturedAt.IsZero() && now.Source.CapturedAt.Before(old.Source.CapturedAt)) {
-		return "insufficient_evidence"
+func compareRule(old, now report.Device, c, current report.Check, status report.Status, retired bool, gap string) RecheckReceipt {
+	before, err := PolicyFingerprint(old, []report.Check{c})
+	r := RecheckReceipt{CollectionID: now.Source.BatchID, Device: old.Device.ID, Rule: c.ID, Before: old.Source.Digest, After: now.Source.Digest,
+		BeforeEvidence: evidenceRef(old.Source, before), AfterEvidence: evidenceRef(now.Source, ""), State: "insufficient_evidence"}
+	if retired {
+		r.State, r.Reason = "policy_changed", "rule_retired"
+		return r
 	}
+	if current.ID == "" {
+		r.Reason = "check_unavailable"
+		return r
+	}
+	after, afterErr := PolicyFingerprint(now, []report.Check{current})
+	r.AfterEvidence.PolicyDigest = after
+	switch {
+	case err != nil || afterErr != nil:
+		r.Reason = "policy_unverified"
+	case now.Error != "" || !old.Source.Digest.Valid() || now.Source.Status != backup.StatusAvailable || !now.Source.Digest.Valid():
+		r.Reason = "source_unavailable"
+	case !sameDevice(old.Device, now.Device) || old.Source.Environment != now.Source.Environment || now.Vendor != old.Vendor:
+		r.Reason = "device_mismatch"
+	case !now.Source.CapturedAt.IsZero() && now.Source.CapturedAt.Before(old.Source.CapturedAt):
+		r.Reason = "not_newer"
+	case before != after && !legacyPolicyMatches(old, now, c, current):
+		r.State, r.Reason = "policy_changed", "effective_policy_changed"
+	case !now.Coverage.Complete(current.Requires...):
+		r.Reason = "incomplete_coverage"
+	case status == report.StatusPass || status == report.StatusFail || status == report.StatusWaived || status == report.StatusNotApplicable:
+		r.State = "evaluated"
+		if status == report.StatusNotApplicable {
+			r.State = "not_applicable"
+		}
+		if now.RuleIncomplete(c.ID) {
+			r.Reason = "incomplete_rule"
+		} else if current.Definition.Valid() && !c.Definition.Valid() {
+			r.Reason = "missing_definition"
+		}
+	default:
+		r.Reason = cmp.Or(gap, unevaluatedReason(status))
+	}
+	return r
+}
+
+// Keep receipt reasons independent of input strings and future status names.
+func unevaluatedReason(status report.Status) string {
+	switch status {
+	case report.StatusIncomplete:
+		return "rule_incomplete"
+	case report.StatusError:
+		return "rule_error"
+	case report.StatusUnsupported:
+		return "rule_unsupported"
+	case report.StatusDisabled:
+		return "rule_disabled"
+	case report.StatusPass, report.StatusFail, report.StatusWaived, report.StatusNotApplicable:
+		// These states have no gap reason.
+	}
+	return "rule_unavailable"
+}
+
+func legacyPolicyMatches(old, now report.Device, c, current report.Check) bool {
 	// An omitted endpoint policy in pre-endpoint reports has the same default.
 	if _, exists := c.Params["endpoints"]; !exists && (c.ID == "ntp.servers" || c.ID == "logging.hosts") {
 		if e, ok := current.Params["endpoints"]; ok {
@@ -280,28 +372,8 @@ func recheckState(old, now report.Device, c, current report.Check, status report
 		current.Definition = ""
 	}
 	a, err := PolicyFingerprint(old, []report.Check{c})
-	if err != nil {
-		return "insufficient_evidence"
-	}
-	b, err := PolicyFingerprint(now, []report.Check{current})
-	if err != nil {
-		return "insufficient_evidence"
-	}
-	if a != b {
-		return "policy_changed"
-	}
-	if !now.Coverage.Complete(current.Requires...) {
-		return "insufficient_evidence"
-	}
-	switch status {
-	case report.StatusPass, report.StatusFail, report.StatusWaived:
-		return "evaluated"
-	case report.StatusNotApplicable:
-		return "not_applicable"
-	case report.StatusDisabled, report.StatusIncomplete, report.StatusError, report.StatusUnsupported:
-		return "insufficient_evidence"
-	}
-	return "insufficient_evidence"
+	b, err2 := PolicyFingerprint(now, []report.Check{current})
+	return err == nil && err2 == nil && a == b
 }
 
 func blockPresent(p *baseline.Posture, parts []assess.SubjectPart) bool {
@@ -331,16 +403,16 @@ func blockPresent(p *baseline.Posture, parts []assess.SubjectPart) bool {
 }
 
 func missingIdentity(key deviationKey, ambiguous map[deviationKey]bool) bool {
-	if key.deviation == "" {
+	if key.part.Deviation == "" {
 		return false
 	}
-	if key.endpoint != "" {
-		key.endpoint = ""
+	if key.part.Endpoint != "" {
+		key.part.Endpoint = ""
 		if ambiguous[key] {
 			return true
 		}
 	}
-	key.deviation = ""
+	key.part.Deviation = ""
 	return ambiguous[key]
 }
 
@@ -349,7 +421,7 @@ type deviationIndex struct {
 	ambiguous map[deviationKey]bool
 	prior     map[deviationKey]int
 	keys      map[assess.RuleID][]deviationKey
-	subjects  map[string]assess.Subject
+	subjects  map[deviationKey]assess.Subject
 }
 
 func indexDeviations(ctx context.Context, old, now report.Device) (deviationIndex, error) {
@@ -359,16 +431,18 @@ func indexDeviations(ctx context.Context, old, now report.Device) (deviationInde
 		if err := ctx.Err(); err != nil {
 			return deviationIndex{}, err
 		}
-		for _, key := range deviationKeys(r.Finding) {
+		for _, part := range r.Deviations() {
+			key := deviationKey{rule: r.Finding.Rule, part: part}
 			tallyFinding(observed, key, r.Open())
-			if key.endpoint != "" {
-				key.endpoint = ""
+			if key.part.Endpoint != "" {
+				key.part.Endpoint = ""
 				tallyFinding(observed, key, r.Open())
-			} else if key.deviation == "problem=missing" || key.deviation == "problem=unexpected" {
+			} else if key.part.Deviation == "problem=missing" {
 				ambiguous[key] = true
 			}
-			if key.deviation != "" {
-				key.deviation = ""
+			if key.part.Deviation != "" {
+				key.part.Deviation = ""
+				key.part.ObjectKey = r.Finding.Subject.ObjectKey("device")
 				tallyFinding(observed, key, r.Open())
 			} else {
 				ambiguous[key] = true
@@ -377,7 +451,7 @@ func indexDeviations(ctx context.Context, old, now report.Device) (deviationInde
 	}
 	groups := make(map[deviationKey]int)
 	keys := make(map[assess.RuleID][]deviationKey)
-	subjects := make(map[string]assess.Subject)
+	subjects := make(map[deviationKey]assess.Subject)
 	for _, r := range old.Results {
 		if err := ctx.Err(); err != nil {
 			return deviationIndex{}, err
@@ -385,53 +459,15 @@ func indexDeviations(ctx context.Context, old, now report.Device) (deviationInde
 		if !r.Open() {
 			continue
 		}
-		for _, key := range deviationKeys(r.Finding) {
+		for _, part := range r.Deviations() {
+			key := deviationKey{rule: r.Finding.Rule, part: part}
 			if groups[key] == 0 {
 				keys[key.rule] = append(keys[key.rule], key)
-				subjects[key.subject] = r.Finding.Subject
+				subjects[key] = r.Finding.Subject
 			}
 			groups[key]++
 		}
 	}
 
 	return deviationIndex{observed: observed, ambiguous: ambiguous, prior: groups, keys: keys, subjects: subjects}, nil
-}
-
-// Earlier reports store lists joined with " > ". Only recover an address
-// difference when every token is an IP literal; other legacy forms keep one
-// receipt for the problem with its remaining count.
-func findingEndpoints(f assess.Finding, problem string) []string {
-	var endpoints []string
-	for _, field := range f.Fields {
-		if field.Key == "endpoint" {
-			endpoints = append(endpoints, field.Value)
-		}
-	}
-	if len(endpoints) > 0 {
-		return endpoints
-	}
-	want, have := f.Expected, f.Actual
-	if problem == "problem=unexpected" {
-		want, have = have, want
-	}
-	known := map[string]bool{}
-	for item := range strings.SplitSeq(have, " > ") {
-		if item == "" && have == "" {
-			continue
-		}
-		if _, err := netip.ParseAddr(item); err != nil {
-			return nil
-		}
-		known[item] = true
-	}
-	for item := range strings.SplitSeq(want, " > ") {
-		if _, err := netip.ParseAddr(item); err != nil {
-			return nil
-		}
-		if !known[item] {
-			endpoints = append(endpoints, item)
-			known[item] = true
-		}
-	}
-	return endpoints
 }

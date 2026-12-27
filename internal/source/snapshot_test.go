@@ -113,29 +113,29 @@ func TestSnapshotSelection(t *testing.T) {
 		}
 	}
 	ts, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
-	if err != nil || len(ts) != 4 {
-		t.Fatalf("inventory: %d, %v", len(ts), err)
+	if err != nil || len(ts.Targets) != 4 {
+		t.Fatalf("inventory: %d, %v", len(ts.Targets), err)
 	}
 	for i, name := range []string{"LAB-LEAF", "LAB-AC"} {
-		if ts[i].Device.Name != name {
-			t.Fatalf("target %d: name %q", i, ts[i].Device.Name)
+		if ts.Targets[i].Device.Name != name {
+			t.Fatalf("target %d: name %q", i, ts.Targets[i].Device.Name)
 		}
-		body, src, err := ts[i].Read(t.Context())
+		body, src, err := ts.Targets[i].Read(t.Context())
 		if err != nil || !strings.Contains(body, name) || strings.HasSuffix(body, "\n") || strings.Contains(body, "!Command:") || src.Status != backup.StatusAvailable || !src.CapturedAt.Equal(at) || src.Bytes != int64(len(body)) || src.Digest != evidence.DigestString(body) {
 			t.Fatalf("target %d: %s %v", i, src.Status, err)
 		}
 	}
-	if ts[3].Source.Status != backup.StatusMissing || ts[3].Read != nil || ts[3].Device.Name != "LAB-LEAF" {
+	if ts.Targets[3].Source.Status != backup.StatusMissing || ts.Targets[3].Read != nil || ts.Targets[3].Device.Name != "LAB-LEAF" {
 		t.Fatal("lost runtime-only receipt")
 	}
-	_, missing, err := ts[2].Read(t.Context())
+	_, missing, err := ts.Targets[2].Read(t.Context())
 	if err == nil || missing.Status != backup.StatusMissing {
 		t.Fatal("missing body accepted")
 	}
 	// A valid replacement after Scan must not be attributed to the old receipt.
 	nx.RecordedAt = at.Add(time.Hour)
 	writeCapture(t, root, "192.0.2.1", nx)
-	_, changed, err := ts[0].Read(t.Context())
+	_, changed, err := ts.Targets[0].Read(t.Context())
 	if err == nil || changed.Status != backup.StatusInvalid {
 		t.Fatal("replacement accepted")
 	}
@@ -170,12 +170,12 @@ func TestSnapshotRejectsIncompleteEvidence(t *testing.T) {
 			}
 			writeCapture(t, root, "192.0.2.1", o)
 			ts, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
-			if err != nil || len(ts) != 1 {
+			if err != nil || len(ts.Targets) != 1 {
 				t.Fatalf("scan: %v", err)
 			}
-			status := ts[0].Source.Status
-			if ts[0].Read != nil {
-				body, src, err := ts[0].Read(t.Context())
+			status := ts.Targets[0].Source.Status
+			if ts.Targets[0].Read != nil {
+				body, src, err := ts.Targets[0].Read(t.Context())
 				if body != "" || err == nil {
 					t.Fatal("accepted incomplete configuration")
 				}
@@ -206,10 +206,10 @@ func TestSnapshotRejectsContradictoryTranscriptBeforeCleaning(t *testing.T) {
 				t.Fatal("contradictory evidence reached the vendor cleaner")
 				return "", nil
 			}).Scan(t.Context())
-			if err != nil || len(targets) != 1 {
+			if err != nil || len(targets.Targets) != 1 {
 				t.Fatalf("scan: %v", err)
 			}
-			text, src, err := targets[0].Read(t.Context())
+			text, src, err := targets.Targets[0].Read(t.Context())
 			if err == nil || text != "" || src.Status != backup.StatusInvalid {
 				t.Fatal("accepted contradictory transcript")
 			}
@@ -238,7 +238,7 @@ func TestSnapshotPreservesBackupSelection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if empty && len(ts) != 0 || !empty && (len(ts) != 1 || ts[0].Source.Status != backup.StatusMissing) {
+		if empty && len(ts.Targets) != 0 || !empty && (len(ts.Targets) != 1 || ts.Targets[0].Source.Status != backup.StatusMissing) {
 			t.Fatal("raw inventory overrode backup selection")
 		}
 	}
@@ -253,7 +253,7 @@ func TestRuntimeDirectoryWithCompanionUsesCapturedDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
-	if err != nil || len(rows) != 1 || rows[0].Device.Mgmt.String() != "192.0.2.1" || rows[0].Read == nil {
+	if err != nil || len(rows.Targets) != 1 || rows.Targets[0].Device.Mgmt.String() != "192.0.2.1" || rows.Targets[0].Read == nil {
 		t.Fatalf("original runtime membership: %+v, %v", rows, err)
 	}
 }
@@ -306,10 +306,10 @@ func TestPinnedConfigurationRetainsAdverseEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		targets, err := source.NewPinnedSet(set, nil).Scan(ctx)
-		if err != nil || len(targets) != 1 || targets[0].Read == nil {
+		if err != nil || len(targets.Targets) != 1 || targets.Targets[0].Read == nil {
 			t.Fatalf("missing review: %v", err)
 		}
-		body, proof, err := targets[0].Read(ctx)
+		body, proof, err := targets.Targets[0].Read(ctx)
 		if err != nil || body != "sysname sw" || proof.Snapshot != evidence.Digest(set.ID) || proof.VerifiedForClosure() != tc.eligible || !proof.CapturedAt.Equal(at) {
 			t.Fatalf("unexpected fixed proof (%s/%s): %+v, %v", tc.origin, tc.identity, proof, err)
 		}
@@ -321,7 +321,7 @@ func TestRuntimeSnapshotRejectsExplicitMismatch(t *testing.T) {
 	root := t.TempDir()
 	writeCapture(t, root, "192.0.2.1", capture.Output{Command: "display current-configuration", Raw: acConfig, Prompt: "<LAB-AC>", RecordedAt: time.Now().UTC(), Identity: cache.IdentityMismatch})
 	rows, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
-	if err != nil || len(rows) != 1 || rows[0].Read != nil || rows[0].Source.Status != backup.StatusConflict || rows[0].Source.Identity != cache.IdentityMismatch {
+	if err != nil || len(rows.Targets) != 1 || rows.Targets[0].Read != nil || rows.Targets[0].Source.Status != backup.StatusConflict || rows.Targets[0].Source.Identity != cache.IdentityMismatch {
 		t.Fatalf("mismatched device became readable: %v", err)
 	}
 }

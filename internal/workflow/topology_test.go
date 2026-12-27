@@ -44,7 +44,7 @@ type topologySource struct {
 	scans atomic.Int32
 }
 
-func (s *topologySource) Scan(context.Context) ([]workflow.Target, error) {
+func (s *topologySource) Scan(context.Context) (workflow.Scan, error) {
 	s.scans.Add(1)
 	var targets []workflow.Target
 	for i, row := range s.rows {
@@ -65,7 +65,7 @@ func (s *topologySource) Scan(context.Context) ([]workflow.Target, error) {
 			return archive(ctx)
 		}})
 	}
-	return targets, nil
+	return workflow.Scan{Targets: targets}, nil
 }
 
 func (s *topologySource) For(d device.Device, _ string) (baseline.Extractor, bool) {

@@ -9,6 +9,7 @@ import (
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/batch"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
@@ -37,7 +38,7 @@ func (s Selection) Reviewed(saved []report.Device, sel device.Selector) (Selecti
 	if len(selected) == 0 {
 		return Selection{}, ErrNoTargets
 	}
-	return Selection{s.all, selected}, nil
+	return Selection{scan: s.scan, targets: selected}, nil
 }
 
 type assessmentOutput func(report.Device, *baseline.Posture, []report.Check) report.Device
@@ -53,6 +54,11 @@ func (r *Runner) ReviewEach(ctx context.Context, selection Selection, ids []asse
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	_, err = r.checkSelection(ctx, selection, scope, batch.Events[report.Device]{}, func(d report.Device, p *baseline.Posture, checks []report.Check) report.Device {
+		defer func() {
+			if recover() != nil {
+				cancel(failure.New(failure.CodeInternal, "review visitor"))
+			}
+		}()
 		if ctx.Err() == nil {
 			if visitErr := visit(d, p, checks); visitErr != nil {
 				cancel(visitErr)
@@ -97,10 +103,10 @@ func (r *Runner) LiveReport(ctx context.Context, selection Selection, d device.D
 	t.Source = report.Source{Status: backup.StatusAvailable}
 	t.Read = func(context.Context) (string, report.Source, error) { return config, t.Source, nil }
 	s.targets = []Target{t}
-	s.all = slices.Clone(s.all)
-	for i := range s.all {
-		if s.all[i].Device.ID == d.ID {
-			s.all[i] = t
+	s.scan.Targets = slices.Clone(s.scan.Targets)
+	for i := range s.scan.Targets {
+		if s.scan.Targets[i].Device.ID == d.ID {
+			s.scan.Targets[i] = t
 		}
 	}
 	rep, models, err := r.ReviewInputs(ctx, s, ids)

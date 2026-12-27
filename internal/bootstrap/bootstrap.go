@@ -31,7 +31,6 @@ import (
 	"github.com/gatework/baseline/internal/source"
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/policy"
-	"github.com/gatework/baseline/report"
 	"github.com/gatework/baseline/survey"
 	"github.com/gatework/baseline/vendors"
 	"github.com/gatework/baseline/vendors/comware"
@@ -256,13 +255,10 @@ func OpenArchive(ctx context.Context, root string) (*backup.Directory, error) {
 
 // App is the wired application.
 type App struct {
-	// Observations returns the evidence used by checked devices, or verifies
-	// the selected saved configurations when checked is nil (collection status).
-	Observations func(context.Context, []device.Device, []report.Device) (backup.Observations, error)
-	Runner       *workflow.Runner
-	Catalog      *assess.Catalog[*baseline.Posture]
-	Policy       *policy.Policy
-	Naming       *inventory.Naming
+	Runner  *workflow.Runner
+	Catalog *assess.Catalog[*baseline.Posture]
+	Policy  *policy.Policy
+	Naming  *inventory.Naming
 }
 
 // Build wires the application for c. An empty policy path uses the empty
@@ -295,14 +291,7 @@ func build(ctx context.Context, c Config, logger *slog.Logger, naming *inventory
 	if c.Pinned != nil {
 		src = source.NewPinnedSet(c.Pinned, ncboot.CleanConfig)
 	}
-	app, err := buildSource(ctx, c, logger, naming, now, src)
-	if err != nil {
-		return nil, err
-	}
-	app.Observations = func(ctx context.Context, devices []device.Device, checked []report.Device) (backup.Observations, error) {
-		return src.Observations(ctx, devices, checked)
-	}
-	return app, nil
+	return buildSource(ctx, c, logger, naming, now, src)
 }
 
 func buildSource(ctx context.Context, c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time, src workflow.Source) (*App, error) {

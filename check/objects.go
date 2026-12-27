@@ -22,6 +22,8 @@ func (r objectRule) VisitObjects(p *baseline.Posture, policy assess.RulePolicy, 
 // finding even when no finding was emitted on the previous run.
 func objectScope(id assess.RuleID) scopeFunc {
 	switch id {
+	case "aaa.server_rank", "aaa.server_key", "aaa.login_remote", "aaa.login_fallback", "aaa.servers", "aaa.command_authorization", "aaa.accounting":
+		return aaaScope(id)
 	case "service.telnet":
 		return singleton("service", "telnet", nil)
 	case "service.http":
@@ -31,9 +33,7 @@ func objectScope(id assess.RuleID) scopeFunc {
 	case "service.ssh":
 		return singleton("feature", "SSH", nil)
 	case "service.ssh_acl":
-		return singleton("service", "ssh", func(p *baseline.Posture) bool {
-			return p.Services.SSH.State.Enabled() && p.SSHAccess() != baseline.AccessUnavailable
-		})
+		return sshACLScope
 	case "logging.enabled":
 		return singleton("feature", "info-center", nil)
 	case "logging.hosts":
@@ -45,7 +45,7 @@ func objectScope(id assess.RuleID) scopeFunc {
 	case "ntp.servers":
 		return singleton("ntp", "servers", nil)
 	case "ntp.auth":
-		return singleton("ntp", "auth", nil)
+		return ntpAuthScope
 	case "ntp.source":
 		return ntpSourceScope
 	case "clock.timezone":
@@ -68,6 +68,22 @@ func objectScope(id assess.RuleID) scopeFunc {
 		return accountScope(id)
 	default:
 		return nil
+	}
+}
+
+// sshACL can report both the listener and a particular VTY ACL binding.
+// A removed binding cannot prove that an individual ACL was repaired.
+func sshACLScope(p *baseline.Posture, _ assess.RulePolicy, visit visitObject) {
+	listener := assess.NewSubject("service", "ssh")
+	if !p.Services.SSH.State.Enabled() || p.SSHAccess() == baseline.AccessUnavailable {
+		visit(listener, 0, "outside_scope")
+		return
+	}
+	visit(listener, 0, "")
+	for _, l := range p.LinesOf(baseline.LineVTY) {
+		if l.Usable() && l.Allows("ssh") && l.ACL != "" {
+			visit(assess.NewSubject("line", lineName(l)), l.Line, "")
+		}
 	}
 }
 
@@ -95,12 +111,25 @@ func methodScope(p *baseline.Posture, rp assess.RulePolicy, visit visitObject) {
 
 func ntpSourceScope(p *baseline.Posture, _ assess.RulePolicy, visit visitObject) {
 	for _, peer := range p.Time.Sources() {
-		sub := assess.NewSubject("ntp", "source")
-		if peer.Host != "" {
-			sub = sub.Child("peer", peer.Host)
-		}
-		visit(sub, peer.Line, "")
+		visit(ntpSourceSubject(assess.NewSubject("ntp", "source"), peer), peer.Line, "")
 	}
+}
+
+func ntpAuthScope(p *baseline.Posture, _ assess.RulePolicy, visit visitObject) {
+	visitNTPAuth(p.Time, assess.NewSubject("ntp", "auth"), func(sub assess.Subject, line int, _ baseline.Server) {
+		visit(sub, line, "")
+	})
+}
+
+func ntpSourceSubject(sub assess.Subject, peer baseline.Server) assess.Subject {
+	if peer.Host == "" {
+		return sub
+	}
+	sub = sub.Child("peer", peer.Host)
+	if peer.VRF != "" {
+		sub = sub.Child("vrf", peer.VRF)
+	}
+	return sub
 }
 
 func lineScope(id assess.RuleID) scopeFunc {

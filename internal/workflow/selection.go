@@ -9,6 +9,7 @@ import (
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline/report"
 )
@@ -93,8 +94,56 @@ func (r *Runner) ruleScope(ids []assess.RuleID) (ruleScope, error) {
 	return scope, nil
 }
 
+// ReadView runs a bounded batch in one stable read-only generation.
+type ReadView func(context.Context, []device.Device, func(context.Context) error) error
+
+// Scan binds the target readers and their evidence to a single inventory.
+// A later scan, even of the same directory, has a separate verification record.
+type Scan struct {
+	WithReadView ReadView
+	Targets      []Target
+	Observations func(context.Context, []device.Device, []report.Device) (backup.Observations, error)
+}
+
 // Selection binds the classified targets and the peer inventory to one source scan.
-type Selection struct{ all, targets []Target }
+type Selection struct {
+	scan    Scan
+	targets []Target
+}
+
+// Observations returns the evidence from this selection's scan. Without
+// checked rows it verifies just the requested devices for collection status.
+func (s Selection) Observations(ctx context.Context, checked []report.Device) (backup.Observations, error) {
+	if s.scan.Observations == nil {
+		return backup.Observations{}, errors.New("workflow: no evidence reader")
+	}
+	devices := s.Devices()
+	if checked != nil {
+		return s.scan.Observations(ctx, devices, checked)
+	}
+	return withReadView(ctx, s.scan.WithReadView, devices, func(ctx context.Context) (backup.Observations, error) {
+		return s.scan.Observations(ctx, devices, nil)
+	})
+}
+
+// Preserve partial batch results on cancellation. A failed generation
+// check invalidates the entire read, including otherwise successful rows.
+func withReadView[T any](ctx context.Context, view ReadView, devices []device.Device, run func(context.Context) (T, error)) (T, error) {
+	if view == nil {
+		return run(ctx)
+	}
+	var result T
+	var runErr error
+	err := view(ctx, devices, func(ctx context.Context) error {
+		result, runErr = run(ctx)
+		return nil
+	})
+	if err != nil {
+		var zero T
+		return zero, errors.Join(runErr, err)
+	}
+	return result, runErr
+}
 
 // Devices lists the selected identities, including rows with unavailable configurations.
 func (s Selection) Devices() []device.Device {
@@ -121,35 +170,29 @@ func (s Selection) ForDevice(d device.Device) (Selection, error) {
 	if match == nil {
 		return Selection{}, ErrNoTargets
 	}
-	return Selection{all: s.all, targets: []Target{*match}}, nil
+	return Selection{scan: s.scan, targets: []Target{*match}}, nil
 }
 
 // Select captures the source once. Later checks use the read functions from that scan.
 func (r *Runner) Select(ctx context.Context, sel device.Selector) (Selection, error) {
-	all, err := r.allTargets(ctx)
+	scan, err := r.src.Scan(ctx)
 	if err != nil {
 		return Selection{}, err
 	}
-	ts, err := selectedTargets(all, sel)
-	return Selection{all: all, targets: ts}, err
+	if r.o.Classify != nil {
+		scan.Targets = slices.Clone(scan.Targets)
+		for i := range scan.Targets {
+			scan.Targets[i].Device = r.o.Classify(scan.Targets[i].Device)
+		}
+	}
+	ts, err := selectedTargets(scan.Targets, sel)
+	return Selection{scan: scan, targets: ts}, err
 }
 
 // Devices returns the matching, classified inventory identities.
 func (r *Runner) Devices(ctx context.Context, sel device.Selector) ([]device.Device, error) {
 	selected, err := r.Select(ctx, sel)
 	return selected.Devices(), err
-}
-
-func (r *Runner) allTargets(ctx context.Context) ([]Target, error) {
-	all, err := r.src.Scan(ctx)
-	if err != nil || r.o.Classify == nil {
-		return all, err
-	}
-	all = slices.Clone(all)
-	for i := range all {
-		all[i].Device = r.o.Classify(all[i].Device)
-	}
-	return all, nil
 }
 
 func selectedTargets(all []Target, sel device.Selector) ([]Target, error) {

@@ -18,9 +18,9 @@ func nacRules() []Rule {
 		assess.Check(meta("nac.dot1x", titleNACDot1x, assess.SeverityMedium, assess.CategorySecurity,
 			facets(baseline.FacetWiredPorts), assess.Text("deployment", deploymentConsistent)),
 			globalDot1x),
-		assess.Check(meta("nac.ports", titleNACPorts, assess.SeverityMedium, assess.CategorySecurity,
+		portRule{assess.Check(meta("nac.ports", titleNACPorts, assess.SeverityMedium, assess.CategorySecurity,
 			facets(baseline.FacetWiredPorts), assess.List("exempt_interfaces"), assess.List("exempt_descriptions"),
-			assess.List("exempt_vlans")), nacPorts),
+			assess.List("exempt_vlans")), nacPorts)},
 		domainRule{assess.Check(meta("nac.domain", titleNACDomain, assess.SeverityMedium, assess.CategoryConfiguration, f,
 			assess.Text("domain", "")), nacDomain)},
 		assess.Check(meta("nac.method", titleNACMethod, assess.SeverityLow, assess.CategorySecurity, f,
@@ -38,7 +38,8 @@ func nacRules() []Rule {
 // interfaceRule enumerates the same scope for assessment and later comparison.
 // A port outside the scope is not a successful check.
 type interfaceRule struct {
-	Rule
+	portRule
+
 	applies func(baseline.Interface) bool
 }
 
@@ -46,9 +47,9 @@ func interfaceRules() []Rule {
 	rule := func(kind, title string, severity assess.Severity, category assess.Category, applies, fails func(baseline.Interface) bool) interfaceRule {
 		m := meta(assess.RuleID("iface."+kind), title, severity, category, facets(baseline.FacetInterface),
 			assess.List("exempt_descriptions"))
-		return interfaceRule{Rule: assess.Check(m, func(in Input) []assess.Finding {
+		return interfaceRule{portRule: portRule{assess.Check(m, func(in Input) []assess.Finding {
 			return ports(in, kind, applies, fails)
-		}), applies: applies}
+		})}, applies: applies}
 	}
 	return []Rule{
 		rule("edge", titleIfaceEdge, assess.SeverityLow, assess.CategoryConfiguration, baseline.Interface.EndHost,
@@ -196,6 +197,38 @@ func portFinding(f assess.Finding) []assess.Finding {
 	f.Expected, f.Actual = "0", strconv.Itoa(len(f.Fields))
 	f.Detail = fmt.Sprintf(detailPorts, len(f.Fields))
 	return []assess.Finding{f}
+}
+
+type portRule struct{ Rule }
+
+// SplitMembers keeps the original aggregate for unselected ports and
+// gives each selected member its own identity and evidence.
+func (portRule) SplitMembers(p *baseline.Posture, f assess.Finding, selected func(assess.Subject) bool) []assess.Finding {
+	var parts []assess.Finding
+	group := f
+	group.Fields, group.Evidence = nil, nil
+	root := device(p)
+	for i, field := range f.Fields {
+		sub := root.Child("interface", field.Value)
+		var ref []evidence.SourceRef
+		// Some imported observations have no source lines. Never attach
+		// the evidence from a different port if the positions are unknown.
+		if len(f.Evidence) == len(f.Fields) {
+			ref = f.Evidence[i : i+1 : i+1]
+		}
+		if selected(sub) {
+			member := f
+			member.Subject, member.Fields, member.Evidence = sub, f.Fields[i:i+1:i+1], ref
+			parts = append(parts, portFinding(member)...)
+		} else {
+			group.Fields = append(group.Fields, field)
+			group.Evidence = append(group.Evidence, ref...)
+		}
+	}
+	if len(parts) == 0 {
+		return []assess.Finding{f}
+	}
+	return append(parts, portFinding(group)...)
 }
 
 func nacDomain(in Input) []assess.Finding {

@@ -15,7 +15,7 @@ import (
 )
 
 // SchemaVersion is the version of the Report JSON document.
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 // Status is the outcome of one check on one device.
 type Status string

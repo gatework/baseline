@@ -46,6 +46,7 @@ var (
 
 // Env is the process environment of a run.
 type Env struct {
+	linked bool // Caller owns result delivery. Local artifacts are unavailable.
 	// OperatorEnvironment binds a linked request to the service environment.
 	OperatorEnvironment string
 	Stdout, Stderr      io.Writer
@@ -368,7 +369,7 @@ func (a *app) cacheCmd(group cachecmd.Factory) *cobra.Command {
 		if err != nil {
 			return cachecmd.Scope{}, err
 		}
-		return cachecmd.Open(cmd.Context(), *profile, device.Selector{}, func(d device.Device) bool {
+		return cachecmd.OpenEnvironment(cmd.Context(), a.runtimeEnv(), *profile, device.Selector{}, func(d device.Device) bool {
 			return sel.Match(cfg.Classify(d))
 		})
 	})

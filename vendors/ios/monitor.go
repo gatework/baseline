@@ -72,7 +72,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 		t.NTP = append(t.NTP, s)
 	case w.Prefix("ntp", "source"):
 		if w.At(2) == "" {
-			x.tally.Unrecognized(baseline.FacetNTP, n.Line().Number, "ntp source")
+			x.tally.Unrecognized(baseline.FacetNTPSource, n.Line().Number, "ntp source")
 			return
 		}
 		t.Source, t.SourceLine = w.At(2), n.Line().Number

@@ -43,25 +43,7 @@ func Load(ctx context.Context, dir string) (remediate.Plan, error) {
 
 // Write saves the manifest and registers its digest in the operator's private state.
 func Write(ctx context.Context, dir, state string, plan remediate.Plan) error {
-	if err := plan.Validate(); err != nil {
-		return err
-	}
-	if dir != "" {
-		if err := publish(dir, func(tmp *store.Store) error {
-			_, err := tmp.WriteJSONLimit(ctx, "plan.json", plan, maxPlan)
-			return err
-		}); err != nil {
-			return err
-		}
-	}
-	trusted, err := store.Open(state)
-	if err != nil {
-		return err
-	}
-	if _, err := trusted.WriteJSONLimit(ctx, "plans/"+plan.Digest+"/plan.json", plan, maxPlan); err != nil {
-		return err
-	}
-	_, err = trusted.Write(ctx, issued(plan.Digest), []byte(plan.Digest))
+	_, err := (Publisher{State: state}).Publish(ctx, plan, dir, false)
 	return err
 }
 
@@ -70,6 +52,13 @@ func ByDigest(ctx context.Context, state, digest string) (remediate.Plan, error)
 	if !evidence.Digest(digest).Valid() {
 		return remediate.Plan{}, errors.New("repairfile: invalid plan digest")
 	}
+	if err := Issued(ctx, state, digest); err != nil {
+		return remediate.Plan{}, err
+	}
+	return storedPlan(ctx, state, digest)
+}
+
+func storedPlan(ctx context.Context, state, digest string) (remediate.Plan, error) {
 	p, err := Load(ctx, filepath.Join(state, "plans", digest))
 	if err == nil && p.Digest != digest {
 		return remediate.Plan{}, errors.New("repairfile: plan binding mismatch")

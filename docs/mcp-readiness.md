@@ -1,5 +1,7 @@
 # 基线 MCP 能力与证据边界
 
+新客户端从[原子目录](atomic-review.md)开始。默认目录支持固定证据巡检和单对象复验。本文的整份巡检、试算和导出操作需要本机 CLI 或显式选择兼容模式。
+
 要复查一次采集时的 NAC 配置或当时保存的合规结论，使用 `baseline.model`。它只读私有环境库中指定设备的固定批次，不加载今天的清单与策略。希望重新评估规则、试算候选策略或复验原报告时，分别使用 `check`、`check.trial` 或 `recheck`。
 
 ## 从备份核对无线认证绑定
@@ -17,7 +19,7 @@
 
 - 统一入口 `/mcp` 可用 `netops_operation_search` 查找 `baseline.model`，再经 `netops_operation_read` 传入 `{"operation":"baseline.model","arguments":{...}}`。HTTP 服务绑定单一环境，原生操作按目录声明的范围授权，模型需 `sensitive_read`。非绑定的 `operator.Operations()` 可传 `environment`。
 - `collections` 按完成时间排序，缺失时用开始时间。将 `next_before` 传给 `before` 继续。按设备比较新旧要核对 `observed_at` 与 `source`。
-- `members` 和 `model` 从 `offset=0` 起，沿用原范围，将 `next_offset` 传给下一页。三项查询默认 `limit=50`，范围 1–100。
+- `members` 和 `model` 从 `offset=0` 起，沿用原范围，将 `next_offset` 传给下一页。原子目录默认 `limit=20`，兼容目录默认 50，范围 1–100。
 - `collect.preview` 接受 `{"select":["id=LAB1-10-SW01"],"dimension":["configuration"]}`，返回 `targets`、`dimensions`、`max_age` 和并发设置。预览使用只读权限，不访问设备，不提交批次。普通采集可按相同选择器执行或用 `all: true` 明确选择清单全部设备。
 - `current` 接受可选的 `device_key` 和 `dimension` 数组，返回最近尝试与最近有效采样的独立标识。存在 `fallback` 时先检查最近失败和原始采样时间。
 - `refresh` 需要显式 `select`，例如 `{"select":["id=switch"]}`，可传 `exclude` 与 `dimension: ["configuration"]`。它重新采集配置，返回已发布的采集批次 ID。检查返回状态与失败成员后再用。允许按年龄复用时用 `collect`。需要同时检查并保存结论时用 `check.collect`。
@@ -56,7 +58,7 @@
 
 Comware 无线绑定需要合法的 VLAN 和无冲突的 AP、组及射频声明。遇到不完整配置时，NAC 覆盖降为部分，不能据此确认认证域生效。相关用例见 `TestInvalidWirelessBindingsAreNotNACProof`。
 
-## 操作清单
+## 兼容目录操作清单
 
 `operator.OperationsForEnvironment` 声明 44 项。网关发布其中的 43 项。正式导入由本机 CLI 完成，其余操作按 HTTP 权限分组。表中省略 `baseline.` 前缀，可见范围由服务和调用身份共同决定。
 

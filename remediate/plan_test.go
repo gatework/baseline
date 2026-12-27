@@ -179,7 +179,10 @@ func TestDistinctAndLegacyRecheckReceipts(t *testing.T) {
 	rep, models := sample(t)
 	old := rep.Devices[0]
 	model := models[old.Device.ID]
-	model.AAA.Groups = []baseline.ServerGroup{{Name: "lab"}}
+	model.AAA.Groups = []baseline.ServerGroup{{Name: "lab", Servers: []baseline.Server{
+		{Function: "authentication", Host: "192.0.2.1", Rank: baseline.RankPrimary},
+		{Function: "accounting", Host: "192.0.2.2", Rank: baseline.RankSecondary},
+	}}}
 	c := report.Check{ID: "aaa.server_rank"}
 	checks := []report.Check{c}
 	old.Rules = []assess.RuleOutcome{{Rule: c.ID, State: assess.RuleRan}}
@@ -191,6 +194,10 @@ func TestDistinctAndLegacyRecheckReceipts(t *testing.T) {
 	now := old
 	now.Source.CapturedAt = old.Source.CapturedAt.Add(time.Hour)
 	now.Results = []report.Result{finding("accounting")}
+	now.Objects = map[assess.RuleID][]report.Object{c.ID: {
+		{Subject: report.FindingObjectKey(old.Results[0].Finding), Status: report.StatusPass},
+		{Subject: report.FindingObjectKey(old.Results[1].Finding), Status: report.StatusFail},
+	}}
 	rows := remediate.Recheck(old, now, model, checks, checks)
 	if len(rows) != 2 || rows[0].Deviation != "function=authentication" || rows[0].State != "config_resolved" || rows[1].Deviation != "function=accounting" || rows[1].State != "still_open" {
 		t.Fatalf("partially corrected association: %+v", rows)

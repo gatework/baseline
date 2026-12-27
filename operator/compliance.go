@@ -48,7 +48,7 @@ func PublicRule(id string) (string, error) {
 	return id, nil
 }
 
-func savedCompliance(ctx context.Context, req replay.Request, base baselineRow) (replay.Page[baselineRow], error) {
+func savedCompliance(ctx context.Context, req replay.Request, base baselineRow, name func(string) (string, error)) (replay.Page[baselineRow], error) {
 	page := replay.Page[baselineRow]{Evidence: []string{base.ObservationID}}
 	outcomes, err := environment.OutcomesFor(ctx, req.Path, req.Ref, []string{req.DeviceKey})
 	if errors.Is(err, environment.ErrReplayUnavailable) {
@@ -73,7 +73,7 @@ func savedCompliance(ctx context.Context, req replay.Request, base baselineRow) 
 			page.Gaps = []string{"invalid_assessment"}
 			return page, nil
 		}
-		rule, err := PublicRule(o.Rule)
+		rule, err := name(o.Rule)
 		if err != nil {
 			return page, err
 		}

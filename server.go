@@ -52,7 +52,11 @@ type Server struct {
 	// or "accounting"; empty means every function.
 	Function string `json:"function,omitempty"`
 	Keyed    bool   `json:"keyed,omitempty"`
-	Line     int    `json:"line,omitempty"` // configuration line, for evidence
+	// NTPAuth is set on devices that configure authentication per NTP slot.
+	// Other devices use the global Time.Auth setting.
+	NTPAuth     State `json:"ntp_auth,omitempty"`
+	NTPAuthLine int   `json:"ntp_auth_line,omitempty"`
+	Line        int   `json:"line,omitempty"` // configuration line, for evidence
 }
 
 // Ordered returns the servers in effective order: explicit primaries

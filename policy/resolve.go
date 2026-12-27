@@ -177,6 +177,31 @@ func (r Resolved) Waiver(f assess.Finding) (Waiver, bool) {
 	return r.WaiverWithPreviousSubject(f, nil)
 }
 
+// HasSubjectWaiver reports whether resolving an aggregate can require
+// inspecting its members.
+func (r Resolved) HasSubjectWaiver(id assess.RuleID) bool {
+	return slices.ContainsFunc(r.waivers, func(w Waiver) bool { return w.Subject != "" && w.matchesCheck(id) })
+}
+
+// MemberWaiver selects only waivers that apply to an individual member.
+// An earlier waiver of the aggregate takes precedence and stays grouped.
+// Accept both the display subject and the encoded keys returned in reports.
+func (r Resolved) MemberWaiver(f assess.Finding, member assess.Subject) (Waiver, bool) {
+	for _, w := range r.waivers {
+		if !w.matchesCheck(f.Rule) {
+			continue
+		}
+		if w.Subject == "" || wildcard(w.Subject, f.Subject.String()) {
+			break
+		}
+		encoded, _ := member.MarshalText()
+		if wildcard(w.Subject, member.String()) || wildcard(w.Subject, string(encoded)) || wildcard(w.Subject, member.ObjectKey("device")) {
+			return w, true
+		}
+	}
+	return Waiver{}, false
+}
+
 // WaiverWithPreviousSubject accepts old subject patterns after a rule has
 // changed its public subject kind. The lookup is called only if a matching
 // rule has a subject-specific waiver. Declaration order determines precedence.

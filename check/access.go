@@ -3,6 +3,7 @@ package check
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,14 +132,25 @@ func idleTimeout(in Input) []assess.Finding {
 			continue
 		}
 		sub := lineSubject(p, l)
+		var f assess.Finding
+		actual := strconv.FormatInt(int64(l.Idle/time.Second), 10)
 		switch {
 		case !l.IdleSet:
-			out = append(out, found(p, sub, l.Line, fixLine, detailIdleUnset, lineName(l)))
+			f = found(p, sub, l.Line, fixLine, detailIdleUnset, lineName(l))
+			actual = "unset"
 		case l.Idle == 0:
-			out = append(out, found(p, sub, l.Line, fixLine, detailIdleNever, lineName(l)))
+			f = found(p, sub, l.Line, fixLine, detailIdleNever, lineName(l))
+			actual = "disabled"
 		case l.Idle > limit:
-			out = append(out, found(p, sub, l.Line, fixLine, detailIdleLong, lineName(l), l.Idle, in.Params.Integer("max_minutes")))
+			f = found(p, sub, l.Line, fixLine, detailIdleLong, lineName(l), l.Idle, in.Params.Integer("max_minutes"))
+		default:
+			continue
 		}
+		f.Fields = []evidence.Field{
+			{Key: "max_idle_seconds", Value: strconv.FormatInt(int64(limit/time.Second), 10)},
+			{Key: "idle_seconds", Value: actual},
+		}
+		out = append(out, f)
 	}
 	return out
 }
@@ -180,26 +192,26 @@ func sshACL(in Input) []assess.Finding {
 		case l.ACL == "":
 			bare = append(bare, lineName(l))
 		case p.ACLs[l.ACL].Sources != nil && !p.ACLs[l.ACL].SourceRestricted():
-			out = append(out, found(p, lineSubject(p, l), p.ACLs[l.ACL].Line, fixService, detailACLAll, l.ACL))
+			out = append(out, withReason(found(p, lineSubject(p, l), p.ACLs[l.ACL].Line, fixService, detailACLAll, l.ACL), "unrestricted"))
 		case !p.HasACL(l.ACL):
-			out = append(out, found(p, lineSubject(p, l), cmp.Or(l.ACLLine, l.Line), fixService, detailACLUndefined, l.ACL))
+			out = append(out, withReason(found(p, lineSubject(p, l), cmp.Or(l.ACLLine, l.Line), fixService, detailACLUndefined, l.ACL), "undefined_acl"))
 		}
 	}
 	line := cmp.Or(p.Services.SSH.AccessLine, p.Services.SSH.Line)
 	switch acl := p.Services.SSH.ACL; {
 	case p.ACLs[acl].Sources != nil && !p.ACLs[acl].SourceRestricted():
-		out = append(out, found(p, sub, p.ACLs[acl].Line, fixService, detailACLAll, acl))
+		out = append(out, withReason(found(p, sub, p.ACLs[acl].Line, fixService, detailACLAll, acl), "unrestricted"))
 	case acl != "" && !p.HasACL(acl):
-		out = append(out, found(p, sub, line, fixService, detailACLUndefined, acl))
+		out = append(out, withReason(found(p, sub, line, fixService, detailACLUndefined, acl), "undefined_acl"))
 	case p.SSHAccess() == baseline.AccessUnrestricted:
 		f := found(p, sub, line, fixService, detailSSHUnrestricted)
 		f.Expected, f.Actual = string(baseline.AccessRestricted), string(baseline.AccessUnrestricted)
 		if listener := p.Services.SSH.Line; listener > 0 && listener != line {
 			f.Evidence = append(f.Evidence, sourceRef(p, listener))
 		}
-		out = append(out, f)
+		out = append(out, withReason(f, "unrestricted"))
 	case acl == "" && len(bare) > 0:
-		out = append(out, found(p, sub, p.Services.SSH.Line, fixService, detailSSHNoACL, strings.Join(bare, ", ")))
+		out = append(out, withReason(found(p, sub, p.Services.SSH.Line, fixService, detailSSHNoACL, strings.Join(bare, ", ")), "missing_acl"))
 	}
 	return out
 }

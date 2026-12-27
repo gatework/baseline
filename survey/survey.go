@@ -51,6 +51,7 @@ type Distribution struct {
 	Absent        int           `json:"absent"`
 	Unknown       int           `json:"unknown"`
 	Unsupported   int           `json:"unsupported"`
+	NotApplicable int           `json:"not_applicable"`
 	Mixed         int           `json:"mixed"`
 	MixedExamples []MixedDevice `json:"mixed_examples,omitempty"`
 	Values        []Value       `json:"values"`
@@ -175,6 +176,10 @@ func (d *Distribution) observe(k Key, smp Sample) string {
 	status := k.status(smp)
 	if status == evidence.StatusUnsupported {
 		d.Unsupported++
+		return ""
+	}
+	if status.Complete() && !k.applies(smp.Posture) {
+		d.NotApplicable++
 		return ""
 	}
 	d.Eligible++

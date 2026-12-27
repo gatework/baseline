@@ -13,8 +13,8 @@ import (
 // operation, outer schema and both version layers before trusting an archive.
 func TestReportV2ReplayContract(t *testing.T) {
 	t.Parallel()
-	const valid = `{"schema":"gatework.operation.v2","operation":"baseline.check","result_version":1,"status":"ok","result":{"schema_version":5,"devices":[],"checks":[{"id":"ntp.servers"}]}}`
-	history := strings.Replace(valid, `"schema_version":5`, `"schema_version":4`, 1)
+	const valid = `{"schema":"gatework.operation.v2","operation":"baseline.check","result_version":1,"status":"ok","result":{"schema_version":6,"devices":[],"checks":[{"id":"ntp.servers"}]}}`
+	history := strings.Replace(valid, `"schema_version":6`, `"schema_version":5`, 1)
 	if _, err := decodeReport(strings.NewReader(history), &reportBinding{historical: true}); err != nil {
 		t.Fatalf("historical explanation: %v", err)
 	}
@@ -32,9 +32,9 @@ func TestReportV2ReplayContract(t *testing.T) {
 		{"wrong operation", strings.Replace(valid, "baseline.check", "baseline.change.apply", 1), false},
 		{"missing operation", strings.Replace(valid, `"operation":"baseline.check",`, "", 1), false},
 		{"result version", strings.Replace(valid, `"result_version":1`, `"result_version":2`, 1), false},
-		{"inner version", strings.Replace(valid, `"schema_version":5`, `"schema_version":99`, 1), false},
+		{"inner version", strings.Replace(valid, `"schema_version":6`, `"schema_version":99`, 1), false},
 		{"duplicate operation", strings.Replace(valid, `"operation":`, `"operation":"baseline.change.apply","operation":`, 1), false},
-		{"duplicate inner version", strings.Replace(valid, `"schema_version":5`, `"schema_version":99,"schema_version":5`, 1), false},
+		{"duplicate inner version", strings.Replace(valid, `"schema_version":6`, `"schema_version":99,"schema_version":6`, 1), false},
 		{"duplicate device IDs", strings.Replace(valid, `"devices":[]`, `"devices":[{"device":{"id":"d1"}},{"device":{"id":"d1"}}]`, 1), false},
 		{"duplicate row results", strings.Replace(valid, `"devices":[]`, `"devices":[{"device":{"id":"sw"},"results":[{"finding":{"rule":"ntp.servers"}}],"results":[]}]`, 1), false},
 		{"duplicate nested id", strings.Replace(valid, `"id":"ntp.servers"`, `"id":"a","id":"ntp.servers"`, 1), false},

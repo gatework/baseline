@@ -67,6 +67,8 @@ func (a *app) changeCmd() *cobra.Command {
 				return err
 			}
 			switch {
+			case o.plan && o.repair.resume != "":
+				return a.resumePlan(cmd, o.repair.resume, o.repair.output)
 			case o.plan:
 				return a.buildRepairPlan(cmd, o.repair)
 			case o.show != "":
@@ -87,6 +89,7 @@ func (a *app) changeCmd() *cobra.Command {
 	f.StringVar(&o.confirm, "confirm", "", "下发时确认的完整计划 `DIGEST`")
 	f.StringVar(&o.inventory, "inventory", "", "下发或复验使用的授权在线设备清单")
 	f.StringVar(&o.export, "export", "", "审阅时保存逐设备、逐阶段原生脚本的目录")
+	f.StringVar(&o.repair.resume, "resume", "", "按原签发用户、环境和完整计划摘要恢复本地发布，不重新采集或下发")
 	f.StringVar(&o.repair.report, "report", "", "规划使用的检查报告 JSON，省略时重新检查")
 	f.StringVar(&o.repair.targets, "targets", "", "按设备 ID 和检查项提供的修复目标 JSON")
 	f.StringVarP(&o.repair.output, "output", "o", "", "保存计划的目录")
@@ -114,7 +117,7 @@ func (o *changeOptions) validate(cmd *cobra.Command, args []string) error {
 		allowed bool
 		flags   string
 	}{
-		{o.plan, "report targets output topic check select exclude live"},
+		{o.plan, "resume report targets output topic check select exclude live"},
 		{o.show != "", "export"},
 		{online, "inventory"},
 		{o.apply != "", "confirm ticket"},
@@ -148,6 +151,8 @@ func (o *changeOptions) validate(cmd *cobra.Command, args []string) error {
 		return usageError("--verify 需要 32 位小写十六进制执行 ID")
 	case o.show != "" && attemptID(o.show) && cmd.Flags().Changed("export"):
 		return usageError("--export 需要计划摘要或目录")
+	case o.plan && cmd.Flags().Changed("resume"):
+		return validateResume(cmd, o.repair.resume)
 	case o.plan:
 		var err error
 		o.repair.selection, err = ncli.DeviceSelector(cmd)
@@ -184,9 +189,9 @@ func (a *app) repairCapabilities() *cobra.Command {
 }
 
 type repairPlanOptions struct {
-	report, targets, output string
-	scope                   checkOptions
-	selection               device.Selector
+	report, targets, output, resume string
+	scope                           checkOptions
+	selection                       device.Selector
 }
 
 func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
@@ -197,7 +202,7 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if err != nil {
 		return err
 	}
-	saved, ids, err := a.reviewedScope(cmd.Context(), o.report, ids)
+	saved, ids, err := a.reviewedScope(cmd.Context(), o.report, ids, o.selection)
 	if err != nil {
 		return err
 	}
@@ -244,23 +249,18 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	} else if binding != nil {
 		return runError(binding)
 	}
-	if err := a.protect(cmd.Context(), environment, "baseline-plan", p.Digest, p.Collections); err != nil {
+	publisher, err := a.planPublisher(cmd.Context())
+	if err != nil {
 		return runError(err)
 	}
-	if err := repairfile.Write(cmd.Context(), o.output, a.remediationState(), p); err != nil {
-		return runError(err)
-	}
-	if err := envindex.IndexChange(cmd.Context(), a.runtimeEnv().DatabaseTarget(environment), environment, "baseline", p.Digest, "", ""); err != nil {
-		return runError(err)
-	}
-	return a.repairSummary(cmd, p, o.output, binding)
+	return a.publishPlan(cmd, publisher, p, o.output, errors.Is(binding, deploy.ErrCredentialsUnbound))
 }
 
-func (a *app) reviewedScope(ctx context.Context, file string, ids []assess.RuleID) (*report.Report, []assess.RuleID, error) {
+func (a *app) reviewedScope(ctx context.Context, file string, ids []assess.RuleID, sel device.Selector) (*report.Report, []assess.RuleID, error) {
 	if file == "" {
 		return nil, ids, nil
 	}
-	rep, err := a.scopedReport(ctx, file, false)
+	rep, err := a.selectedReport(ctx, file, false, sel.Match)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -494,26 +494,30 @@ func (a *app) repairSSH(ctx context.Context, c bootstrap.Config, environment str
 }
 
 type planSummary struct {
-	Digest    string                   `json:"digest"`
-	Directory string                   `json:"directory,omitempty"`
-	Devices   int                      `json:"devices"`
-	Waves     int                      `json:"waves"`
-	Actions   map[remediate.Status]int `json:"actions"`
-	Readiness string                   `json:"readiness"`
-	Reasons   []string                 `json:"reasons"`
+	Publication repairfile.Publication   `json:"publication"`
+	Digest      string                   `json:"digest"`
+	Directory   string                   `json:"directory,omitempty"`
+	Devices     int                      `json:"devices"`
+	Waves       int                      `json:"waves"`
+	Actions     map[remediate.Status]int `json:"actions"`
+	Readiness   string                   `json:"readiness"`
+	Reasons     []string                 `json:"reasons"`
 }
 
 // A plan can be reviewed even if no device is qualified for execution.
 // No summary state substitutes for a ticket or an execution-time gate.
-func (a *app) repairSummary(cmd *cobra.Command, p remediate.Plan, path string, binding error) error {
+func (a *app) repairSummary(cmd *cobra.Command, p remediate.Plan, path string, unbound bool, publication repairfile.Publication) error {
 	count := map[remediate.Status]int{}
 	for _, d := range p.Devices {
 		for _, action := range d.Actions {
 			count[action.Status]++
 		}
 	}
-	summary := planSummary{Digest: p.Digest, Directory: path, Devices: len(p.Devices), Waves: len(p.Waves), Actions: count, Readiness: "requires_approval", Reasons: []string{}}
-	if errors.Is(binding, deploy.ErrCredentialsUnbound) {
+	summary := planSummary{Publication: publication, Digest: p.Digest, Directory: path, Devices: len(p.Devices), Waves: len(p.Waves), Actions: count, Readiness: "requires_approval", Reasons: []string{}}
+	if !publication.Completed {
+		summary.Reasons = append(summary.Reasons, "publication_incomplete")
+	}
+	if unbound {
 		summary.Reasons = append(summary.Reasons, "credentials_unbound")
 	}
 	if count[remediate.Manual] > 0 {
@@ -531,13 +535,15 @@ func (a *app) repairSummary(cmd *cobra.Command, p remediate.Plan, path string, b
 	if a.json {
 		return writeChangeResult(cmd, "plan", summary)
 	}
+	var text strings.Builder
 	if summary.Readiness == "review_only" {
-		fmt.Fprintln(cmd.OutOrStdout(), "仅供审阅", strings.Join(summary.Reasons, ", "))
+		fmt.Fprintln(&text, "仅供审阅", strings.Join(summary.Reasons, ", "))
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "计划 %s\n", p.Digest)
+	fmt.Fprintf(&text, "计划 %s\n", p.Digest)
 	if path != "" {
-		fmt.Fprintf(cmd.OutOrStdout(), "目录 %s\n", term.SingleLine(path))
+		fmt.Fprintf(&text, "目录 %s\n", term.SingleLine(path))
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "设备 %d，批次 %d，可执行 %d，人工 %d，待处理 %d，不适用 %d\n", len(p.Devices), len(p.Waves), count[remediate.Ready], count[remediate.Manual], count[remediate.Blocked], count[remediate.NotApplicable])
-	return nil
+	fmt.Fprintf(&text, "设备 %d，批次 %d，可执行 %d，人工 %d，待处理 %d，不适用 %d\n", len(p.Devices), len(p.Waves), count[remediate.Ready], count[remediate.Manual], count[remediate.Blocked], count[remediate.NotApplicable])
+	_, err := fmt.Fprint(cmd.OutOrStdout(), text.String())
+	return runError(err)
 }

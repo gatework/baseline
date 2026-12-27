@@ -23,8 +23,17 @@ func Rules() []Rule {
 	rules := slices.Concat(aaaRules(), loggingRules(), timeRules(), snmpRules(), lineRules(), serviceRules(),
 		accountRules(), nacRules(), interfaceRules())
 	for i, r := range rules {
-		if scope := objectScope(r.Meta().ID); scope != nil {
-			rules[i] = objectRule{Rule: r, visit: scope}
+		id := r.Meta().ID
+		if scope := objectScope(id); scope != nil {
+			scoped := objectRule{Rule: r, visit: scope}
+			switch id {
+			case "logging.hosts":
+				rules[i] = endpointRule{scoped, baseline.FacetLoggingSource}
+			case "ntp.servers":
+				rules[i] = endpointRule{scoped, baseline.FacetNTPSource}
+			default:
+				rules[i] = scoped
+			}
 		}
 	}
 	return rules
@@ -55,6 +64,13 @@ func found(p *baseline.Posture, sub assess.Subject, line int, fix, detail string
 	if line > 0 {
 		f.Evidence = []evidence.SourceRef{sourceRef(p, line)}
 	}
+	return f
+}
+
+// withReason records a closed, non-identifying observation. Changing the
+// reason for the same violation must not change its tracking key.
+func withReason(f assess.Finding, reason string) assess.Finding {
+	f.Fields = append(f.Fields, evidence.Field{Key: "reason", Value: reason})
 	return f
 }
 
@@ -102,6 +118,10 @@ func serverFindings(p *baseline.Posture, sub assess.Subject, line int, fix strin
 		}
 		f.Expected, f.Actual = strings.Join(spec.Expected, " > "), strings.Join(actual, " > ")
 		f.Fields = []evidence.Field{{Key: "problem", Value: string(pr.Kind)}}
+		if pr.Kind == ProblemTooFew {
+			f.Fields = append(f.Fields, evidence.Field{Key: "minimum", Value: itoa(spec.Min)},
+				evidence.Field{Key: "observed_count", Value: itoa(len(actual))})
+		}
 		if pr.Kind == ProblemMissing || pr.Kind == ProblemUnexpected {
 			for _, endpoint := range pr.Hosts {
 				f.Fields = append(f.Fields, evidence.Field{Key: "endpoint", Value: endpoint})
@@ -126,9 +146,9 @@ func sourceCheck(p *baseline.Posture, sub assess.Subject, source, pattern, fix s
 	var f assess.Finding
 	switch {
 	case source == "":
-		f = found(p, sub, line, fix, detailNoSource)
+		f = withReason(found(p, sub, line, fix, detailNoSource), "missing")
 	case pattern != "" && !globMatch(pattern, source):
-		f = found(p, sub, line, fix, detailSourceMismatch, source, pattern)
+		f = withReason(found(p, sub, line, fix, detailSourceMismatch, source, pattern), "mismatched")
 	default:
 		return nil
 	}

@@ -57,33 +57,27 @@ func scopeMembers(rule scopedRule, p *baseline.Posture, policy assess.RulePolicy
 	for _, result := range results {
 		if !markFinding(objects, index, result) {
 			// A finding without a matching member means the scope is incomplete.
-			objects = append(objects, report.Object{Subject: result.Finding.Subject.ObjectKey("device"), Status: report.StatusIncomplete, Reason: "unmatched_finding"})
+			objects = append(objects, report.Object{Subject: report.FindingObjectKey(result.Finding), Status: report.StatusIncomplete, Reason: "unmatched_finding"})
 		}
 	}
 	return objects
 }
 
 func markFinding(objects []report.Object, index map[string]int, result report.Result) bool {
-	matched := false
-	mark := func(subject string) {
-		i, ok := index[subject]
+	matched := true
+	for _, part := range result.Deviations() {
+		i, ok := index[part.ObjectKey]
 		if !ok {
-			return
+			matched = false
+			continue
 		}
-		matched = true
 		if objects[i].Status == report.StatusIncomplete {
-			return
+			continue
 		}
 		if result.Open() {
 			objects[i].Status = report.StatusFail
 		} else if objects[i].Status != report.StatusFail {
 			objects[i].Status = report.StatusWaived
-		}
-	}
-	mark(result.Finding.Subject.ObjectKey("device"))
-	for _, field := range result.Finding.Fields {
-		if field.Key == "interface" || field.Key == "binding" {
-			mark(report.ObjectKey(field.Key, field.Value))
 		}
 	}
 	return matched

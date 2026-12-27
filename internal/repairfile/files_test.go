@@ -60,3 +60,28 @@ func TestPlanLoadAndDuplicateField(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanPublicationRetry(t *testing.T) {
+	t.Parallel()
+	p := remediate.Plan{Schema: remediate.PlanSchema}
+	body, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Digest = string(evidence.DigestOf(body))
+	dir, state := filepath.Join(t.TempDir(), "review"), t.TempDir()
+	for range 2 {
+		if err := Write(t.Context(), dir, state, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Issued(t.Context(), state, p.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plan.json"), []byte("different"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(t.Context(), dir, state, p); err == nil {
+		t.Fatal("replaced an unrelated review")
+	}
+}

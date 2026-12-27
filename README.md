@@ -1,5 +1,7 @@
 # baseline
 
+[AI 原子巡检与三轮审查](docs/atomic-review.md)说明如何用固定配置逐项定位偏差、区分缺证、复验整改，并给出千台离线验收数据。另见[领域规则迁移](docs/domain-review.md)。
+
 ## Gatework 目录布局 v3
 
 默认根目录为 `~/.gatework`，主配置为 `gatework.yml`，可用绝对路径 `GATEWORK_HOME` 更换整个根目录。首次安装可执行 `netops settings init --environment lab`。已有旧版配置时，先停写并核对未决执行，运行 `netops settings migrate --from-config ~/.gatework --dry-run --json` 预览，单独归档旧目录后再全新初始化。历史只用原工具只读查阅，凭据单独交付，缓存重新采集。

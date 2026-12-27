@@ -35,8 +35,12 @@ func TestPortOutcomesRequirePositiveEvidence(t *testing.T) {
 		}
 		return rows
 	}
-	now := time.Now()
+	now := time.Now().Add(-time.Hour)
 	before := observed(now, baseline.PortFail, cache.SourceCollected, "policy")
+	future := observed(time.Now().Add(time.Hour), baseline.PortPass, cache.SourceCollected, "policy")
+	if got := assess.Compare(before, future); len(got) != 1 || got[0].State != "incomparable" {
+		t.Fatalf("future evidence resolved a finding: %+v", got)
+	}
 	for _, tc := range []struct {
 		port, policy, want string
 		source             cache.Source
