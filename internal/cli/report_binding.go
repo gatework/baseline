@@ -109,25 +109,25 @@ func (b *reportBinding) validate(r *report.Report) error {
 }
 
 func (a *app) scopedReport(ctx context.Context, path string, historical bool) (report.Report, error) {
+	return a.selectedReport(ctx, path, historical, func(device.Device) bool { return true })
+}
+
+func (a *app) selectedReport(ctx context.Context, path string, historical bool, keep func(device.Device) bool) (report.Report, error) {
 	b, err := a.reportBinding(ctx, historical)
 	if err != nil {
 		return report.Report{}, err
 	}
-	r, err := openReport(path, &b)
+	f, err := reportInput(ctx, path)
+	if err != nil {
+		return report.Report{}, runError(err)
+	}
+	defer f.Close()
+	r, err := decodeSelected(ctx, f, reportLimit(f), &b, keep)
 	if err != nil {
 		return report.Report{}, err
 	}
-	// A historical explanation describes the selected rule's coverage.
 	if b.partial && !historical {
 		return report.Report{}, rejectedReport("incomplete_report", errReport)
-	}
-	for _, d := range r.Devices {
-		if err := b.check(d.Device, d.Source.Environment); err != nil {
-			return report.Report{}, err
-		}
-	}
-	if err := b.validate(&r); err != nil {
-		return report.Report{}, err
 	}
 	return r, nil
 }

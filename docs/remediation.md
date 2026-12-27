@@ -8,6 +8,8 @@
 
 ## 生成与审阅
 
+若生成计划后保护证据、建索引或导出中断，用原用户在同一环境运行 `baseline change --plan --resume "$DIGEST" --output "$OUT" --json`。没有导出目标时省略 `--output`。使用完整计划摘要，检查返回的 `publication` 各步骤。此操作仅在本机恢复原计划的发布步骤，不能修改输入、替换计划、重放设备执行或补签审批。
+
 ```sh
 baseline check --environment lab --snapshot "$SNAPSHOT" --json > report.json
 baseline change --plan --environment lab --snapshot "$SNAPSHOT" --report report.json \

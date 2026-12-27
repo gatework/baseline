@@ -26,6 +26,7 @@ import (
 type ServiceLimits = ncboot.ServiceLimits
 
 type networkSource struct {
+	view        workflow.ReadView
 	environment string
 	path        string
 	inventory   *device.Inventory
@@ -35,7 +36,7 @@ type networkSource struct {
 	now         func() time.Time
 }
 
-func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
+func (s *networkSource) Scan(context.Context) (workflow.Scan, error) {
 	devices := s.inventory.All()
 	targets := make([]workflow.Target, 0, len(devices))
 	for _, d := range devices {
@@ -46,7 +47,7 @@ func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
 			return s.readPeer(ctx, d)
 		}})
 	}
-	return targets, nil
+	return workflow.Scan{Targets: targets, Observations: s.observations, WithReadView: s.view}, nil
 }
 
 func (s *networkSource) read(ctx context.Context, d device.Device, mode cache.Mode) (string, report.Source, error) {
@@ -135,16 +136,14 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboo
 		return nil, err
 	}
 	source.inventory, source.observe = configs.Inventory(), configs.Read
+	if mode == cache.ModeOffline {
+		source.view = configs.WithOfflineView
+	}
 	naming, err := c.namingRules()
 	if err != nil {
 		return nil, err
 	}
-	app, err := buildSource(ctx, c, logger, naming, now, source)
-	if err != nil {
-		return nil, err
-	}
-	app.Observations = source.observations
-	return app, nil
+	return buildSource(ctx, c, logger, naming, now, source)
 }
 
 func environmentPort(c Config, env nboot.Env, profile nboot.Environment) ops.Dialer {

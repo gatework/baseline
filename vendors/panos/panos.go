@@ -91,6 +91,7 @@ type extraction struct {
 	users          map[string]int
 	permitted      mgmt.SourceList
 	communities    []string
+	ntpSlots       [2]ntpSlot
 }
 
 func (x *extraction) statement(n *parse.Node) {
@@ -181,23 +182,83 @@ func (x *extraction) service(n *parse.Node, w token.Words) {
 	}
 }
 
-// ntp decodes "ntp-servers primary-ntp-server|secondary-ntp-server ...".
+type ntpSlot struct {
+	server baseline.Server
+	mode   string
+}
+
+// PAN-OS may declare the authentication mode and address in either order.
 func (x *extraction) ntp(n *parse.Node, w token.Words) {
-	p := x.p
-	if w.At(3) == "" || w.At(1) != "primary-ntp-server" && w.At(1) != "secondary-ntp-server" {
-		x.tally.Unrecognized(baseline.FacetNTP, n.Line().Number, "ntp-servers")
+	line := n.Line().Number
+	var slot *ntpSlot
+	switch w.At(1) {
+	case "primary-ntp-server":
+		slot = &x.ntpSlots[0]
+		slot.server.Rank = baseline.RankPrimary
+	case "secondary-ntp-server":
+		slot = &x.ntpSlots[1]
+		slot.server.Rank = baseline.RankSecondary
+	default:
+		x.tally.Unrecognized(baseline.FacetNTP, line, "ntp-servers")
 		return
 	}
 	switch w.At(2) {
 	case "ntp-server-address":
-		rank := baseline.RankPrimary
-		if w.At(1) == "secondary-ntp-server" {
-			rank = baseline.RankSecondary
+		host := w.At(3)
+		if host == "" || len(w) != 4 || slot.server.Host != "" && slot.server.Host != host {
+			x.tally.Unrecognized(baseline.FacetNTP, line, "ntp-server-address")
+			return
 		}
-		p.Time.NTP = append(p.Time.NTP, baseline.Server{Host: w.At(3), Rank: rank, Line: n.Line().Number})
-		p.Time.NTPState = baseline.StateEnabled
+		slot.server.Host, slot.server.Line = host, line
 	case "authentication-type":
-		p.Time.Auth = p.Time.Auth || w.At(3) != "none"
+		mode := w.At(3)
+		if !validNTPMode(w.From(3)) || slot.mode != "" && slot.mode != mode {
+			x.tally.Unrecognized(baseline.FacetNTPAuth, line, "authentication-type")
+			return
+		}
+		slot.mode, slot.server.NTPAuthLine = mode, line
+	default:
+		x.tally.Unrecognized(baseline.FacetNTP, line, "ntp-servers")
+	}
+}
+
+func validNTPMode(w token.Words) bool {
+	switch w.At(0) {
+	case "none", "autokey":
+		return len(w) == 1
+	case "symmetric-key":
+		switch w.At(1) {
+		case "":
+			return len(w) == 1
+		case "key-id":
+			id := w.Int("key-id")
+			return len(w) == 3 && id > 0 && id < 65535
+		case "algorithm":
+			switch w.At(2) {
+			case "md5", "sha1", "sha256", "sha512":
+				return len(w) == 3 || len(w) == 5 && w.At(3) == "authentication-key" && w.At(4) != ""
+			}
+		}
+	}
+	return false
+}
+
+func (x *extraction) finishNTP() {
+	t := &x.p.Time
+	for _, slot := range x.ntpSlots {
+		s := slot.server
+		if s.Host == "" {
+			continue
+		}
+		s.NTPAuth = baseline.StateDisabled
+		if slot.mode != "" && slot.mode != "none" {
+			s.NTPAuth = baseline.StateEnabled
+		}
+		t.NTP = append(t.NTP, s)
+	}
+	if len(t.NTP) > 0 {
+		t.NTPState = baseline.StateEnabled
+		t.Auth = !slices.ContainsFunc(t.NTP, func(s baseline.Server) bool { return !s.NTPAuth.Enabled() })
 	}
 }
 
@@ -287,6 +348,7 @@ func (x *extraction) user(n *parse.Node, w token.Words) {
 
 func (x *extraction) finish() {
 	x.finishSyslog()
+	x.finishNTP()
 	p := x.p
 	for prof, names := range x.order {
 		g := baseline.ServerGroup{Name: prof.name, Protocol: prof.protocol}

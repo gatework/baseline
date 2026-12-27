@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"os"
 	"slices"
 
 	"github.com/gatework/netops/v2/assess"
@@ -21,7 +20,7 @@ import (
 // Archived checks can precede or follow the device array. Filter both against
 // the operator's requested IDs, then validate those IDs against the archive.
 func readRecheckReport(ctx context.Context, path string, sel device.Selector, ids []assess.RuleID, scope *reportBinding) (report.Report, error) {
-	f, err := os.Open(path)
+	f, err := reportInput(ctx, path)
 	if err != nil {
 		return report.Report{}, runError(err)
 	}
@@ -39,7 +38,10 @@ func readReport(path string) (report.Report, error) {
 }
 
 func openReport(path string, b *reportBinding) (report.Report, error) {
-	f, err := os.Open(path)
+	return openReportContext(context.Background(), path, b)
+}
+func openReportContext(ctx context.Context, path string, b *reportBinding) (report.Report, error) {
+	f, err := reportInput(ctx, path)
 	if err != nil {
 		return report.Report{}, runError(err)
 	}
@@ -48,14 +50,28 @@ func openReport(path string, b *reportBinding) (report.Report, error) {
 }
 
 func decodeReport(input io.Reader, b *reportBinding, opts ...jsonv2.Options) (report.Report, error) {
-	var doc struct {
-		Schema        string        `json:"schema"`
-		Operation     string        `json:"operation"`
-		ResultVersion int           `json:"result_version"`
-		Status        string        `json:"status"`
-		Result        report.Report `json:"result"`
+	return decodeLimited(input, reportLimit(input), b, opts...)
+}
+func reportLimit(input io.Reader) int64 {
+	if _, ok := input.(*bundleReader); ok {
+		return bundleLimit
 	}
-	limited := &io.LimitedReader{R: input, N: maxReportBytes + 1}
+	return maxReportBytes
+}
+func decodeLimited(input io.Reader, limit int64, b *reportBinding, opts ...jsonv2.Options) (report.Report, error) {
+	return decodeInto(input, limit, b, new(report.Report), opts...)
+}
+
+func decodeInto(input io.Reader, limit int64, b *reportBinding, result *report.Report, opts ...jsonv2.Options) (report.Report, error) {
+	var doc struct {
+		Schema        string         `json:"schema"`
+		Operation     string         `json:"operation"`
+		ResultVersion int            `json:"result_version"`
+		Status        string         `json:"status"`
+		Result        *report.Report `json:"result"`
+	}
+	doc.Result = result
+	limited := &io.LimitedReader{R: input, N: limit + 1}
 	if err := jsonv2.UnmarshalRead(limited, &doc, opts...); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return report.Report{}, err
@@ -65,7 +81,7 @@ func decodeReport(input io.Reader, b *reportBinding, opts ...jsonv2.Options) (re
 		}
 		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
 	}
-	if limited.N == 0 || !supportedReport(doc.Schema, doc.Operation, doc.ResultVersion, doc.Result.SchemaVersion) || len(doc.Result.Checks) == 0 || (!b.historical && doc.Result.SchemaVersion != report.SchemaVersion) {
+	if doc.Result == nil || limited.N == 0 || !supportedReport(doc.Schema, doc.Operation, doc.ResultVersion, doc.Result.SchemaVersion) || len(doc.Result.Checks) == 0 || (!b.historical && doc.Result.SchemaVersion != report.SchemaVersion) {
 		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
 	}
 	switch doc.Status {
@@ -94,7 +110,57 @@ func decodeReport(input io.Reader, b *reportBinding, opts ...jsonv2.Options) (re
 			}
 		}
 	}
-	return doc.Result, nil
+	return *doc.Result, nil
+}
+
+// All rows contribute to validation, even when the caller selects a rule,
+// excludes a device or discards a waived deviation. Checks may follow devices.
+type reportReferences struct {
+	devices map[string]bool
+	rules   map[assess.RuleID]bool
+}
+
+func newReportReferences() reportReferences {
+	return reportReferences{devices: make(map[string]bool), rules: make(map[assess.RuleID]bool)}
+}
+
+func (r reportReferences) device(id string) error {
+	if id == "" || r.devices[id] {
+		return rejectedReport("invalid_report_device", errReport)
+	}
+	r.devices[id] = true
+	return nil
+}
+
+func (r reportReferences) verify(checks []report.Check) error {
+	for _, c := range checks {
+		delete(r.rules, c.ID)
+	}
+	if len(r.rules) != 0 {
+		return rejectedReport("report_check_missing", errRecheckScope)
+	}
+	return nil
+}
+
+// The report and recheck projections share one strict array reader, but
+// decode different device fields. This keeps historic recheck input compact.
+func deviceRows(ctx context.Context, consume func(*jsontext.Decoder, *[]report.Device) error) *jsonv2.Unmarshalers {
+	return jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, devices *[]report.Device) error {
+		start, err := dec.ReadToken()
+		if err != nil || start.Kind() != '[' {
+			return rejectedReport("invalid_report_schema", errReport)
+		}
+		for dec.PeekKind() != ']' {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := consume(dec, devices); err != nil {
+				return err
+			}
+		}
+		_, err = dec.ReadToken()
+		return err
+	})
 }
 
 func decodeRecheckReport(ctx context.Context, input io.Reader, sel device.Selector, ids []assess.RuleID, scope *reportBinding) (report.Report, error) {
@@ -105,40 +171,32 @@ func decodeRecheckReport(ctx context.Context, input io.Reader, sel device.Select
 	for _, id := range ids {
 		wanted[id] = true
 	}
-	rows := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, devices *[]report.Device) error {
-		start, err := dec.ReadToken()
-		if err != nil {
+	refs := newReportReferences()
+	rows := deviceRows(ctx, func(dec *jsontext.Decoder, devices *[]report.Device) error {
+		var row archivedReviewDevice
+		if err := jsonv2.UnmarshalDecode(dec, &row); err != nil {
 			return err
 		}
-		if start.Kind() != '[' {
-			return rejectedReport("invalid_report_schema", errReport)
+		if err := refs.device(row.Device.ID); err != nil {
+			return err
 		}
-		seen := map[string]bool{}
-		for dec.PeekKind() != ']' {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			var row archivedReviewDevice
-			if err := jsonv2.UnmarshalDecode(dec, &row); err != nil {
-				return err
-			}
-			if row.Device.ID == "" || seen[row.Device.ID] {
-				return rejectedReport("invalid_report_device", errReport)
-			}
-			seen[row.Device.ID] = true
-			selected := sel.Match(row.Device)
-			if err := scope.checkRow(row.Device, row.Source.Environment, selected); err != nil {
-				return err
-			}
-			if selected {
-				*devices = append(*devices, row.review(wanted))
-			}
+		for _, res := range row.Results {
+			refs.rules[res.Finding.Rule] = true
 		}
-		_, err = dec.ReadToken()
-		return err
+		selected := sel.Match(row.Device)
+		if err := scope.checkRow(row.Device, row.Source.Environment, selected); err != nil {
+			return err
+		}
+		if selected {
+			*devices = append(*devices, row.review(wanted))
+		}
+		return nil
 	})
 	out, err := decodeReport(input, scope, jsonv2.WithUnmarshalers(rows))
 	if err != nil {
+		return report.Report{}, err
+	}
+	if err := refs.verify(out.Checks); err != nil {
 		return report.Report{}, err
 	}
 	if err := scope.validate(&out); err != nil {

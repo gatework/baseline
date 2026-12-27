@@ -74,6 +74,12 @@ func (k Key) status(s Sample) evidence.Status {
 	return status
 }
 
+// applies is evaluated only with complete evidence. A disabled agent can
+// retain an unused list of receivers, which must not influence policy.
+func (k Key) applies(p *baseline.Posture) bool {
+	return k.facet != baseline.FacetSNMPTrapHosts || p.SNMP.State.Enabled()
+}
+
 func aaaServers(p *baseline.Posture) []string {
 	var values []string
 	for _, path := range p.ManagementPaths() {
@@ -126,13 +132,14 @@ func (k Key) values(p *baseline.Posture) []string {
 }
 
 // Observed returns effective values for the same settings used for consensus.
-// A key is present only with complete evidence; an empty list denotes absence.
+// A key is present only for applicable settings with complete evidence.
+// An empty list denotes absence.
 // Different values on the same device are preserved for offline explanations.
 func Observed(p *baseline.Posture, c evidence.Coverage) map[assess.RuleID][]string {
 	s := Sample{Posture: p, Coverage: c}
 	values := make(map[assess.RuleID][]string)
 	for _, k := range Keys() {
-		if !k.status(s).Complete() {
+		if !k.status(s).Complete() || !k.applies(p) {
 			continue
 		}
 		values[assess.RuleID(k.Check)] = k.values(p)

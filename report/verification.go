@@ -37,7 +37,7 @@ type Source struct {
 // VerifiedForClosure requires a verified live identity or a pinned snapshot.
 // A configuration import proves what was stored, not a physical session.
 func (s Source) VerifiedForClosure() bool {
-	if s.Status != backup.StatusAvailable || !s.Digest.Valid() || s.Cached || s.Incomplete() || s.CapturedAt.IsZero() {
+	if s.Status != backup.StatusAvailable || !s.Digest.Valid() || s.Cached || s.Incomplete() || s.CapturedAt.IsZero() || s.CapturedAt.After(time.Now()) {
 		return false
 	}
 	switch s.Origin {
@@ -290,6 +290,8 @@ func (d Device) RuleIncomplete(id assess.RuleID) bool {
 		return true
 	}
 	switch id {
+	case "aaa.login_fallback":
+		return d.Coverage.Status(baseline.FacetAAACommandAuthorization) == evidence.StatusPartial
 	case "service.ssh_acl":
 		return d.Coverage.Status(baseline.FacetSSHACLSources) == evidence.StatusPartial
 	case "snmp.community_acl":

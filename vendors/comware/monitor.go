@@ -72,7 +72,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, undo bool) {
 	case undo:
 	case w.Prefix("ntp-service", "source"):
 		if w.At(2) == "" {
-			x.unknown(n, baseline.FacetNTP)
+			x.unknown(n, baseline.FacetNTPSource)
 			return
 		}
 		t.Source, t.SourceLine = w.At(2), n.Line().Number

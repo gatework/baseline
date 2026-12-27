@@ -84,7 +84,7 @@ func outcomeSubjects(d *Device, id assess.RuleID, status Status, results []Resul
 		}
 	}
 	for _, v := range results {
-		name := v.Finding.Subject.ObjectKey("device")
+		name := FindingObjectKey(v.Finding)
 		if name == "device" {
 			continue
 		}

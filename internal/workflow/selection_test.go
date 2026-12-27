@@ -67,15 +67,15 @@ type configOnlySource struct {
 	scans  atomic.Int32
 }
 
-func (src *configOnlySource) Scan(ctx context.Context) ([]workflow.Target, error) {
+func (src *configOnlySource) Scan(ctx context.Context) (workflow.Scan, error) {
 	if src.scans.Add(1) != 1 {
-		return nil, errors.New("unexpected second device listing")
+		return workflow.Scan{}, errors.New("unexpected second device listing")
 	}
-	targets, err := src.fakeSource.Scan(ctx)
-	for i := range targets {
-		targets[i].Device = src.device
+	scan, err := src.fakeSource.Scan(ctx)
+	for i := range scan.Targets {
+		scan.Targets[i].Device = src.device
 	}
-	return targets, err
+	return scan, err
 }
 
 func TestRunnerCheckSelection(t *testing.T) {

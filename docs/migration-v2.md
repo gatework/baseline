@@ -13,7 +13,7 @@
 - 从独立的 `baseline.yml` 或已绑定的共享环境装配。清单、策略、SSH 主机密钥文件按声明位置解析。凭据与设备清单分离。先检查 `baseline settings show --json` 和 `baseline settings validate --json`。
 - `baseline capabilities --json` 与 MCP 的 `baseline.capabilities` 共用策略解析和能力表。MCP 的环境由服务指定。查询固定批次使用原采集上下文，缺失明确返回，禁止静默联网。实时刷新要有对应授权和预算。
 - 命令结果使用 `gatework.operation.v2`。使用 `operation` 和 `result_version` 选解码器，核对 `status`、`issues` 和证据范围。日志、诊断和进度只走 stderr。失败也消费 JSON，勿按终端文案判断。
-- 正式流程只接受 `baseline.check` 或 `baseline.report` 的结果版本 1，当前报告版本 5，最多 32 MiB。拒绝错操作、重复 JSON 键、重复检查项、截断、失败报告及策略试算。旧内层版本 2、3 和 4 仅供历史解释。复查逐台读取并保留不完整标记，整改不接纳部分报告。规则退役、无证据、采集失败与问题消失分别处置。
+- 正式流程只接受 `baseline.check` 或 `baseline.report` 的结果版本 1，当前报告版本 6。单文件最多 32 MiB，较大报告使用 `baseline report --bundle DIR --json`，每片至多 8 MiB，总计至多 512 MiB。读取传目录，保留清单和全部分片。拒绝错操作、重复 JSON 键、重复检查项、截断、失败报告及策略试算。旧内层版本 2、3、4 和 5 仅供历史解释。复查逐台读取并保留不完整标记，整改不接纳部分报告。规则退役、无证据、采集失败与问题消失分别处置。
 
 ### 配置和采集约束
 

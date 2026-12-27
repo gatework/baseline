@@ -78,6 +78,11 @@ func explainDevice(c report.Check, d report.Device, at time.Time) explanation {
 	for _, o := range d.Rules {
 		if o.Rule == c.ID {
 			x.Outcome = o
+			// Some policy parameters require more evidence than the
+			// catalog's minimum, e.g. a complete endpoint identity.
+			for _, dim := range o.Missing {
+				x.Coverage[dim] = d.Coverage.Status(dim)
+			}
 			break
 		}
 	}
@@ -106,6 +111,10 @@ func (x *explanation) applyCoverage(d report.Device) {
 		x.Complete = false
 	}
 	switch x.Check.ID {
+	case "aaa.login_fallback":
+		if d.Coverage.Status(baseline.FacetAAACommandAuthorization) == evidence.StatusPartial {
+			x.Coverage[baseline.FacetAAACommandAuthorization] = evidence.StatusPartial
+		}
 	case "service.ssh_acl", "snmp.community_acl":
 		dim := baseline.FacetSSHACLSources
 		if x.Check.ID == "snmp.community_acl" {
@@ -191,7 +200,7 @@ func (a *app) inspectDevice(cmd *cobra.Command, id assess.RuleID, name, file, po
 	}
 	var rep report.Report
 	if file != "" {
-		rep, err = a.scopedReport(cmd.Context(), file, true)
+		rep, err = a.explanationReport(cmd.Context(), file, sel, name)
 	} else {
 		rep, err = a.inspectFromSource(cmd, id, name, sel)
 	}
@@ -291,7 +300,7 @@ func findDevice(devices []report.Device, sel device.Selector, name string) (*rep
 
 func supportedReport(schema, operation string, resultVersion, version int) bool {
 	return schema == term.OperationSchema && resultVersion == 1 && (operation == "baseline.check" || operation == "baseline.report") &&
-		(version == 2 || version == 3 || version == 4 || version == report.SchemaVersion)
+		(version == 2 || version == 3 || version == 4 || version == 5 || version == report.SchemaVersion)
 }
 
 func renderDeclaration(out io.Writer, c report.Check) {

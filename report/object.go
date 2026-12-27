@@ -33,7 +33,19 @@ func (d Device) ObjectsFor(id assess.RuleID) ([]Object, bool) {
 	if id != "nac.ports" || d.PortAccess == nil {
 		return nil, false
 	}
-	waived := slices.ContainsFunc(d.Results, func(r Result) bool { return r.Finding.Rule == id && !r.Open() })
+	waived := make(map[string]bool)
+	for _, r := range d.Results {
+		if r.Finding.Rule != id {
+			continue
+		}
+		for _, field := range r.Finding.Fields {
+			if field.Key == "interface" {
+				if _, seen := waived[field.Value]; !seen || r.Open() {
+					waived[field.Value] = !r.Open()
+				}
+			}
+		}
+	}
 	ports := d.PortAccess
 	out := make([]Object, 0, len(ports.Ports))
 	for _, port := range ports.Ports {
@@ -48,7 +60,7 @@ func (d Device) ObjectsFor(id assess.RuleID) ([]Object, bool) {
 			}
 		case baseline.PortFail:
 			o.Status = StatusFail
-			if waived {
+			if waived[port.Name] {
 				o.Status = StatusWaived
 			}
 		case baseline.PortInterconnect, baseline.PortExcluded:

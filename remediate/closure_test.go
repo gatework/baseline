@@ -21,6 +21,7 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 	old := rep.Devices[0]
 	old.Source.Environment = "lab"
 	old.Source.BatchID = "previous"
+	old.Source.Snapshot = evidence.DigestString("first")
 	model := models[old.Device.ID]
 	model.SNMP.State = baseline.StateEnabled
 	const id = "snmp.trap_hosts"
@@ -28,9 +29,15 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 	old.Rules = []assess.RuleOutcome{{Rule: id, State: assess.RuleRan}}
 	old.Results = []report.Result{{Finding: assess.Finding{Rule: id, Subject: assess.NewSubject("device", old.Device.Label()).Child("snmp-trap", "servers")}}}
 	tests := map[string]func(*report.Device){
-		"verified":          func(*report.Device) {},
-		"unbound_model":     func(d *report.Device) { d.Source.Digest = evidence.DigestString("other configuration") },
-		"missing_time":      func(d *report.Device) { d.Source.CapturedAt = time.Time{} },
+		"future":        func(d *report.Device) { d.Source.CapturedAt = time.Now().Add(time.Hour) },
+		"verified":      func(*report.Device) {},
+		"unbound_model": func(d *report.Device) { d.Source.Digest = evidence.DigestString("other configuration") },
+		"missing_time":  func(d *report.Device) { d.Source.CapturedAt = time.Time{} },
+		"same_snapshot": func(d *report.Device) {
+			d.Source.Snapshot = old.Source.Snapshot
+			d.Source.Identity = ""
+			d.Source.Origin = cache.SourceStored
+		},
 		"same_batch":        func(d *report.Device) { d.Source.BatchID = old.Source.BatchID },
 		"same_time":         func(d *report.Device) { d.Source.CapturedAt = old.Source.CapturedAt },
 		"loose":             func(d *report.Device) { d.Source.Origin = "" },
@@ -54,6 +61,7 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 			t.Parallel()
 			now := old
 			now.Source.BatchID = "current"
+			now.Source.Snapshot = ""
 			now.Source.CapturedAt = old.Source.CapturedAt.Add(time.Hour)
 			now.Results = nil
 			update(&now)
@@ -64,6 +72,15 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 			}
 			if len(rows) != 1 || rows[0].State != want {
 				t.Fatalf("%+v", rows)
+			}
+			row := rows[0]
+			before, after := row.BeforeEvidence, row.AfterEvidence
+			if row.ObjectKey == "" || before.Snapshot != old.Source.Snapshot || after.Snapshot != now.Source.Snapshot || before.CollectionID != "previous" || after.CollectionID != now.Source.BatchID || before.ObservedAt != old.Source.CapturedAt || after.ObservedAt != now.Source.CapturedAt || after.Identity != now.Source.Identity || after.Origin != now.Source.Origin || before.Environment != "lab" || after.Environment != now.Source.Environment || !before.PolicyDigest.Valid() || after.PolicyDigest != before.PolicyDigest {
+				t.Fatalf("missing evidence: %+v", row)
+			}
+			reasons := map[string]string{"future": "future_evidence", "same_snapshot": "same_snapshot", "same_batch": "same_collection", "unbound_model": "source_model_mismatch", "same_time": "not_newer", "reused": "source_reused", "fallback": "source_fallback"}
+			if reason, ok := reasons[name]; ok && row.Reason != reason {
+				t.Errorf("reason: got %s, want %s", row.Reason, reason)
 			}
 		})
 	}

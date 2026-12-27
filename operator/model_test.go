@@ -62,6 +62,14 @@ func TestModelReplaysOnlySavedCompliance(t *testing.T) {
 	if err := environment.PublishOutcomes(t.Context(), root, "lab", req.Ref.ID, []assess.Observation{row, custom}); err != nil {
 		t.Fatal(err)
 	}
+	opaque, err := exportedRule(custom.Rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := atomicModel(t.Context(), req)
+	if err != nil || len(model.Rows) < 1 || model.Rows[0].Compliance.Rule != opaque {
+		t.Fatal("atomic replay lost private rule identity", err)
+	}
 	for _, bound := range []bool{false, true} {
 		items := Operations()
 		if bound {

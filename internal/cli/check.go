@@ -27,10 +27,10 @@ import (
 
 type checkOptions struct {
 	onlineOptions
-	collect, details      bool
-	format, failOn, excel string
-	limit                 int
-	topics, checks        []string
+	collect, details              bool
+	format, failOn, excel, bundle string
+	limit                         int
+	topics, checks                []string
 }
 
 func (a *app) checkCmd(name string) *cobra.Command {
@@ -41,6 +41,7 @@ func (a *app) checkCmd(name string) *cobra.Command {
 	}
 	if name == "report" {
 		cmd.Short = "生成设备或专项合规报表"
+		cmd.Flags().StringVar(&o.bundle, "bundle", "", "将正式报告按设备分片发布到新目录，返回清单摘要")
 		cmd.Example = "  baseline report --topic snmp --export SNMP合规.xlsx"
 	}
 	o.flags(cmd)
@@ -61,6 +62,8 @@ func (o checkOptions) validate(cmd *cobra.Command) (assess.Severity, error) {
 		return 0, err
 	}
 	switch {
+	case cmd.Flags().Changed("bundle") && (o.bundle == "" || o.excel != "" || o.format != "json" || cmd.Flags().Changed("policy")):
+		return 0, usageError("--bundle 需要新目录和 --json，不能与试算或 Excel 导出同用")
 	case o.format != "table" && o.format != "json" && o.format != "matrix":
 		return 0, usageError(errFormat, o.format)
 	case o.limit < 0:
@@ -85,6 +88,12 @@ type checkResult struct {
 	Collection *bootstrap.Collection `json:"collection,omitempty"`
 	Evidence   backup.Observations   `json:"evidence"`
 	Summary    report.Summary        `json:"summary"`
+}
+
+// ResultLimitAction gives local callers an offline export route without
+// replaying collection flags, selectors, private arguments or paths.
+func (r checkResult) ResultLimitAction() map[string]any {
+	return map[string]any{"kind": "operator_cli", "command": "baseline report", "flags": []string{"--offline", "--json", "--bundle"}, "requires": "pinned_configuration"}
 }
 
 func (a *app) check(cmd *cobra.Command, o checkOptions) error {
@@ -117,6 +126,36 @@ func (a *app) check(cmd *cobra.Command, o checkOptions) error {
 	if err := a.publishCheck(cmd, o, &r); err != nil {
 		return a.committedFailure(cmd, r, err)
 	}
+	if err := a.writeCheck(cmd, o, r); err != nil {
+		return err
+	}
+	switch {
+	case r.partial():
+		return errIncomplete
+	case threshold != assess.SeverityUnset && r.Highest() >= threshold:
+		return errFindings
+	}
+	return nil
+}
+
+func (r checkResult) partial() bool {
+	return r.Incomplete() > 0 || r.Summary.Checks.Errors > 0 || r.Summary.Checks.MissingEvidence > 0 || r.Source.Available < r.Source.Selected
+}
+
+func (a *app) writeCheck(cmd *cobra.Command, o checkOptions, r checkResult) error {
+	if o.bundle != "" {
+		state := "ok"
+		if r.partial() {
+			state = "partial"
+		} else if r.Summary.OpenFindings > 0 {
+			state = "findings"
+		}
+		receipt, err := publishBundle(cmd.Context(), o.bundle, r.Report, state)
+		if err != nil {
+			return a.committedFailure(cmd, r, runError(err))
+		}
+		return writeResult(cmd, receipt)
+	}
 	targets := make([]receipt, 0, len(r.Devices))
 	for _, d := range r.Devices {
 		targets = append(targets, receipt{d.Device, d.Vendor, d.Source, d.Error})
@@ -125,15 +164,7 @@ func (a *app) check(cmd *cobra.Command, o checkOptions) error {
 		return err
 	}
 	if !a.json {
-		if err := r.render(cmd, o); err != nil {
-			return err
-		}
-	}
-	switch {
-	case r.Incomplete() > 0 || r.Summary.Checks.Errors > 0 || r.Summary.Checks.MissingEvidence > 0 || r.Source.Available < r.Source.Selected:
-		return errIncomplete
-	case threshold != assess.SeverityUnset && r.Highest() >= threshold:
-		return errFindings
+		return r.render(cmd, o)
 	}
 	return nil
 }
@@ -186,10 +217,6 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 		return result, fmt.Errorf("%w：%w", errRuntime, err)
 	}
 	targets := selection.Devices()
-	var included []device.Device
-	if !sel.Empty() {
-		included = targets
-	}
 	var events batch.Events[report.Device]
 	if progress != nil {
 		events = progress.checkEvents(len(targets))
@@ -220,7 +247,7 @@ func (a *app) runCheck(cmd *cobra.Command, o checkOptions, sel device.Selector, 
 	if a.trialDigest.Valid() {
 		result.PolicyBasis, result.PolicyDigest = policyTrial, a.trialDigest
 	}
-	result.Evidence, err = app.Observations(cmd.Context(), included, result.Devices)
+	result.Evidence, err = selection.Observations(cmd.Context(), result.Devices)
 	result.Source = result.Evidence.Counts
 	return result, err
 }
@@ -277,7 +304,7 @@ func (a *app) publishCheck(cmd *cobra.Command, o checkOptions, r *checkResult) e
 	}
 	r.Summary = r.Report.Summary()
 	linked := exporting(cmd.Context())
-	if o.excel != "" || linked != nil || cmd.Name() == "report" && o.collect {
+	if o.bundle != "" || o.excel != "" || linked != nil || cmd.Name() == "report" && o.collect {
 		if err := a.protectReport(cmd.Context(), &r.Report); err != nil {
 			if r.Collection != nil {
 				r.Collection.Export = "hold_failed"

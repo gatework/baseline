@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/spf13/cobra"
 
@@ -26,8 +26,15 @@ import (
 func (a *app) repairRecheck() *cobra.Command {
 	var path string
 	var opt checkOptions
+	var output receiptOptions
 	cmd := &cobra.Command{Use: "recheck", Short: shortRecheck, Args: cobra.NoArgs}
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if err := output.validate(cmd, a.json); err != nil {
+			return err
+		}
+		if output.read != "" {
+			return output.page(cmd)
+		}
 		if path == "" {
 			return usageError(errRecheckReport)
 		}
@@ -51,26 +58,16 @@ func (a *app) repairRecheck() *cobra.Command {
 			return workflow.ErrNoTargets
 		}
 		saved.Devices = slices.DeleteFunc(saved.Devices, func(d report.Device) bool { return len(d.Results) == 0 })
-		rows, err := a.recheckRows(cmd, opt, saved)
-		if err != nil {
+		sink := newReceiptSink(len(saved.Devices))
+		defer sink.close()
+		if err := a.recheckRows(cmd, opt, saved, sink); err != nil {
 			return err
 		}
-		if a.json {
-			if err := writeResult(cmd, rows); err != nil {
-				return err
-			}
-		} else {
-			for _, r := range rows {
-				fmt.Fprintln(cmd.OutOrStdout(), term.SingleLine(r.Device), term.SingleLine(string(r.Rule)), term.SingleLine(r.Subject.String()), term.SingleLine(r.Port), term.SingleLine(r.Deviation), term.SingleLine(r.Endpoint), r.State, r.Reason)
-			}
-		}
-		if binding.partial || slices.ContainsFunc(rows, func(r remediate.RecheckReceipt) bool { return r.State != "still_open" && r.State != "config_resolved" }) {
-			return errIncomplete
-		}
-		if slices.ContainsFunc(rows, func(r remediate.RecheckReceipt) bool { return r.State == "still_open" }) {
-			return errFindings
-		}
-		return nil
+		sink.summary.Partial = binding.partial || a.partialLive
+		return a.deliverReceipts(cmd, sink, output.bundle)
+	}
+	if !a.env.linked && a.env.OperatorEnvironment == "" {
+		output.bind(cmd)
 	}
 	opt.flags(cmd)
 	cmd.Flags().BoolVar(&opt.collect, "collect", false, flagRecheckCollect)
@@ -79,22 +76,35 @@ func (a *app) repairRecheck() *cobra.Command {
 	return cmd
 }
 
-func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Report) ([]remediate.RecheckReceipt, error) {
+func printRecheck(w io.Writer, rows []remediate.RecheckReceipt) error {
+	for _, r := range rows {
+		if _, err := fmt.Fprintf(w, "%s %s %s %s %s %s %s %s %s %s 原有=%d 未结=%d 豁免=%d\n",
+			term.SingleLine(r.Device), term.SingleLine(string(r.Rule)), term.SingleLine(r.Subject.String()), term.SingleLine(r.ObjectKey),
+			term.SingleLine(r.Port), term.SingleLine(r.Binding), term.SingleLine(r.Deviation), term.SingleLine(r.Endpoint), r.State, r.Reason,
+			r.PriorCount, r.OpenCount, r.WaivedCount); err != nil {
+			return runError(err)
+		}
+	}
+
+	return nil
+}
+
+func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Report, sink *receiptSink) error {
 	if len(saved.Devices) == 0 {
-		return []remediate.RecheckReceipt{}, nil
+		return nil
 	}
 	ctx := cmd.Context()
 	ids, declared, err := a.recheckRules(ctx, saved)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	byID := make(map[string]int, len(saved.Devices))
-	rows := make([][]remediate.RecheckReceipt, len(saved.Devices))
+
 	var addresses []string
 	reviewed := map[string]bool{}
 	for i, d := range saved.Devices {
 		if _, duplicate := byID[d.Device.ID]; duplicate {
-			return nil, errors.New(errReport)
+			return errors.New(errReport)
 		}
 		byID[d.Device.ID] = i
 		if d.Device.Mgmt.IsValid() && slices.ContainsFunc(d.Results, func(r report.Result) bool { return slices.Contains(ids, r.Finding.Rule) }) {
@@ -102,7 +112,7 @@ func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Rep
 			reviewed[cache.DeviceKey(d.Device, d.Device.Labels["view"])] = true
 		}
 	}
-	var mu sync.Mutex
+
 	accept := func(now report.Device, p *baseline.Posture, checks []report.Check) error {
 		i, ok := byID[now.Device.ID]
 		if !ok {
@@ -112,30 +122,29 @@ func (a *app) recheckRows(cmd *cobra.Command, opt checkOptions, saved report.Rep
 		if err != nil {
 			return err
 		}
-		mu.Lock()
-		rows[i] = receipts
-		mu.Unlock()
-		return nil
+		return sink.put(ctx, i, receipts)
 	}
 	if len(addresses) > 0 && len(ids) > 0 {
 		if opt.collect || a.read.Live {
 			cmd.SetContext(collection.WithTargetGuard(ctx, reviewedTargets(reviewed)))
 		}
 		if err := a.reviewDevices(cmd, opt, addresses, ids, accept); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	out := []remediate.RecheckReceipt{}
 	for i, d := range saved.Devices {
-		if rows[i] == nil {
-			rows[i], err = remediate.RecheckContext(ctx, d, report.Device{}, nil, saved.Checks, declared)
-			if err != nil {
-				return nil, err
-			}
+		if sink.written(i) {
+			continue
 		}
-		out = append(out, rows[i]...)
+		rows, err := remediate.RecheckContext(ctx, d, report.Device{}, nil, saved.Checks, declared)
+		if err != nil {
+			return err
+		}
+		if err := sink.put(ctx, i, rows); err != nil {
+			return err
+		}
 	}
-	return out, nil
+	return nil
 }
 
 func (a *app) reviewDevices(cmd *cobra.Command, opt checkOptions, addresses []string, ids []assess.RuleID, accept func(report.Device, *baseline.Posture, []report.Check) error) error {

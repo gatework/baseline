@@ -30,6 +30,10 @@ func TestChangeModeValidationPrecedesSettingsAndState(t *testing.T) {
 		{[]string{"apply", id, "--confirm", id}, "位置参数"},
 		{[]string{"verify", attempt}, "位置参数"},
 		{[]string{"--plan=false"}, "--plan"},
+		{[]string{"--plan", "--resume="}, "--resume"},
+		{[]string{"--plan", "--resume", attempt}, "--resume"},
+		{[]string{"--plan", "--resume", id, "--select", "id=site"}, "--select"},
+		{[]string{"--show", id, "--resume", id}, "--resume"},
 		{[]string{"--show="}, "--show"},
 		{[]string{"--show", "--plan"}, "--show"},
 		{[]string{"--show", "-o"}, "--show"},
@@ -131,6 +135,28 @@ func TestReviewedRemediation(t *testing.T) {
 	}
 	if code := invoke("change", "--show", doc.Result.Digest, "--json"); code != 0 || doc.Result.Snapshot == "" || doc.Result.Environment != "fixture" || doc.Result.SSHPort != 22 {
 		t.Fatal("private snapshot-bound plan unavailable", code, errOut.String())
+	}
+	var resumed struct {
+		Result struct {
+			Digest, Readiness string
+			Publication       struct {
+				Stage                                  string
+				Completed, Issued, Exported, Resumable bool
+			}
+		}
+	}
+	retry := func(dest string) int {
+		code := invoke("change", "--plan", "--resume", doc.Result.Digest, "--output", dest, "--json")
+		if err := json.Unmarshal(out.Bytes(), &resumed); err != nil || resumed.Result.Digest != doc.Result.Digest || resumed.Result.Readiness != "review_only" {
+			t.Fatalf("resume changed plan: %d %s %s %v", code, out.String(), errOut.String(), err)
+		}
+		return code
+	}
+	if code := retry(saved); code == 0 || resumed.Result.Publication.Stage != "export" || !resumed.Result.Publication.Resumable || !resumed.Result.Publication.Issued || !strings.Contains(out.String(), "plan_publication_incomplete") {
+		t.Fatalf("failed export unavailable: %d %s %s", code, out.String(), errOut.String())
+	}
+	if code := retry(dir); code != 0 || !resumed.Result.Publication.Completed || !resumed.Result.Publication.Exported || resumed.Result.Publication.Resumable {
+		t.Fatalf("resume failed: %d %s %s", code, out.String(), errOut.String())
 	}
 	// A settings-selected fixed snapshot must go through the same source
 	// resolution as the explicit flag, including when no report is supplied.

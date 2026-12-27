@@ -119,14 +119,11 @@ func (a *app) statusEvidence(ctx context.Context, c bootstrap.Config, sel device
 }
 
 func selectedObservations(ctx context.Context, app *bootstrap.App, sel device.Selector) (backup.Observations, error) {
-	devices, err := app.Runner.Devices(ctx, sel)
+	selection, err := app.Runner.Select(ctx, sel)
 	if err != nil {
 		return backup.Observations{}, fmt.Errorf("%w：%w", errRuntime, err)
 	}
-	if devices == nil {
-		devices = []device.Device{}
-	}
-	return app.Observations(ctx, devices, nil)
+	return selection.Observations(ctx, nil)
 }
 
 func writeStatus(out io.Writer, status backup.Observations) error {

@@ -14,8 +14,9 @@ import (
 // SnapshotObservations verifies exactly the configurations that baseline would audit.
 func SnapshotObservations(ctx context.Context, set *snapshot.Set, selected []device.Device) (backup.Observations, error) {
 	src := source.NewPinnedSet(set, ncboot.CleanConfig)
-	if _, err := src.Scan(ctx); err != nil {
+	scan, err := src.Scan(ctx)
+	if err != nil {
 		return backup.Observations{}, err
 	}
-	return src.Observations(ctx, selected, nil)
+	return scan.Observations(ctx, selected, nil)
 }

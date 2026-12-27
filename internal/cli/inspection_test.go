@@ -108,6 +108,32 @@ func TestExplainSavedReportMasksSecrets(t *testing.T) {
 	}
 }
 
+func TestExplainPolicyEvidence(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const text = "hostname LAB-SW\nlogging host 192.0.2.1\nlogging source-interface\naaa new-model\naaa authentication login default local\naaa authorization commands 15 default group\n"
+	if err := os.WriteFile(filepath.Join(dir, "LAB-SW-192.0.2.1.txt"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(dir, "policy.yml")
+	if err := os.WriteFile(policy, []byte("layers: [{name: site, checks: {logging.hosts: {params: {endpoints: ['192.0.2.1']}}}}]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for id, dim := range map[string]evidence.Dimension{"logging.hosts": baseline.FacetLoggingSource, "aaa.login_fallback": baseline.FacetAAACommandAuthorization} {
+		code, out, errs := runStreams(t, "--no-settings", "explain", id, fixtureBackup, dir, "--policy", policy, "--device", "LAB-SW", "--json")
+		var doc struct {
+			Result struct {
+				Complete bool
+				Coverage map[evidence.Dimension]evidence.Status
+				Issues   []evidence.Issue
+			}
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || code != cli.ExitIncomplete || doc.Result.Complete || doc.Result.Coverage[dim] != evidence.StatusPartial || len(doc.Result.Issues) != 1 {
+			t.Errorf("%s: err=%v code=%d stderr=%s result=%+v", id, err, code, errs, doc.Result)
+		}
+	}
+}
+
 func TestExplainSavedWiredInterface(t *testing.T) {
 	t.Parallel()
 	const hostname = "LAB1-SW01"

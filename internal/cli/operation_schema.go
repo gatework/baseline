@@ -3,18 +3,16 @@ package cli
 import (
 	"encoding/json"
 	"strings"
-	"time"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/deploy"
 	"github.com/gatework/baseline/remediate"
 	"github.com/gatework/baseline/report"
-	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/cli/cachecmd"
 	"github.com/gatework/netops/v2/cli/settings"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	op "github.com/gatework/netops/v2/operator"
-	"github.com/gatework/netops/v2/store/archive"
 	"github.com/gatework/netops/v2/store/backup"
 	"github.com/gatework/netops/v2/store/snapshot"
 )
@@ -155,17 +153,7 @@ func storageSchema(id string) map[string]any {
 }
 
 func sharedCacheSchema() map[string]any {
-	return op.ResultSchemaFor[struct {
-		Environment string `json:"environment"`
-		Devices     []struct {
-			ConfigurationAttempt *cache.Status `json:"configuration_attempt,omitempty"`
-			Configuration        *archive.Head `json:"configuration,omitempty"`
-			Device               string        `json:"device"`
-			Answers              int           `json:"answers"`
-			Recorded             time.Time     `json:"recorded_at,omitzero"`
-			Attempt              *cache.Status `json:"attempt,omitempty"`
-		} `json:"devices"`
-	}]()
+	return op.ResultSchemaFor[cachecmd.StatusResult]()
 }
 
 func controlSchema(id string) map[string]any {

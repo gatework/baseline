@@ -12,7 +12,7 @@ import (
 )
 
 // OperatorCommands returns a fresh command tree for operation discovery.
-func OperatorCommands() *cobra.Command { return (&app{}).root() }
+func OperatorCommands() *cobra.Command { return (&app{env: Env{linked: true}}).root() }
 
 // RunOperation executes a validated linked invocation with caller-owned output.
 func RunOperation(ctx context.Context, args []string, out, errOut io.Writer) int {
@@ -26,5 +26,5 @@ func RunOperatorEnvironment(ctx context.Context, environment string, args []stri
 	if environ["GATEWORK_HOME"] != "" && environ["GATEWORK_ENVIRONMENT"] == "" {
 		environ["GATEWORK_ENVIRONMENT"] = ncli.InvocationEnvironment(OperatorCommands, args, environment)
 	}
-	return Run(ctx, args, Env{OperatorEnvironment: environment, Stdout: out, Stderr: errOut, Environ: environ, Home: home})
+	return Run(ctx, args, Env{linked: true, OperatorEnvironment: environment, Stdout: out, Stderr: errOut, Environ: environ, Home: home})
 }

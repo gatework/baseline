@@ -63,7 +63,9 @@ func TestIncompleteEvidence(t *testing.T) {
 	}{
 		{"ios", "ntp server vrf management", baseline.FacetNTP},
 		{"ios", "ntp server 192.0.2.1 key", baseline.FacetNTP},
-		{"ios", "ntp source", baseline.FacetNTP},
+		{"ios", "ntp source", baseline.FacetNTPSource},
+		{"nxos", "ntp source-interface", baseline.FacetNTPSource},
+		{"comware", "ntp-service source", baseline.FacetNTPSource},
 		{"nxos", "ntp server 192.0.2.1\nntp server", baseline.FacetNTP},
 		{"nxos", "ntp server 192.0.2.1 use-vrf", baseline.FacetNTP},
 		{"nxos", "logging server 192.0.2.1 port abc", baseline.FacetLogging},
@@ -82,6 +84,9 @@ func TestIncompleteEvidence(t *testing.T) {
 		ex := decode(t, tc.vendor, tc.command)
 		if ex.Coverage.Status(tc.facet) != evidence.StatusPartial || len(ex.Issues) == 0 {
 			t.Errorf("%s: %q should be partial", tc.vendor, tc.command)
+		}
+		if tc.facet == baseline.FacetNTPSource && !ex.Coverage.Complete(baseline.FacetNTP) {
+			t.Errorf("%s: missing global source invalidated host evidence", tc.vendor)
 		}
 		if len(ex.Posture.Logging.Hosts) != 0 || len(ex.Posture.Time.NTP) > 1 {
 			t.Errorf("%s: malformed endpoint retained", tc.vendor)

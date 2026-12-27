@@ -24,7 +24,7 @@ import (
 
 type fakeSource map[string]string
 
-func (f fakeSource) Scan(context.Context) ([]workflow.Target, error) {
+func (f fakeSource) Scan(context.Context) (workflow.Scan, error) {
 	out := make([]workflow.Target, 0, len(f))
 	for name, text := range f {
 		d := device.Device{ID: name, Name: name, Mgmt: netip.AddrFrom4([4]byte{192, 0, 2, byte(len(out) + 1)})}
@@ -37,7 +37,7 @@ func (f fakeSource) Scan(context.Context) ([]workflow.Target, error) {
 			return text, src, nil
 		}})
 	}
-	return out, nil
+	return workflow.Scan{Targets: out}, nil
 }
 
 type readError struct{}
@@ -47,10 +47,10 @@ func (readError) SourceReason() string { return "missing" }
 
 type failedSource struct{ fakeSource }
 
-func (f failedSource) Scan(ctx context.Context) ([]workflow.Target, error) {
+func (f failedSource) Scan(ctx context.Context) (workflow.Scan, error) {
 	ts, err := f.fakeSource.Scan(ctx)
-	for i := range ts {
-		ts[i].Read = func(context.Context) (string, report.Source, error) {
+	for i := range ts.Targets {
+		ts.Targets[i].Read = func(context.Context) (string, report.Source, error) {
 			return "", report.Source{Status: backup.StatusMissing}, fmt.Errorf("read snapshot: %w", readError{})
 		}
 	}

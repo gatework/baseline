@@ -18,9 +18,9 @@ import (
 	"github.com/gatework/baseline/vendors"
 )
 
-func modelOperation(s scope) op.Operation {
+func modelOperation(s scope, decode func(context.Context, replay.Request) (replay.Page[baselineRow], error)) op.Operation {
 	return replay.Model("baseline", "按批次读取一台设备的 NAC、接口、认证绑定、管理服务、配置覆盖及已保存的合规结论。不重跑当前策略。",
-		s.environment, s.bound, []string{"nac", "interfaces", "bindings", "services", "coverage", "compliance"}, baselineModel)
+		s.environment, s.bound, []string{"nac", "interfaces", "bindings", "services", "coverage", "compliance"}, decode)
 }
 
 // The wire types whitelist facts that can be shared without serializing the
@@ -78,6 +78,14 @@ type serviceFact struct {
 }
 
 func baselineModel(ctx context.Context, req replay.Request) (replay.Page[baselineRow], error) {
+	return projectModel(ctx, req, PublicRule)
+}
+
+func atomicModel(ctx context.Context, req replay.Request) (replay.Page[baselineRow], error) {
+	return projectModel(ctx, req, exportedRule)
+}
+
+func projectModel(ctx context.Context, req replay.Request, name func(string) (string, error)) (replay.Page[baselineRow], error) {
 	var page replay.Page[baselineRow]
 	if err := ctx.Err(); err != nil {
 		return page, err
@@ -98,7 +106,7 @@ func baselineModel(ctx context.Context, req replay.Request) (replay.Page[baselin
 		return page, nil
 	}
 	if req.Table == "compliance" {
-		return savedCompliance(ctx, req, base)
+		return savedCompliance(ctx, req, base, name)
 	}
 	ex, vendor, gap := extractConfiguration(ctx, req.Member.Device, raw)
 	if err := ctx.Err(); err != nil {

@@ -37,11 +37,12 @@ func loginRemote(in Input) []assess.Finding {
 	for _, m := range p.ManagementPaths() {
 		switch {
 		case !m.Found:
-			out = append(out, found(p, device(p).Child("aaa", m.Name), 0, fixAAA, detailNoManagementSet, m.Name))
+			out = append(out, withReason(found(p, device(p).Child("aaa", m.Name), 0, fixAAA, detailNoManagementSet, m.Name), "missing_method_set"))
 		case !m.Set.Login.Remote():
-			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailLoginLocal, m.Set.Login))
+			out = append(out, withReason(found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailLoginLocal, m.Set.Login), "not_remote"))
 		case in.Params.Text("protocol") != "" && m.Set.Login[0].Protocol != in.Params.Text("protocol"):
-			out = append(out, found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailLoginProtocol, m.Set.Login, in.Params.Text("protocol")))
+			f := found(p, device(p).Child("aaa", m.Name), m.Set.Line, fixAAA, detailLoginProtocol, m.Set.Login, in.Params.Text("protocol"))
+			out = append(out, withReason(f, "protocol_mismatch"))
 		}
 	}
 	return out
@@ -152,42 +153,25 @@ func aaaServers(_ context.Context, in Input) ([]assess.Finding, error) {
 func serverRank(in Input) []assess.Finding {
 	p := in.Model
 	var out []assess.Finding
-	for _, g := range p.AAA.Groups {
-		for _, fn := range []string{"authentication", "authorization", "accounting"} {
-			var primary, secondary bool
-			for _, s := range g.Servers {
-				if s.Function != fn {
-					continue
-				}
-				primary = primary || s.Rank == baseline.RankPrimary
-				secondary = secondary || s.Rank == baseline.RankSecondary
-			}
-			if secondary && !primary {
-				f := found(p, device(p).Child("aaa-group", g.Name), g.Line, fixAAA, detailNoPrimary, g.Name, fn)
-				f.Fields = []evidence.Field{{Key: "function", Value: fn}}
-				out = append(out, f)
-			}
+	visitRanks(p, func(g baseline.ServerGroup, fn string, path assess.Subject, primary, secondary bool) {
+		if secondary && !primary {
+			f := found(p, device(p).Child("aaa-group", g.Name), g.Line, fixAAA, detailNoPrimary, g.Name, fn)
+			f.Fields = []evidence.Field{{Key: "function", Value: fn}, memberField(path)}
+			out = append(out, f)
 		}
-	}
+	})
 	return out
 }
 
 func serverKey(in Input) []assess.Finding {
 	p := in.Model
 	var out []assess.Finding
-	for _, m := range p.ManagementPaths() {
-		if !m.Found {
-			continue
+	visitAuthServers(p, func(name string, s baseline.Server, path assess.Subject) {
+		if !s.Keyed {
+			f := found(p, device(p).Child("aaa", name), s.Line, fixAAA, detailNoKey, s.Host)
+			f.Fields = []evidence.Field{{Key: "deviation", Value: "server_key." + s.Host}, memberField(path)}
+			out = append(out, f)
 		}
-		seen := make(map[baseline.Server]bool)
-		for _, s := range p.AAA.Servers(m.Set.Login, "authentication") {
-			if !s.Keyed && !seen[s] {
-				seen[s] = true
-				f := found(p, device(p).Child("aaa", m.Name), s.Line, fixAAA, detailNoKey, s.Host)
-				f.Fields = []evidence.Field{{Key: "deviation", Value: "server_key." + s.Host}}
-				out = append(out, f)
-			}
-		}
-	}
+	})
 	return out
 }

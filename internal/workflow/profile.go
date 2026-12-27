@@ -47,7 +47,11 @@ func (r *Runner) engine(profiles profileCache, p assess.Policy) (*assess.Engine[
 	if v := profiles[key]; v != nil {
 		return v, nil
 	}
-	engine, err := assess.NewEngine(r.catalog, p, assess.Options{Logger: r.o.Logger})
+	catalog, err := r.profileCatalog(p)
+	if err != nil {
+		return nil, err
+	}
+	engine, err := assess.NewEngine(catalog, p, assess.Options{Logger: r.o.Logger})
 	if err != nil {
 		return nil, err
 	}
@@ -60,4 +64,34 @@ func (r *Runner) engine(profiles profileCache, p assess.Policy) (*assess.Engine[
 	}
 	profiles[key] = engine
 	return engine, nil
+}
+
+// profileCatalog binds conditional evidence before the engine checks
+// coverage. Keep the shared catalog immutable across devices and runs.
+func (r *Runner) profileCatalog(p assess.Policy) (*assess.Catalog[*baseline.Posture], error) {
+	var rules []assess.Rule[*baseline.Posture]
+	i := -1
+	for rule := range r.catalog.Rules() {
+		i++
+		conditional, ok := rule.(interface {
+			AdditionalEvidence(policy assess.RulePolicy) []evidence.Dimension
+		})
+		if !ok {
+			continue
+		}
+		m := rule.Meta()
+		extra := conditional.AdditionalEvidence(p.Rules[m.ID])
+		if len(extra) == 0 {
+			continue
+		}
+		if rules == nil {
+			rules = slices.Collect(r.catalog.Rules())
+		}
+		m.Requires = slices.Concat(m.Requires, extra)
+		rules[i] = assess.NewRule(m, rule.Evaluate)
+	}
+	if rules == nil {
+		return r.catalog, nil
+	}
+	return assess.NewCatalog(rules...)
 }

@@ -64,6 +64,7 @@ const (
 	detailNoPrimary       = "方案 %s 的 %s 只有备服务器，没有主服务器"
 	detailNoKey           = "服务器 %s 未配置共享密钥"
 	detailDisabled        = "%s 未启用"
+	detailNTPAuthSlot     = "NTP 服务器 %s 未启用认证"
 	detailNoSource        = "未指定源接口"
 	detailSourceMismatch  = "源接口 %s 不符合 %s"
 	detailTimezoneUnset   = "未配置时区"

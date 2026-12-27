@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -20,73 +21,114 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
+type topologyScan struct {
+	index        linkIndex
+	mu           sync.Mutex
+	seen, needed map[string]bool
+	pending      []*Extracted
+}
+
+// Compute interface claims outside the lock. Only the shared endpoint
+// map and peer readiness depend on the order in which devices finish.
+func (s *topologyScan) record(x Extracted, i int) {
+	local := linkIndex{names: s.index.names, ends: make(map[endpoint]description)}
+	var peers map[string]bool
+	if i >= 0 {
+		peers = make(map[string]bool)
+	}
+	local.observe(x, peers)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, desc := range local.ends {
+		if _, duplicate := s.index.ends[key]; duplicate {
+			desc = description{}
+		}
+		s.index.ends[key] = desc
+	}
+	if i < 0 {
+		return
+	}
+	s.seen[x.Device.ID] = true
+	for id := range peers {
+		if !s.seen[id] {
+			s.needed[id] = true
+			s.pending[i] = &x
+		}
+	}
+	if s.pending[i] == nil {
+		s.index.resolve(x.Extraction.Posture)
+	}
+}
+
+func (s *topologyScan) archivedPeers(all []Target) []Target {
+	var peers []Target
+	for _, t := range all {
+		if s.needed[t.Device.ID] && !s.seen[t.Device.ID] && t.Source.Status == backup.StatusAvailable && t.ReadArchived != nil {
+			t.Read = t.ReadArchived
+			peers = append(peers, t)
+		}
+	}
+	return peers
+}
+
 // checkTargets evaluates a configuration as soon as its named peers are known.
 // Only devices still awaiting reciprocal evidence retain their parsed configuration.
 func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, events batch.Events[report.Device], evaluate func(context.Context, int, Extracted) report.Device) ([]report.Device, error) {
-	index := newLinkIndex(all)
-	var mu sync.Mutex
-	seen := make(map[string]bool)
-	needed := make(map[string]bool)
-	pending := make([]*Extracted, len(selected))
+	scan := topologyScan{index: newLinkIndex(all), seen: make(map[string]bool), needed: make(map[string]bool), pending: make([]*Extracted, len(selected))}
 	readEvents, deferred := pendingEvents(events)
 	results, err := runTargets(ctx, selected, r.o, readEvents, func(ctx context.Context, i int) report.Device {
 		x := r.extract(ctx, selected[i])
-		peers := make(map[string]bool)
-		mu.Lock()
-		index.observe(x, peers)
-		seen[x.Device.ID] = true
-		for id := range peers {
-			if !seen[id] {
-				needed[id] = true
-				pending[i] = &x
-			}
-		}
-		if pending[i] == nil {
-			index.resolve(x.Extraction.Posture)
-		}
-		mu.Unlock()
-		if pending[i] != nil {
+		scan.record(x, i)
+		if scan.pending[i] != nil {
 			return report.Device{}
 		}
 		return evaluate(ctx, i, x)
 	}, func(i int, code string) report.Device {
+		scan.pending[i] = nil
 		return evaluate(ctx, i, r.unavailable(selected[i], code))
 	})
-	if err == nil {
-		var peers []Target
-		for _, t := range all {
-			if needed[t.Device.ID] && !seen[t.Device.ID] && t.Source.Status == backup.StatusAvailable && t.ReadArchived != nil {
-				t.Read = t.ReadArchived
-				peers = append(peers, t)
-			}
-		}
-		if len(peers) != 0 {
-			_, err = runTargets(ctx, peers, r.o, batch.Events[struct{}]{}, func(ctx context.Context, i int) struct{} {
-				x := r.extract(ctx, peers[i])
-				mu.Lock()
-				index.observe(x, nil)
-				mu.Unlock()
-				return struct{}{}
-			}, func(int, string) struct{} { return struct{}{} })
+	if peers := scan.archivedPeers(all); err == nil && len(peers) > 0 {
+		_, err = runTargets(ctx, peers, r.o, batch.Events[struct{}]{}, func(ctx context.Context, i int) struct{} {
+			scan.record(r.extract(ctx, peers[i]), -1)
+			return struct{}{}
+		}, func(int, string) struct{} { return struct{}{} })
+	}
+	var waiting []Target
+	var positions []int
+	for i, x := range scan.pending {
+		if x != nil {
+			waiting = append(waiting, selected[i])
+			positions = append(positions, i)
 		}
 	}
-	for i, x := range pending {
-		if x == nil {
-			continue
-		}
-		pending[i] = nil
-		if ctx.Err() != nil {
-			results[i] = evaluate(ctx, i, r.unavailable(selected[i], CodeCancelled))
-		} else {
-			index.resolve(x.Extraction.Posture)
-			results[i] = evaluate(ctx, i, *x)
-		}
-		if res, ok := deferred[x.Device.ID]; ok {
-			res.Value = results[i]
+	if len(waiting) == 0 {
+		return results, err
+	}
+	// The index is immutable now. Resolve independent pending devices under
+	// the same cancellation and panic boundary as the first wave.
+	var finish batch.Events[report.Device]
+	if events.Finished != nil {
+		finish.Finished = func(res batch.Result[report.Device]) {
+			first := deferred[res.Device.ID]
+			res.Started = first.Started
+			res.Duration += first.Duration
 			events.Finished(res)
 		}
 	}
-	return results, err
+	rows, finishErr := runTargets(ctx, waiting, r.o, finish, func(ctx context.Context, j int) report.Device {
+		i := positions[j]
+		x := scan.pending[i]
+		scan.pending[i] = nil
+		scan.index.resolve(x.Extraction.Posture)
+		return evaluate(ctx, i, *x)
+	}, func(j int, code string) report.Device {
+		i := positions[j]
+		return evaluate(ctx, i, r.unavailable(selected[i], code))
+	})
+	for j, i := range positions {
+		results[i] = rows[j]
+	}
+	return results, errors.Join(err, finishErr)
 }
 
 // pendingEvents holds finish events for devices awaiting peer evidence until
@@ -96,13 +138,10 @@ func pendingEvents(events batch.Events[report.Device]) (batch.Events[report.Devi
 		return events, nil
 	}
 	deferred := make(map[string]batch.Result[report.Device])
-	var mu sync.Mutex
 	notify := events.Finished
 	events.Finished = func(result batch.Result[report.Device]) {
 		if result.State == batch.StateSucceeded && result.Value.Device.ID == "" {
-			mu.Lock()
 			deferred[result.Device.ID] = result
-			mu.Unlock()
 			return
 		}
 		notify(result)

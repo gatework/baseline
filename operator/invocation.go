@@ -134,6 +134,9 @@ func (c *invocation) inputs(ctx context.Context, args fields) error {
 			return errors.New("invalid artifact name")
 		}
 		kind := artifact.FileOnly
+		if key == "report" {
+			kind = artifact.FileOrDirectory
+		}
 		if key == "file" && (strings.HasPrefix(c.id, "cache.import") || c.id == "change.show_file" || c.id == "change.export") {
 			kind = artifact.DirectoryOnly
 		}

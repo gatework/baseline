@@ -61,7 +61,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 		t.NTP = append(t.NTP, s)
 	case w.Prefix("ntp", "source-interface"), w.Prefix("ntp", "source"):
 		if w.At(2) == "" {
-			x.unknown(n, baseline.FacetNTP)
+			x.unknown(n, baseline.FacetNTPSource)
 			return
 		}
 		t.Source, t.SourceLine = w.At(2), n.Line().Number
