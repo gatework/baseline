@@ -6,13 +6,13 @@ import (
 	"slices"
 	"strings"
 
-	netdevice "github.com/gatework/netops/device"
+	netdevice "github.com/gatework/netops/v2/device"
 
-	"github.com/gatework/netops/assess"
-	textrule "github.com/gatework/netops/baseline"
-	"github.com/gatework/netops/drift"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	textrule "github.com/gatework/netops/v2/baseline"
+	"github.com/gatework/netops/v2/drift"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 )

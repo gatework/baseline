@@ -1,11 +1,12 @@
 package vendors
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/vendors/alteon"
@@ -43,8 +44,32 @@ type Registry struct {
 	aliases map[string]string
 }
 
+// ValidateAliases rejects ambiguous case variants and unknown extractors
+// before a configuration is used for acquisition or replay. An explicit
+// alias may still override a built-in mapping.
+func ValidateAliases(aliases map[string]string) error {
+	if len(aliases) == 0 {
+		return nil
+	}
+	reg := New(nil)
+	seen := make(map[string]bool, len(aliases))
+	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
+		key := strings.ToLower(alias)
+		switch {
+		case key == "" || strings.TrimSpace(key) != key:
+			return fmt.Errorf("vendors: empty or padded alias")
+		case seen[key]:
+			return fmt.Errorf("vendors: duplicate case-insensitive alias %q", alias)
+		case reg.byName[aliases[alias]] == nil:
+			return fmt.Errorf("vendors: alias %q names an unknown extractor", alias)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 // New returns a registry of every built-in extractor. aliases add to or
-// override DefaultAliases.
+// override DefaultAliases. Use ValidateAliases for operator-provided maps.
 func New(aliases map[string]string) *Registry {
 	r := &Registry{byName: map[string]baseline.Extractor{}, aliases: DefaultAliases()}
 	for _, x := range []baseline.Extractor{
@@ -52,8 +77,8 @@ func New(aliases map[string]string) *Registry {
 	} {
 		r.byName[x.Vendor()] = x
 	}
-	for k, v := range aliases {
-		r.aliases[strings.ToLower(k)] = v
+	for _, k := range slices.Sorted(maps.Keys(aliases)) {
+		r.aliases[strings.ToLower(k)] = aliases[k]
 	}
 	return r
 }

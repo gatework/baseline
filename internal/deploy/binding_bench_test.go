@@ -3,7 +3,7 @@ package deploy
 import (
 	"testing"
 
-	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/v2/change"
 )
 
 func BenchmarkCredentialRefs(b *testing.B) {

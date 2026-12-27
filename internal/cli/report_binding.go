@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/remediate"
 	"github.com/gatework/baseline/report"
@@ -21,6 +21,7 @@ type reportBinding struct {
 	environment string
 	members     *device.Inventory
 	historical  bool
+	partial     bool
 	unknown     bool
 }
 
@@ -104,13 +105,17 @@ func (b *reportBinding) validate(r *report.Report) error {
 }
 
 func (a *app) scopedReport(ctx context.Context, path string, historical bool) (report.Report, error) {
-	r, err := readReport(path)
-	if err != nil {
-		return report.Report{}, err
-	}
 	b, err := a.reportBinding(ctx, historical)
 	if err != nil {
 		return report.Report{}, err
+	}
+	r, err := openReport(path, &b)
+	if err != nil {
+		return report.Report{}, err
+	}
+	// A historical explanation describes the selected rule's coverage.
+	if b.partial && !historical {
+		return report.Report{}, rejectedReport("incomplete_report", errReport)
 	}
 	for _, d := range r.Devices {
 		if err := b.check(d.Device, d.Source.Environment); err != nil {

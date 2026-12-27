@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline/report"
 )
@@ -23,7 +23,7 @@ func writeOverview(ctx context.Context, s *sheet, rep report.Report) error {
 				open++
 			}
 		}
-		row := append(deviceCells(d), h.Status(), s.rate(h), h.Passed, h.Failed, h.Waived, h.Unsupported, h.Disabled, h.Errors,
+		row := append(deviceCells(d), h.Status(), s.rate(h), h.Passed, h.Failed, h.Waived, h.Unsupported, h.NotApplicable, h.Disabled, h.Errors,
 			h.MissingEvidence, h.PartialFailures, open, len(d.Results)-open, d.Error, d.FailureReason(), strings.Join(d.ExpiredWaivers, ", "), strings.Join(d.Layers, ", "))
 		if err := s.appendRow(ctx, row); err != nil {
 			return err
@@ -37,7 +37,7 @@ func writeSummary(ctx context.Context, s *sheet, rep report.Report) error {
 		counts, check := summary.Counts, summary.Check
 		score := report.Health{Passed: counts[report.StatusPass], Failed: counts[report.StatusFail]}
 		row := []any{report.Topic(check.ID), string(check.ID), check.Title, string(check.Category), check.Severity.String(),
-			len(rep.Devices), score.Passed, score.Failed, counts[report.StatusWaived], counts[report.StatusUnsupported] + counts[report.StatusNotApplicable] + counts[report.StatusIncomplete],
+			len(rep.Devices), score.Passed, score.Failed, counts[report.StatusWaived], counts[report.StatusUnsupported], counts[report.StatusNotApplicable],
 			counts[report.StatusDisabled], counts[report.StatusError], counts[report.StatusIncomplete], summary.PartialFailures, s.rate(score)}
 		if err := s.appendRow(ctx, row); err != nil {
 			return err

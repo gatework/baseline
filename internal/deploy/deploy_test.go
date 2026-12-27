@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/store"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/remediate"
@@ -40,13 +43,29 @@ func (d *testDevice) PreflightStages(_ context.Context, batches [][]change.Comma
 	return nil
 }
 func (d *testDevice) Config(context.Context) (string, error) { return d.config, nil }
-func (d *testDevice) Save(context.Context) error {
+func fakeProcedure() evidence.Digest                         { return evidence.DigestString("baseline/test/save/v1") }
+func (d *testDevice) CheckSave(ctx context.Context, digest evidence.Digest) error {
+	if digest != fakeProcedure() {
+		return errors.New("changed save procedure")
+	}
+	return ctx.Err()
+}
+func (d *testDevice) SaveReviewed(ctx context.Context, digest evidence.Digest, beforeSend func(context.Context) error) (ops.SaveReceipt, error) {
+	if err := d.CheckSave(ctx, digest); err != nil {
+		return ops.SaveReceipt{}, err
+	}
+	if err := beforeSend(ctx); err != nil {
+		return ops.SaveReceipt{}, err
+	}
+	return d.Save(ctx)
+}
+func (d *testDevice) Save(context.Context) (ops.SaveReceipt, error) {
 	d.saves++
 	if d.failSave {
-		return errors.New("save unconfirmed")
+		return ops.SaveReceipt{Attempted: true, Sent: true, Uncertain: true}, errors.New("save unconfirmed")
 	}
 	d.saved = true
-	return nil
+	return ops.SaveReceipt{Attempted: true, Sent: true, Confirmed: true}, nil
 }
 func (d *testDevice) Apply(_ context.Context, lines []change.Command) (Ack, error) {
 	d.writes++
@@ -58,11 +77,11 @@ func (d *testDevice) Apply(_ context.Context, lines []change.Command) (Ack, erro
 	return Ack{Accepted: len(lines), Committed: d.commits}, nil
 }
 func testPlan() remediate.Plan {
-	p := remediate.Plan{Schema: remediate.PlanSchema}
+	p := remediate.Plan{Schema: remediate.PlanSchema, SavePolicy: 1}
 	for _, ip := range []string{"192.0.2.11", "192.0.2.12"} {
 		d := device.Device{ID: ip, Name: "switch", Mgmt: netip.MustParseAddr(ip), Vendor: "h3c"}
 		a := remediate.Action{Qualification: "synthetic", Rules: []assess.RuleID{"ntp.servers"}, Status: remediate.Ready, Subject: "device:switch", Stages: []remediate.Stage{{Name: "add_targets", ConfigTargets: []string{"192.0.2.200 port=123"}, Commands: change.Commands("ntp-service unicast-server 192.0.2.200"), Verify: "ntp_sync", Rollback: change.Commands("undo ntp-service unicast-server 192.0.2.200")}}}
-		p.Devices = append(p.Devices, remediate.DevicePlan{Device: d, Vendor: "comware", SourceDigest: evidence.DigestString("before"), PolicyDigest: evidence.DigestString("policy"), Actions: []remediate.Action{a}})
+		p.Devices = append(p.Devices, remediate.DevicePlan{Device: d, Vendor: "comware", SourceOrigin: cache.SourceCollected, SourceIdentity: cache.IdentityMatched, CapturedAt: time.Unix(100, 0), SaveProcedure: fakeProcedure(), SourceDigest: evidence.DigestString("before"), PolicyDigest: evidence.DigestString("policy"), Actions: []remediate.Action{a}})
 		p.Waves = append(p.Waves, []string{ip})
 	}
 	return seal(p)

@@ -7,13 +7,13 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/rollout"
-	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/rollout"
+	"github.com/gatework/netops/v2/store"
 
 	"github.com/gatework/baseline/remediate"
 )
@@ -50,8 +50,8 @@ type batchDialer struct {
 	devices map[string]*stageSession
 }
 
-func (b *batchDialer) CanConnect(_ context.Context, d device.Device) bool {
-	return b.open.Authorize(d) == nil
+func (b *batchDialer) CheckCredentials(_ context.Context, d device.Device) error {
+	return b.open.Authorize(d)
 }
 func (b *batchDialer) Open(ctx context.Context, d device.Device, fn func(context.Context, ops.Session) error) (error, error) {
 	// Bound total lease use below the one-hour netops lease TTL.
@@ -95,6 +95,12 @@ func (b *batchDialer) addPlans(ctx context.Context, p remediate.Plan, opt Option
 		if err != nil {
 			return err
 		}
+		if req.Save {
+			if req.SaveProcedures == nil {
+				req.SaveProcedures = make(map[string]evidence.Digest)
+			}
+			req.SaveProcedures[d.Device.ID] = d.SaveProcedure
+		}
 		req.Plans = append(req.Plans, target)
 	}
 	return nil
@@ -119,7 +125,7 @@ func (s *stageSession) executionPlan(ctx context.Context) (*change.Plan[model], 
 	if err != nil {
 		return nil, err
 	}
-	return codec.NewPlan(change.Meta{ID: s.plan, Created: time.Now().UTC()}, s.d.Device, model{Digest: base}, op)
+	return codec.NewPlan(change.Meta{ID: s.plan, Author: s.opt.Actor, Ticket: s.opt.Ticket, Created: time.Now().UTC()}, s.d.Device, model{Digest: base}, op)
 }
 
 func (b *batchDialer) waves(p remediate.Plan, opt Options, plans []*change.Plan[model]) ([]rollout.Wave, error) {

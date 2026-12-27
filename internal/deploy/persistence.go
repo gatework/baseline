@@ -4,13 +4,35 @@ import (
 	"context"
 	"errors"
 
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/store"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store"
 )
 
-// Save runs after netops verifies the native change. A save-only attempt has
+func (s *stageSession) CheckSave(ctx context.Context, digest evidence.Digest) error {
+	if !digest.Valid() || s.d.SaveProcedure != digest {
+		return failure.New(failure.CodeDrifted, "deploy: save review")
+	}
+	return s.native.CheckSave(ctx, digest)
+}
+
+// SaveReviewed runs after netops verifies the native change. A save-only attempt has
 // already issued its one journaled command and verified persistence in read.
-func (s *stageSession) Save(ctx context.Context) error {
+func (s *stageSession) SaveReviewed(ctx context.Context, digest evidence.Digest, beforeSend func(context.Context) error) (ops.SaveReceipt, error) {
+	if err := s.CheckSave(ctx, digest); err != nil {
+		return s.saveReceipt, err
+	}
+	if err := beforeSend(ctx); err != nil {
+		return s.saveReceipt, err
+	}
+	err := s.persist(ctx)
+	receipt := s.saveReceipt
+	receipt.StartupVerified = s.receipt.Persisted
+	return receipt, err
+}
+
+func (s *stageSession) persist(ctx context.Context) error {
 	if s.opt.VerifyOnly {
 		return s.stop("read-only attempt cannot persist")
 	}
@@ -46,6 +68,9 @@ func (s *stageSession) saveRunning(ctx context.Context) error {
 		return s.unconfirmed("running configuration changed before save")
 	}
 	if s.committed {
+		// The acknowledged native commit is itself the persistence
+		// command. Never issue an extra save on this platform.
+		s.saveReceipt = ops.SaveReceipt{Attempted: true, Sent: true, Confirmed: true}
 		return nil
 	}
 	if err := s.probe(ctx, "save_owned", nil); err != nil {
@@ -60,7 +85,8 @@ func (s *stageSession) saveRunning(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.native.Save(ctx); err != nil {
+	s.saveReceipt, err = ops.ConfirmSave(ctx, s.native, s.d.SaveProcedure)
+	if err != nil || !s.saveReceipt.Sent || !s.saveReceipt.Confirmed || s.saveReceipt.Uncertain {
 		return s.unconfirmed("persistence unconfirmed")
 	}
 	r.SaveAcknowledged = true

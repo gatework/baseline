@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -22,18 +22,18 @@ func (x *extraction) nac(n *parse.Node, w token.Words, undo bool) {
 	nac := &x.p.NAC
 	switch {
 	case len(w) == 1 && w.At(0) == "dot1x":
-		nac.Dot1x, nac.Dot1xLine, nac.Line = !undo, n.Line.Number, n.Line.Number
+		nac.Dot1x, nac.Dot1xLine, nac.Line = !undo, n.Line().Number, n.Line().Number
 		if nac.Method == "" {
 			nac.Method = "chap"
 		}
 	case len(w) == 1 && w.At(0) == "mac-authentication":
-		nac.MACAuth, nac.Line = !undo, n.Line.Number
+		nac.MACAuth, nac.Line = !undo, n.Line().Number
 	case w.Prefix("dot1x", "mandatory-domain"), w.Prefix("mac-authentication", "domain"):
 		method := nacMethod(w)
 		if undo {
 			delete(x.globalDomains, method)
 		} else if domain := w.At(2); domain != "" {
-			x.globalDomains[method] = baseline.NACDomain{Method: method, Binding: "global", Domain: domain, Line: n.Line.Number}
+			x.globalDomains[method] = baseline.NACDomain{Method: method, Binding: "global", Domain: domain, Line: n.Line().Number}
 		} else {
 			x.unknown(n, baseline.FacetNAC)
 		}
@@ -54,7 +54,7 @@ func nacMethod(w token.Words) string {
 // iface decodes one declared interface. A subinterface has independent L3 semantics.
 func (x *extraction) iface(n *parse.Node, w token.Words) {
 	name := strings.Join(w.From(1), "")
-	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number, Control: baseline.ControlAuto}
+	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line().Number, Control: baseline.ControlAuto}
 	switch i.Kind {
 	case baseline.InterfacePhysical, baseline.InterfaceAggregate:
 		i.Mode = baseline.PortAccess
@@ -67,8 +67,8 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 	}
 	var domains [2]baseline.NACDomain
 	var securityMode *parse.Node
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		undo := cw.At(0) == "undo"
 		if undo {
 			cw = cw.From(1)
@@ -102,7 +102,7 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 }
 
 func (x *extraction) portAuth(i *baseline.Interface, domains *[2]baseline.NACDomain, c *parse.Node, w token.Words, undo bool) bool {
-	line := c.Line.Number
+	line := c.Line().Number
 	switch {
 	case len(w) == 1 && w.At(0) == "dot1x":
 		i.Dot1x, i.Dot1xLine = !undo, line
@@ -148,8 +148,8 @@ func (x *extraction) securityMode(i *baseline.Interface, c *parse.Node) {
 	if c == nil {
 		return
 	}
-	w := token.Split(c.Text)
-	i.Dot1xLine, i.MACAuthLine, i.ControlLine = c.Line.Number, c.Line.Number, c.Line.Number
+	w := token.Split(c.Text())
+	i.Dot1xLine, i.MACAuthLine, i.ControlLine = c.Line().Number, c.Line().Number, c.Line().Number
 	if w.At(0) == "undo" {
 		return
 	}
@@ -176,9 +176,9 @@ func (x *extraction) securityMode(i *baseline.Interface, c *parse.Node) {
 func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.Words, undo bool) {
 	switch {
 	case w.Prefix("shutdown"):
-		i.Shutdown, i.ShutdownLine = !undo, c.Line.Number
+		i.Shutdown, i.ShutdownLine = !undo, c.Line().Number
 	case w.Prefix("description"):
-		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line.Number
+		i.Description, i.DescriptionLine = strings.Join(w.From(1), " "), c.Line().Number
 		if undo {
 			i.Description = ""
 		}
@@ -194,12 +194,12 @@ func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.W
 			x.unknown(c, baseline.FacetInterface)
 		}
 	case w.Prefix("port", "access", "vlan"):
-		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line.Number
+		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line().Number
 		if undo {
 			i.AccessVLAN = 0
 		}
 	case w.Prefix("port", "link-aggregation", "group"):
-		i.MemberLine, i.Member, i.Aggregate = c.Line.Number, !undo, ""
+		i.MemberLine, i.Member, i.Aggregate = c.Line().Number, !undo, ""
 		if !undo {
 			if w.Int("group") > 0 {
 				i.Aggregate = "Bridge-Aggregation" + w.At(3)
@@ -215,8 +215,8 @@ func (x *extraction) portSetting(i *baseline.Interface, c *parse.Node, w token.W
 }
 
 func (x *extraction) irfPort(n *parse.Node) {
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
+	for c := range n.Children() {
+		w := token.Split(c.Text())
 		undo := w.At(0) == "undo"
 		if undo {
 			w = w.From(1)
@@ -235,7 +235,7 @@ func (x *extraction) irfPort(n *parse.Node) {
 		if undo {
 			delete(x.irfPorts, profiles.Interfaces().Key(name))
 		} else {
-			x.irfPorts[profiles.Interfaces().Key(name)] = c.Line.Number
+			x.irfPorts[profiles.Interfaces().Key(name)] = c.Line().Number
 		}
 	}
 }
@@ -303,31 +303,31 @@ func (x *extraction) acl(n *parse.Node, w token.Words) {
 		}
 	}
 	rules := 0
-	for _, c := range n.Children {
-		if strings.HasPrefix(c.Text, "rule ") {
+	for c := range n.Children() {
+		if strings.HasPrefix(c.Text(), "rule ") {
 			rules++
 		}
 	}
-	a := baseline.ACL{Line: n.Line.Number, Rules: rules}
+	a := baseline.ACL{Line: n.Line().Number, Rules: rules}
 	if basicIPv4ACL(w) {
 		var bad *parse.Node
 		a.Sources, bad = mgmt.SourceSet(n, true)
 		if bad != nil {
-			a.SourceUnknownLine = bad.Line.Number
+			a.SourceUnknownLine = bad.Line().Number
 			x.unknown(bad, baseline.FacetACLSources)
 		}
 	} else {
-		a.SourceUnknownLine = n.Line.Number
+		a.SourceUnknownLine = n.Line().Number
 	}
 	// Multiple sections for one number or alias cannot be bound to a single reviewed definition.
 	for _, k := range keys {
 		if old, ok := x.p.ACLs[k]; ok {
 			for alias, entry := range x.p.ACLs {
 				if entry.Line == old.Line {
-					x.p.ACLs[alias] = uncertainACL(entry, n.Line.Number)
+					x.p.ACLs[alias] = uncertainACL(entry, n.Line().Number)
 				}
 			}
-			a = uncertainACL(a, n.Line.Number)
+			a = uncertainACL(a, n.Line().Number)
 			x.unknown(n, baseline.FacetACLSources)
 		}
 	}

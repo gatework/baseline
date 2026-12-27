@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline/internal/repairvendor"
 	"github.com/gatework/baseline/remediate"

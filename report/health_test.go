@@ -3,8 +3,8 @@ package report_test
 import (
 	"testing"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -47,7 +47,7 @@ func TestHealthMissingEvidenceAndOtherDialects(t *testing.T) {
 		checks = append(checks, report.Check{ID: id})
 	}
 	h := d.Health(checks)
-	if h.Unsupported != 3 || h.MissingEvidence != 1 || h.Status() != report.HealthIncomplete {
+	if h.Unsupported != 2 || h.MissingEvidence != 1 || h.Status() != report.HealthIncomplete {
 		t.Fatalf("health %+v", h)
 	}
 	if h := d.Health(checks[:1]); h.MissingEvidence != 0 || h.Status() != report.HealthUnassessed {

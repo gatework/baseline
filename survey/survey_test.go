@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/policy"
@@ -278,5 +278,71 @@ func TestRegionalTemplateIgnoresUnsupportedRegions(t *testing.T) {
 	body, err := build(t, rows, 1).Draft()
 	if err != nil || !strings.Contains(string(body), "${region}") {
 		t.Fatalf("unsupported region suppressed a valid template: %s, %v", body, err)
+	}
+	delete(rows[2].Device.Labels, "region")
+	body, err = build(t, rows, 1).Draft()
+	if err != nil || strings.Contains(string(body), "${region}") {
+		t.Fatalf("generated unresolvable template for an unlabeled device: %s, %v", body, err)
+	}
+}
+
+func TestDraftScopeRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, literal := range []string{"DC West", "A,site=B", "A\tB", "zone,"} {
+		for _, row := range []survey.Sample{
+			sample("one", "", literal, []string{"192.0.2.1"}, ""),
+			sample("one", literal, "", []string{"192.0.2.1"}, ""),
+		} {
+			rows := []survey.Sample{row, sample("two", "", "", []string{"192.0.2.2"}, "")}
+			if _, err := build(t, rows, 1).Draft(); err == nil {
+				t.Errorf("accepted ambiguous selector literal %q", literal)
+			}
+		}
+	}
+	rows := []survey.Sample{
+		sample("one", "", "dc=west", []string{"192.0.2.1"}, ""),
+		sample("two", "", "dc-west", []string{"192.0.2.2"}, ""),
+	}
+	body, err := build(t, rows, 1).Draft()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Decode(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		r, err := p.Resolve(row.Device, time.Time{}, []assess.RuleID{"ntp.servers"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		servers, ok := r.Policy.Rules["ntp.servers"].Params["servers"].([]any)
+		if !ok || len(servers) != 1 || servers[0] != row.Posture.Time.NTP[0].Host {
+			t.Errorf("%s resolved to %+v", row.Device.Site, servers)
+		}
+	}
+}
+
+func TestDraftLiteralPolicyReferences(t *testing.T) {
+	t.Parallel()
+	row := sample("one", "east", "", nil, "${label.site}")
+	if _, err := build(t, []survey.Sample{row}, 1).Draft(); err == nil {
+		t.Error("treated observed data as a policy variable")
+	}
+}
+
+func TestMonitoringSurveyUsesSpecificCoverage(t *testing.T) {
+	t.Parallel()
+	rows := []survey.Sample{sample("one", "", "", nil, ""), sample("two", "", "", nil, "")}
+	for _, dim := range []evidence.Dimension{baseline.FacetLoggingSource, baseline.FacetNTPSource, baseline.FacetSNMPTrapHosts} {
+		rows[0].Coverage = rows[0].Coverage.With(dim, evidence.StatusUnsupported)
+		rows[1].Coverage = rows[1].Coverage.With(dim, evidence.StatusPartial)
+	}
+	s := build(t, rows, 1)
+	for _, check := range []string{"logging.source", "ntp.source", "snmp.trap_hosts"} {
+		d, ok := s.Lookup(check, "global")
+		if !ok || d.Eligible != 1 || d.Unsupported != 1 || d.Unknown != 1 || d.Absent != 0 || d.Reached {
+			t.Errorf("%s: %+v", check, d)
+		}
 	}
 }

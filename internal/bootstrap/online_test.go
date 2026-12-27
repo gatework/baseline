@@ -10,8 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/device"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/collection"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store/archive"
 )
+
+func observed(text string) archive.ReadResult {
+	return archive.ReadResult{Text: text, ObservedAt: time.Now().UTC(), Identity: cache.IdentityMatched, CollectionID: "session"}
+}
 
 func TestCollectAndReplayPartialBatch(t *testing.T) {
 	dir := t.TempDir()
@@ -33,15 +41,15 @@ devices:
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, result, err := collect(t.Context(), c, sel, time.Now(), CollectionEvents{}, func(_ context.Context, d device.Device) (string, error) {
+	app, result, err := collect(t.Context(), c, sel, time.Now(), CollectionEvents{}, func(_ context.Context, d device.Device) (archive.ReadResult, error) {
 		switch d.Name {
 		case "sw1":
-			return string(body), nil
+			return observed(string(body)), nil
 		case "sw2":
-			return "partial data", errors.New("failed")
+			return observed("partial data"), errors.New("failed")
 		default:
 			t.Errorf("unselected device %s", d.Name)
-			return "", errors.New("unselected")
+			return archive.ReadResult{}, errors.New("unselected")
 		}
 	})
 	if err != nil || len(result.Failed) != 1 {
@@ -96,15 +104,15 @@ func TestCollectionFailureAndCancellationKeepLastBatch(t *testing.T) {
 	var first string
 	for _, outcome := range []string{"complete", "failed", "cancelled"} {
 		ctx, cancel := context.WithCancel(t.Context())
-		_, result, err := collect(ctx, cfg, device.Selector{}, at, CollectionEvents{}, func(context.Context, device.Device) (string, error) {
+		_, result, err := collect(ctx, cfg, device.Selector{}, at, CollectionEvents{}, func(context.Context, device.Device) (archive.ReadResult, error) {
 			switch outcome {
 			case "complete":
-				return "sysname sw", nil
+				return observed("sysname sw"), nil
 			case "cancelled":
 				cancel()
-				return "", ctx.Err()
+				return archive.ReadResult{}, ctx.Err()
 			default:
-				return "", errors.New("no reply")
+				return archive.ReadResult{}, errors.New("no reply")
 			}
 		})
 		cancel()
@@ -131,7 +139,10 @@ func TestConfigReuseRetainsObservationTimeAndRetriesFailedTargets(t *testing.T) 
 	}
 	now := time.Now()
 	n := 0
-	read := func(context.Context, device.Device) (string, error) { n++; return "sysname sw", nil }
+	read := func(context.Context, device.Device) (archive.ReadResult, error) {
+		n++
+		return observed("sysname sw"), nil
+	}
 	_, first, err := collect(t.Context(), c, device.Selector{}, now, CollectionEvents{}, read)
 	if err != nil {
 		t.Fatal(err)
@@ -159,15 +170,95 @@ func TestCollectionChecksEffectivePolicyBeforeBatch(t *testing.T) {
 		"layers: []\ntext_rules: [{dialect: h3c, rules: [{id: unsafe, title: unsafe, forbid: [abc]}]}]",
 	} {
 		c.Policy.Inline = []byte(doc)
-		_, result, err := collect(t.Context(), c, device.Selector{}, time.Now(), CollectionEvents{Batch: func(string, int) { t.Error("created a batch before validation") }}, func(context.Context, device.Device) (string, error) {
+		_, result, err := collect(t.Context(), c, device.Selector{}, time.Now(), CollectionEvents{Batch: func(string, int) { t.Error("created a batch before validation") }}, func(context.Context, device.Device) (archive.ReadResult, error) {
 			t.Error("dialed with invalid policy")
-			return "", errors.New("unexpected read")
+			return archive.ReadResult{}, errors.New("unexpected read")
 		})
 		if err == nil || result.Path != "" {
 			t.Fatalf("invalid policy accepted %v", err)
 		}
 		if _, err := os.Stat(c.BackupDir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("created backup directory %v", err)
+		}
+	}
+}
+
+func TestManagedCollectionUsesOneInventoryAndNoCredentialsForVerifiedReuse(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root := t.TempDir()
+	env := nboot.Env{App: Name, Home: root, Environ: map[string]string{"EXPECT_RECORD": "invalid"}}
+	profile := nboot.Environment{Name: "lab", Inventory: filepath.Join(root, "devices.yml"), CacheDir: filepath.Join(root, "cache"), EnvFile: filepath.Join(root, "absent.env"), ConfigTTL: time.Hour}
+	if err := os.WriteFile(profile.Inventory, []byte("devices: [{id: sw, name: LAB1-SW01, mgmt: 192.0.2.1, platform: h3c, labels: {view: mgmt}}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Environment: "lab", Inventory: profile.Inventory, BackupDir: filepath.Join(root, "batches"), MaxAge: time.Hour, Workers: 1}
+	configs, err := collection.OpenConfigurationsWithOptions(ctx, env, profile, environmentPort(cfg, env, profile), collection.RequireIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := configs.Inventory().All()[0]
+	a, err := archive.Open(filepath.Join(profile.CacheDir, "configurations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := observed("sysname LAB1-SW01")
+	if _, err := a.ObserveSession(ctx, d, "mgmt", cache.ModeLive, time.Hour, func(context.Context) (archive.ReadResult, error) { return r, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(profile.Inventory); err != nil {
+		t.Fatal(err)
+	}
+	sel, err := device.ParseSelector("site=LAB1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, result, err := collectManaged(ctx, cfg, configs, sel, time.Now(), CollectionEvents{})
+	if err != nil || len(result.Receipts) != 1 {
+		t.Fatalf("batch: %+v, %v", result, err)
+	}
+	got := result.Receipts[0]
+	if got.SessionIdentity != cache.IdentityMatched || got.Source != cache.SourceReused || got.CollectionID != r.CollectionID || !got.Finished.Equal(r.ObservedAt) || got.Identity.Site != "LAB1" || got.Identity.Labels["view"] != "mgmt" || configs.Inventory().All()[0].Site != "" {
+		t.Fatalf("identity or projection drift: %+v", got)
+	}
+}
+
+func TestFailureDoesNotPublishOrRenewEarlierConfiguration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	cfg := Config{Inventory: filepath.Join(dir, "devices.yml"), BackupDir: dir, Workers: 1}
+	if err := os.WriteFile(cfg.Inventory, []byte("devices: [{name: sw, mgmt: 192.0.2.1, platform: h3c}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	attempts := 0
+	read := func(context.Context, device.Device) (archive.ReadResult, error) {
+		attempts++
+		r := observed("sysname sw")
+		if attempts == 2 {
+			r.Identity = cache.IdentityMismatch
+		}
+		return r, nil
+	}
+	for i := range 3 {
+		if i == 2 {
+			cfg.MaxAge = time.Hour
+		}
+		_, batch, err := collect(ctx, cfg, device.Selector{}, at.Add(time.Duration(i)*time.Minute), CollectionEvents{}, read)
+		if err != nil || len(batch.Receipts) != 1 {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+		row := batch.Receipts[0]
+		if i == 1 {
+			if batch.Latest != "" || row.SessionIdentity != cache.IdentityMismatch || len(batch.Failed) != 1 {
+				t.Fatalf("mismatched session was not rejected: %+v", row)
+			}
+			if _, err := os.Stat(filepath.Join(batch.Path, row.File)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("mismatched session retained bytes: %v", err)
+			}
+		} else if row.Source != cache.SourceCollected || attempts != i+1 {
+			t.Fatalf("unexpected reuse after failed batch: %+v", row)
 		}
 	}
 }

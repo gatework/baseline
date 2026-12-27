@@ -54,13 +54,13 @@ Comware 无线绑定需要合法的 VLAN 和无冲突的 AP、组及射频声明
 
 ## 操作清单
 
-`operator.OperationsForEnvironment` 中的 42 项按 HTTP 权限分组。表中省略 `baseline.` 前缀，可见范围由服务和调用身份共同决定。
+`operator.OperationsForEnvironment` 声明 42 项。网关仅发布其中的 41 项。正式导入由本机 CLI 完成，其余操作按 HTTP 权限分组。表中省略 `baseline.` 前缀，可见范围由服务和调用身份共同决定。
 
 | 权限 | 操作 |
 | --- | --- |
 | `read` | `collections`、`members`、`cache.status`、`capabilities`、`checks`、`coverage`、`snapshot.list` |
 | `sensitive_read` | `model`、`check`、`check.trial`、`explain`、`recheck`、`report`、`survey`、`cache.import.preview`、`change.show`、`change.show_file`、`settings.import.preview`、`settings.show`、`settings.validate`、`snapshot.show` |
-| `collect` | `refresh`、`collect`、`cache.import`、`check.collect`、`check.live`、`coverage.live`、`explain.live`、`recheck.collect`、`recheck.live`、`report.collect`、`report.live`、`survey.live` |
+| `collect` | `refresh`、`collect`、`check.collect`、`check.live`、`coverage.live`、`explain.live`、`recheck.collect`、`recheck.live`、`report.collect`、`report.live`、`survey.live` |
 | `plan` | `change.plan` |
 | `plan+save` | `change.export`、`check.trial.export`、`check.export`、`report.export`、`survey.draft` |
 | `verify` | `change.verify` |

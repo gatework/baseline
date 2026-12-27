@@ -9,10 +9,17 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/survey"
 )
+
+type surveyResult struct {
+	selectedInventory
+	Survey    survey.Survey `json:"survey"`
+	Draft     string        `json:"draft,omitempty"`
+	DraftFile string        `json:"draft_file,omitempty"`
+}
 
 func (a *app) surveyCmd() *cobra.Command {
 	var quorum float64
@@ -58,12 +65,7 @@ func (a *app) surveyCmd() *cobra.Command {
 }
 
 func (a *app) outputSurvey(cmd *cobra.Command, s survey.Survey, selected selectedInventory, path string) error {
-	result := struct {
-		selectedInventory
-		Survey    survey.Survey `json:"survey"`
-		Draft     string        `json:"draft,omitempty"`
-		DraftFile string        `json:"draft_file,omitempty"`
-	}{selectedInventory: selected, Survey: s}
+	result := surveyResult{selectedInventory: selected, Survey: s}
 	if path != "" {
 		body, err := s.Draft()
 		if err != nil {

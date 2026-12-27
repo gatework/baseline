@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/deploy"

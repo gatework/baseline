@@ -11,11 +11,11 @@ import (
 
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/baseline/report"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/backup"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/backup"
 )
 
 func TestArchivedCompanionCannotMoveTheCheckedDevice(t *testing.T) {

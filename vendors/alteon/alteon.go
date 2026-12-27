@@ -8,12 +8,12 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/set/ipset"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -67,7 +67,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 	// The administrator account always exists.
 	p.Accounts = []baseline.Account{{Name: "admin", Admin: true, Roles: []string{"admin"}}}
 	x := &extraction{p: p, tally: baseline.NewTally(d.ID, Name, e.Facets()...), local: true, grants: map[string]mgmt.SourceList{}}
-	for i, n := range doc.Root().Children {
+	for i := range doc.Root().ChildCount() {
+		n := doc.Root().ChildAt(i)
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
 		}
@@ -91,7 +92,7 @@ type extraction struct {
 // section dispatches one menu path.
 func (x *extraction) section(n *parse.Node) {
 	p, svc := x.p, &x.p.Services
-	path := strings.Fields(n.Text)
+	path := strings.Fields(n.Text())
 	if len(path) == 0 {
 		return
 	}
@@ -115,10 +116,10 @@ func (x *extraction) section(n *parse.Node) {
 	case "/c/sys/access/mgmt/add":
 		grant := managementGrant(path)
 		for proto := range strings.SplitSeq(path[len(path)-1], "|") {
-			x.grants[proto] = x.grants[proto].With(grant, n.Line.Number)
+			x.grants[proto] = x.grants[proto].With(grant, n.Line().Number)
 		}
 	case "/c/sys/access/sshd/on":
-		svc.SSH.State, svc.SSH.Line = baseline.StateEnabled, n.Line.Number
+		svc.SSH.State, svc.SSH.Line = baseline.StateEnabled, n.Line().Number
 	case "/c/sys/access/sshd/sshv1":
 		toggle(&svc.SSHv1, arg, n)
 	case "/c/sys/access/https/https":
@@ -128,8 +129,8 @@ func (x *extraction) section(n *parse.Node) {
 	case "/c/sys/access/tnet":
 		toggle(&svc.Telnet, arg, n)
 	case "/c/sys/access/user":
-		for _, c := range n.Children {
-			if strings.HasPrefix(c.Text, "admpw") {
+		for c := range n.Children() {
+			if strings.HasPrefix(c.Text(), "admpw") {
 				p.Accounts[0].PasswordSet, p.Accounts[0].Hashed = true, true
 			}
 		}
@@ -186,17 +187,17 @@ func (x *extraction) finish() {
 // toggle enables s when arg starts with "e" (ena, enabled, e).
 func toggle(s *baseline.Service, arg string, n *parse.Node) {
 	if strings.HasPrefix(arg, "e") {
-		s.State, s.Line = baseline.StateEnabled, n.Line.Number
+		s.State, s.Line = baseline.StateEnabled, n.Line().Number
 	} else if strings.HasPrefix(arg, "d") {
-		s.State, s.Line = baseline.StateDisabled, n.Line.Number
+		s.State, s.Line = baseline.StateDisabled, n.Line().Number
 	}
 }
 
 // access selects the effective SNMP agent mode and its source statement.
 func (x *extraction) access(n *parse.Node) {
 	s := &x.p.SNMP
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		if !cw.Prefix("snmp") {
 			continue
 		}
@@ -206,21 +207,21 @@ func (x *extraction) access(n *parse.Node) {
 		switch mode {
 		case "r", "w":
 			s.State = baseline.StateEnabled
-			s.RecordVersion("v1", c.Line.Number)
-			s.RecordVersion("v2c", c.Line.Number)
+			s.RecordVersion("v1", c.Line().Number)
+			s.RecordVersion("v2c", c.Line().Number)
 		case "d":
 			s.State = baseline.StateDisabled
 		default:
 			s.State = baseline.StateUnset
-			x.tally.Unrecognized(baseline.FacetSNMP, c.Line.Number, "snmp")
+			x.tally.Unrecognized(baseline.FacetSNMP, c.Line().Number, "snmp")
 		}
 	}
 }
 
 func (x *extraction) ntp(n *parse.Node) {
 	p := x.p
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
+	for c := range n.Children() {
+		w := token.Split(c.Text())
 		switch w.At(0) {
 		case "on":
 			p.Time.NTPState = baseline.StateEnabled
@@ -228,7 +229,7 @@ func (x *extraction) ntp(n *parse.Node) {
 			p.Time.NTPState = baseline.StateDisabled
 		case "prisrv", "secsrv":
 			if w.At(1) == "" {
-				x.tally.Unrecognized(baseline.FacetNTP, c.Line.Number, w.At(0))
+				x.tally.Unrecognized(baseline.FacetNTP, c.Line().Number, w.At(0))
 				continue
 			}
 			rank := baseline.RankPrimary
@@ -236,13 +237,13 @@ func (x *extraction) ntp(n *parse.Node) {
 				rank = baseline.RankSecondary
 			}
 			if w.At(1) != "" && w.At(1) != "0.0.0.0" {
-				p.Time.NTP = append(p.Time.NTP, baseline.Server{Host: w.At(1), Rank: rank, Line: c.Line.Number})
+				p.Time.NTP = append(p.Time.NTP, baseline.Server{Host: w.At(1), Rank: rank, Line: c.Line().Number})
 			}
 		case "tzone":
 			if d, ok := tz.ParseFormat(w.At(1)); ok {
-				p.Time.Timezone = baseline.Timezone{Name: w.At(1), Offset: d, Set: true, Line: c.Line.Number}
+				p.Time.Timezone = baseline.Timezone{Name: w.At(1), Offset: d, Set: true, Line: c.Line().Number}
 			} else {
-				x.tally.Unrecognized(baseline.FacetClock, c.Line.Number, "tzone")
+				x.tally.Unrecognized(baseline.FacetClock, c.Line().Number, "tzone")
 			}
 		}
 	}
@@ -250,15 +251,15 @@ func (x *extraction) ntp(n *parse.Node) {
 
 func (x *extraction) syslog(n *parse.Node) {
 	p := x.p
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
+	for c := range n.Children() {
+		w := token.Split(c.Text())
 		if hostSlot.MatchString(w.At(0)) && w.At(1) != "0.0.0.0" {
-			s := baseline.Server{Host: w.At(1), Rank: baseline.RankOrdered, Line: c.Line.Number}
+			s := baseline.Server{Host: w.At(1), Rank: baseline.RankOrdered, Line: c.Line().Number}
 			if len(w) > 5 {
 				s.Port = w.From(4).Int(w.At(4))
 			}
 			if s.Host == "" || len(w) > 5 && (s.Port < 1 || s.Port > 65535) {
-				x.tally.Unrecognized(baseline.FacetLogging, c.Line.Number, "hst")
+				x.tally.Unrecognized(baseline.FacetLogging, c.Line().Number, "hst")
 				continue
 			}
 			p.Logging.Hosts = append(p.Logging.Hosts, s)
@@ -269,11 +270,11 @@ func (x *extraction) syslog(n *parse.Node) {
 // aaa decodes /c/sys/tacacs and /c/sys/radius; it returns whether the
 // protocol is on and whether local fallback is enabled.
 func aaa(p *baseline.Posture, n *parse.Node, proto string) (on, local bool) {
-	g := baseline.ServerGroup{Name: proto, Protocol: proto, Line: n.Line.Number}
+	g := baseline.ServerGroup{Name: proto, Protocol: proto, Line: n.Line().Number}
 	keyed := false
 	local = true
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
+	for c := range n.Children() {
+		w := token.Split(c.Text())
 		switch w.At(0) {
 		case "on":
 			on = true
@@ -283,7 +284,7 @@ func aaa(p *baseline.Posture, n *parse.Node, proto string) (on, local bool) {
 				rank = baseline.RankSecondary
 			}
 			if w.At(1) != "" && w.At(1) != "0.0.0.0" {
-				g.Servers = append(g.Servers, baseline.Server{Host: w.At(1), Rank: rank, Line: c.Line.Number})
+				g.Servers = append(g.Servers, baseline.Server{Host: w.At(1), Rank: rank, Line: c.Line().Number})
 			}
 		case "esecret", "secret":
 			keyed = true
@@ -301,13 +302,13 @@ func aaa(p *baseline.Posture, n *parse.Node, proto string) (on, local bool) {
 }
 
 func snmp(p *baseline.Posture, n *parse.Node) {
-	for _, c := range n.Children {
-		w := token.Split(c.Text)
+	for c := range n.Children() {
+		w := token.Split(c.Text())
 		switch w.At(0) {
 		case "rcomm", "wcomm":
 			if w.At(1) != "" {
 				p.SNMP.Communities = append(p.SNMP.Communities, baseline.Community{
-					Name: secret.New(w.At(1)), Write: w.At(0) == "wcomm", Line: c.Line.Number,
+					Name: secret.New(w.At(1)), Write: w.At(0) == "wcomm", Line: c.Line().Number,
 				})
 			}
 		case "locn":

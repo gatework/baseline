@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/tz"
@@ -33,7 +33,7 @@ func Keys() []Key {
 			return serverList(p.Logging.Hosts)
 		}},
 		{Check: "aaa.servers", Param: "servers", facet: baseline.FacetAAA, read: aaaServers},
-		{Check: "snmp.trap_hosts", Param: "servers", facet: baseline.FacetSNMP, read: func(p *baseline.Posture) []string {
+		{Check: "snmp.trap_hosts", Param: "servers", facet: baseline.FacetSNMPTrapHosts, read: func(p *baseline.Posture) []string {
 			return serverList(p.SNMP.TrapHosts)
 		}},
 		{Check: "clock.timezone", Param: "offset", facet: baseline.FacetClock, read: func(p *baseline.Posture) []string {
@@ -43,22 +43,30 @@ func Keys() []Key {
 			return []string{tz.Format(p.Time.Timezone.Offset)}
 		}},
 		{Check: "nac.domain", Param: "domain", facet: baseline.FacetNAC, read: nacDomains},
-		{Check: "logging.source", Param: "interface", Local: true, facet: baseline.FacetLogging, read: func(p *baseline.Posture) []string {
+		{Check: "logging.source", Param: "interface", Local: true, facet: baseline.FacetLoggingSource, read: func(p *baseline.Posture) []string {
 			return []string{p.Logging.Source}
 		}},
-		{Check: "ntp.source", Param: "interface", Local: true, facet: baseline.FacetNTP, read: ntpSources},
+		{Check: "ntp.source", Param: "interface", Local: true, facet: baseline.FacetNTPSource, read: ntpSources},
 	}
 }
 
 func (k Key) status(s Sample) evidence.Status {
 	status := s.Coverage.Status(k.facet)
-	// A partial management path can select a different AAA server group.
-	if k.facet == baseline.FacetAAA {
-		paths := s.Coverage.Status(baseline.FacetManagementPaths)
-		if paths == evidence.StatusUnsupported || status == evidence.StatusUnsupported {
+	var required evidence.Dimension
+	switch k.facet {
+	case baseline.FacetAAA:
+		required = baseline.FacetManagementPaths
+	case baseline.FacetSNMPTrapHosts:
+		required = baseline.FacetSNMP
+	case baseline.FacetNTPSource:
+		required = baseline.FacetNTP
+	}
+	if required != "" {
+		other := s.Coverage.Status(required)
+		if other == evidence.StatusUnsupported || status == evidence.StatusUnsupported {
 			return evidence.StatusUnsupported
 		}
-		status = evidence.Worse(status, paths)
+		status = evidence.Worse(status, other)
 	}
 	if s.Posture == nil && status.Complete() {
 		return evidence.StatusFailed

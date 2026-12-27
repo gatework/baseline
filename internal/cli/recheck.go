@@ -9,10 +9,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/assess"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/assess"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/workflow"
@@ -61,7 +61,7 @@ func (a *app) repairRecheck() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), term.SingleLine(r.Device), term.SingleLine(string(r.Rule)), term.SingleLine(r.Subject.String()), term.SingleLine(r.Port), term.SingleLine(r.Deviation), term.SingleLine(r.Endpoint), r.State, r.Reason)
 			}
 		}
-		if slices.ContainsFunc(rows, func(r remediate.RecheckReceipt) bool { return r.State != "still_open" && r.State != "config_resolved" }) {
+		if binding.partial || slices.ContainsFunc(rows, func(r remediate.RecheckReceipt) bool { return r.State != "still_open" && r.State != "config_resolved" }) {
 			return errIncomplete
 		}
 		if slices.ContainsFunc(rows, func(r remediate.RecheckReceipt) bool { return r.State == "still_open" }) {

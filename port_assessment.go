@@ -3,7 +3,7 @@ package baseline
 import (
 	"slices"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // PortAssessment records the wired 802.1X decision for every visible layer-2 port.

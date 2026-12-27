@@ -4,10 +4,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/mgmt"
 	"github.com/gatework/baseline/internal/token"
 	"github.com/gatework/baseline/internal/tz"
 )
@@ -23,7 +24,7 @@ func (x *extraction) logging(n *parse.Node, w token.Words, no bool) {
 	switch {
 	case no:
 	case w.Prefix("logging", "server"):
-		s := baseline.Server{Host: w.At(2), Port: w.Int("port"), Rank: baseline.RankOrdered, Line: n.Line.Number}
+		s := baseline.Server{Host: w.At(2), Port: w.Int("port"), Rank: baseline.RankOrdered, Line: n.Line().Number}
 		s.VRF, _ = w.After("use-vrf")
 		if s.Host == "" || w.Has("port") && (s.Port < 1 || s.Port > 65535) || w.Has("use-vrf") && s.VRF == "" {
 			x.unknown(n, baseline.FacetLogging)
@@ -31,7 +32,7 @@ func (x *extraction) logging(n *parse.Node, w token.Words, no bool) {
 		}
 		x.p.Logging.Hosts = append(x.p.Logging.Hosts, s)
 	case w.Prefix("logging", "source-interface"):
-		x.p.Logging.Source = w.At(2)
+		mgmt.LoggingSource(&x.p.Logging, x.tally, w.At(2), n.Line().Number)
 	case slices.Contains(loggingIgnored, w.At(1)):
 	default:
 		x.unknown(n, baseline.FacetLogging)
@@ -47,7 +48,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 	switch {
 	case no:
 	case w.Prefix("ntp", "server"), w.Prefix("ntp", "peer"):
-		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line.Number}
+		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line().Number}
 		s.VRF, _ = w.After("use-vrf")
 		if s.Host == "" || s.Host == "prefer" || s.Host == "use-vrf" || s.Host == "key" ||
 			w.Has("use-vrf") && s.VRF == "" || w.Has("key") && w.Int("key") <= 0 {
@@ -63,7 +64,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 			x.unknown(n, baseline.FacetNTP)
 			return
 		}
-		t.Source, t.SourceLine = w.At(2), n.Line.Number
+		t.Source, t.SourceLine = w.At(2), n.Line().Number
 	case w.Prefix("ntp", "authenticate"):
 		t.Auth = true
 	case slices.Contains(ntpIgnored, w.At(1)):
@@ -81,7 +82,7 @@ func (x *extraction) clock(n *parse.Node, w token.Words) {
 			x.unknown(n, baseline.FacetClock)
 			return
 		}
-		x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line.Number}
+		x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line().Number}
 	case w.Prefix("clock", "summer-time"), w.Prefix("clock", "protocol"), w.Prefix("clock", "format"):
 	default:
 		x.unknown(n, baseline.FacetClock)
@@ -96,7 +97,7 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, no bool) {
 	switch {
 	case no:
 	case w.Prefix("snmp-server", "community"):
-		c := baseline.Community{Name: secret.New(w.At(2)), Line: n.Line.Number}
+		c := baseline.Community{Name: secret.New(w.At(2)), Line: n.Line().Number}
 		if w.At(2) == "" || (w.Has("use-ipv4acl") || w.Has("use-acl")) && w.At(4) == "" {
 			x.unknown(n, baseline.FacetSNMP)
 			return
@@ -108,12 +109,12 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, no bool) {
 			c.ACL = acl
 		}
 		if c.ACL != "" {
-			c.ACLLine = n.Line.Number
+			c.ACLLine = n.Line().Number
 		}
 		x.mergeCommunity(c)
-		s.RecordVersion("v2c", n.Line.Number)
+		s.RecordVersion("v2c", n.Line().Number)
 	case w.Prefix("snmp-server", "user"):
-		u := baseline.SNMPUser{Name: w.At(2), Auth: w.Has("auth"), Privacy: w.Has("priv"), Line: n.Line.Number}
+		u := baseline.SNMPUser{Name: w.At(2), Auth: w.Has("auth"), Privacy: w.Has("priv"), Line: n.Line().Number}
 		if i := slices.IndexFunc(s.Users, func(o baseline.SNMPUser) bool { return o.Name == u.Name }); i >= 0 {
 			s.Users[i].Auth = s.Users[i].Auth || u.Auth
 			s.Users[i].Privacy = s.Users[i].Privacy || u.Privacy
@@ -121,14 +122,14 @@ func (x *extraction) snmp(n *parse.Node, w token.Words, no bool) {
 			s.Users = append(s.Users, u)
 		}
 		s.State = baseline.StateEnabled
-		s.RecordVersion("v3", n.Line.Number)
+		s.RecordVersion("v3", n.Line().Number)
 	case w.Prefix("snmp-server", "host"):
-		h := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Line: n.Line.Number}
-		h.VRF, _ = w.After("use-vrf")
-		h.Port = w.Int("udp-port")
-		if !slices.ContainsFunc(s.TrapHosts, func(o baseline.Server) bool { return o.Host == h.Host }) {
-			s.TrapHosts = append(s.TrapHosts, h)
+		h, ok := mgmt.TrapHost(w.At(2), w.From(3), "use-vrf", n.Line().Number)
+		if !ok {
+			x.tally.Unrecognized(baseline.FacetSNMPTrapHosts, n.Line().Number, "snmp-server host")
+			return
 		}
+		s.TrapHosts = append(s.TrapHosts, h)
 	case w.Prefix("snmp-server", "location"):
 		s.Location = strings.Join(w.From(2), " ")
 	case w.Prefix("snmp-server", "contact"):

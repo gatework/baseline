@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/v2/assess"
 
 	"github.com/gatework/baseline/policy"
 )
@@ -123,4 +123,41 @@ func FuzzPolicy(f *testing.F) {
 			t.Fatal("effective policy changed between resolutions")
 		}
 	})
+}
+
+func TestPolicyTemplateSyntaxAppliesToAllLayers(t *testing.T) {
+	t.Parallel()
+	const source = "layers: [{name: hidden, scope: [site=other], checks: {ntp.servers: {params: {servers: ['%s']}}}}]"
+	for _, ref := range []string{"${REGION}", "www.${region", "${}", "${label.}", "${label.1}", "${unknown}", "${${region}}"} {
+		if _, err := policy.Decode([]byte(fmt.Sprintf(source, ref))); !errors.Is(err, policy.ErrInvalid) {
+			t.Errorf("expected invalid reference %q: %v", ref, err)
+		}
+	}
+}
+
+func TestPolicyVariableContext(t *testing.T) {
+	t.Parallel()
+	const source = `vars: {peers: {by: site, default: [one.example, two.example]}}
+layers: [{name: all, checks: {ntp.servers: {params: {servers: ['%s']}}}}]`
+	for _, ref := range []string{"${region}", "prefix-${site}", "${label.region}", "ntp-${peers}"} {
+		p, err := policy.Decode([]byte(fmt.Sprintf(source, ref)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Resolve(dev("test", " ", ""), time.Time{}, known); !errors.Is(err, policy.ErrInvalid) {
+			t.Errorf("expected invalid expansion of %q: %v", ref, err)
+		}
+	}
+	p, err := policy.Decode([]byte(fmt.Sprintf(source, "${peers}")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Resolve(dev("test", "", ""), time.Time{}, known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, ok := r.Policy.Rules["ntp.servers"].Params["servers"].([]any)
+	if !ok || len(servers) != 2 || servers[1] != "two.example" {
+		t.Fatalf("whole reference lost fallback list: %v", servers)
+	}
 }

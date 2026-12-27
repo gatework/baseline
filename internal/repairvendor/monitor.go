@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/v2/change"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -310,11 +310,11 @@ func slots(in remediate.RenderInput, p string, spec check.ServerSpec, observed [
 		if verify == "syslog_received" {
 			section = "/c/sys/syslog"
 		}
-		for _, n := range in.Posture.Config.Root().Children {
-			if n.Text == section {
+		for n := range in.Posture.Config.Root().Children() {
+			if n.Text() == section {
 				count++
 			}
-			if strings.Contains(strings.ToLower(n.Text), "vadc") {
+			if strings.Contains(strings.ToLower(n.Text()), "vadc") {
 				return blocked("需确认全局与 vADC 的配置归属")
 			}
 		}

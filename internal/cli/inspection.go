@@ -4,23 +4,21 @@ import (
 	"bufio"
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/batch"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/batch"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -53,12 +51,14 @@ type explanation struct {
 	Source          report.Source                          `json:"source"`
 	Error           string                                 `json:"error,omitempty"`
 	Coverage        map[evidence.Dimension]evidence.Status `json:"coverage"`
+	Objects         []report.Object                        `json:"objects,omitempty"`
 	Results         []report.Result                        `json:"results"`
 }
 
 func explainDevice(c report.Check, d report.Device, at time.Time) explanation {
 	x := explanation{Check: c, InspectedAt: at, Device: d.Device, Layers: d.Layers, Source: d.Source, Error: d.Error, ExpiredWaivers: d.ExpiredWaivers,
 		Status: d.Status(c.ID), Coverage: map[evidence.Dimension]evidence.Status{}, Results: []report.Result{}}
+	x.Objects, _ = d.ObjectsFor(c.ID)
 	x.Enabled, x.Severity, x.Params = c.Effective(d)
 	x.EnabledBy = d.EnabledBy[c.ID]
 	if actual, ok := d.Observed[c.ID]; ok {
@@ -116,7 +116,11 @@ func (x *explanation) applyCoverage(d report.Device) {
 		}
 	case "nac.ports":
 		x.WiredDeployment = d.WiredDeployment
-		if x.Outcome.State != assess.RuleRan || d.PortAccess == nil || d.Error != "" {
+		if x.Outcome.State != assess.RuleRan || d.Error != "" {
+			return
+		}
+		if d.PortAccess == nil {
+			x.Complete, x.Reason = false, "port_detail_unavailable"
 			return
 		}
 		x.PortAccess, x.Reason, x.Complete = d.PortAccess, d.PortAccess.Reason, !d.PortAccess.Incomplete()
@@ -285,30 +289,9 @@ func findDevice(devices []report.Device, sel device.Selector, name string) (*rep
 	return match, nil
 }
 
-func supportedReport(schema string, version int) bool {
-	return (schema == "baseline.check.v1" || schema == "baseline.report.v1") &&
-		(version == 2 || version == 3 || version == report.SchemaVersion)
-}
-
-func readReport(path string) (report.Report, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return report.Report{}, runError(err)
-	}
-	defer f.Close()
-	var doc struct {
-		Schema string        `json:"schema"`
-		Result report.Report `json:"result"`
-	}
-	dec := json.NewDecoder(f)
-	if err := dec.Decode(&doc); err != nil {
-		return report.Report{}, fmt.Errorf("%s: %w", errReport, err)
-	}
-	if !supportedReport(doc.Schema, doc.Result.SchemaVersion) || len(doc.Result.Checks) == 0 ||
-		dec.Decode(new(json.RawMessage)) != io.EOF {
-		return report.Report{}, errors.New(errReport)
-	}
-	return doc.Result, nil
+func supportedReport(schema, operation string, resultVersion, version int) bool {
+	return schema == term.OperationSchema && resultVersion == 1 && (operation == "baseline.check" || operation == "baseline.report") &&
+		(version == 2 || version == 3 || version == 4 || version == report.SchemaVersion)
 }
 
 func renderDeclaration(out io.Writer, c report.Check) {

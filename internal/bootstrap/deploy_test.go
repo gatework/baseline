@@ -7,14 +7,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gatework/netops/v2/cache"
 
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/connectortest"
 	drivers "github.com/gatework/net-connector/vendors"
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/credential"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/credential"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/deploy"
@@ -46,6 +49,8 @@ func TestRemediationNativeComware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fresh.Devices[0].Source.Origin, fresh.Devices[0].Source.Identity = cache.SourceCollected, cache.IdentityMatched
+	fresh.Devices[0].Source.CapturedAt = time.Now().UTC()
 	// Exercise the full wire dialogue with a synthetic session. No real
 	// hardware qualification is added to the release registry.
 	p, err := remediate.BuildContext(ctx, nil, fresh, models, func(in remediate.RenderInput) remediate.RenderResult {
@@ -61,6 +66,10 @@ func TestRemediationNativeComware(t *testing.T) {
 	}
 	if len(p.Waves) != 1 || len(p.Devices) != 1 || len(p.Devices[0].Actions) != 1 {
 		t.Fatalf("fixture plan not actionable: %+v", p)
+	}
+	p, err = p.WithPersistence(reviewProcedure)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if ValidateWriteScope(p) == nil {
 		t.Fatal("production gate accepted simulation")
@@ -87,7 +96,7 @@ func TestRemediationNativeComware(t *testing.T) {
 		show("save force", "Saved the current configuration to mainboard device successfully."),
 		show("display saved-configuration", after), connectortest.Hangup("quit\n"),
 	}
-	dial, err := connector.NewDialer(connector.Options{Transport: connectortest.NewDialer(t, dialogue), Registry: drivers.Builtin(), Credentials: credential.Static{Username: "operator", Password: secret.New("synthetic")}, Identity: connector.IdentityEnforce})
+	dial, err := connector.NewDialer(connector.Options{Transport: connectortest.NewDialer(t, dialogue), Registry: drivers.Builtin(), Credentials: credential.Static{Username: "operator", Password: secret.New("synthetic")}})
 	if err != nil {
 		t.Fatal(err)
 	}

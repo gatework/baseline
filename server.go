@@ -88,7 +88,7 @@ func distinctHosts(servers []Server) []string {
 	seen := make(map[string]bool, len(servers))
 	for _, s := range servers {
 		host := strings.ToLower(strings.TrimSpace(s.Host))
-		if !seen[host] {
+		if host != "" && !seen[host] {
 			out = append(out, host)
 			seen[host] = true
 		}

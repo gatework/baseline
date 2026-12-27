@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -359,11 +359,33 @@ func TestPolicyParameterSemantics(t *testing.T) {
 		{"nac.ports", "exempt_vlans", []any{"5000"}},
 		{"nac.ports", "exempt_interfaces", []any{"Gi1/0/["}},
 		{"account.forbidden", "names", []string{"["}},
+		{"ntp.servers", "servers", []any{}},
+		{"logging.hosts", "endpoints", []string{}},
+		{"snmp.trap_hosts", "servers", []string{" "}},
+		{"aaa.servers", "servers", []any{"one.example", " ONE.EXAMPLE "}},
+		{"snmp.default_community", "forbidden", []any{" "}},
+		{"account.services", "forbidden", []string{}},
+		{"nac.ports", "exempt_interfaces", []any{""}},
 	} {
 		err := check.ValidateParams(tt.id, map[string]any{tt.param: tt.value})
 		if !errors.Is(err, check.ErrParam) || !strings.Contains(err.Error(), tt.id+"."+tt.param) {
 			t.Fatalf("%s.%s should identify invalid value: %v", tt.id, tt.param, err)
 		}
+	}
+}
+
+func TestExplicitListClears(t *testing.T) {
+	t.Parallel()
+	for _, params := range []map[string]any{
+		{"servers": []any{}, "endpoints": []string{"192.0.2.10"}},
+		{"servers": []string{"192.0.2.10"}, "endpoints": []any{}},
+	} {
+		if err := check.ValidateParams("ntp.servers", params); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := check.ValidateParams("nac.ports", map[string]any{"exempt_interfaces": []any{}}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -472,5 +494,33 @@ func TestWiredVLANExclusion(t *testing.T) {
 	p.Interfaces[0].AccessVLANLine = 0
 	if got := port(); got.State != baseline.PortExcluded || !got.DefaultVLAN {
 		t.Fatalf("default access VLAN: %+v", got)
+	}
+}
+
+func TestOnlyDependentChecksSkipOnMissingEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		dim       evidence.Dimension
+		skip, run assess.RuleID
+	}{
+		{baseline.FacetAAACommandAuthorization, "aaa.command_authorization", "aaa.login_remote"},
+		{baseline.FacetAAAAccounting, "aaa.accounting", "aaa.servers"},
+		{baseline.FacetSNMPTrapHosts, "snmp.trap_hosts", "snmp.default_community"},
+		{baseline.FacetLoggingSource, "logging.source", "logging.enabled"},
+		{baseline.FacetNTPSource, "ntp.source", "ntp.servers"},
+		{baseline.FacetNTPAuth, "ntp.auth", "ntp.servers"},
+	} {
+		for _, status := range []evidence.Status{evidence.StatusPartial, evidence.StatusUnsupported} {
+			cov := full(t).With(tc.dim, status)
+			rules := run(t, posture(), cov, "").Rules
+			outcomes := make(map[assess.RuleID]assess.RuleOutcome, len(rules))
+			for _, outcome := range rules {
+				outcomes[outcome.Rule] = outcome
+			}
+			skipped := outcomes[tc.skip]
+			if skipped.State != assess.RuleSkipped || !slices.Equal(skipped.Missing, []evidence.Dimension{tc.dim}) || outcomes[tc.run].State != assess.RuleRan {
+				t.Errorf("%s %s: unexpected outcomes %+v / %+v", tc.dim, status, skipped, outcomes[tc.run])
+			}
+		}
 	}
 }

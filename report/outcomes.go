@@ -6,13 +6,10 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store/environment"
-
-	"github.com/gatework/baseline"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/secret"
 )
 
 // Outcomes records explicit assessment objects for comparison. An object
@@ -24,8 +21,9 @@ func (r Report) Outcomes(collection string) ([]assess.Observation, error) {
 		key := cache.DeviceKey(d.Device, d.Device.Labels["view"])
 		ref := ""
 		if d.Source.Digest.Valid() {
-			ref = environment.ObservationID(collection, key, 0)
+			ref = evidence.ObservationID(collection, key, 0)
 		}
+		verified := d.Source.VerifiedForClosure() && d.Error == ""
 		statuses := d.CheckStatuses(r.Checks)
 		findings := make(map[assess.RuleID][]Result)
 		for _, v := range d.Results {
@@ -38,9 +36,10 @@ func (r Report) Outcomes(collection string) ([]assess.Observation, error) {
 			}
 			status := statuses[c.ID]
 			objects := outcomeSubjects(d, c.ID, status, findings[c.ID])
+			canPass := verified && !d.RuleIncomplete(c.ID)
 			for _, subject := range slices.Sorted(maps.Keys(objects)) {
 				result := objects[subject]
-				if (result == StatusPass || result == StatusFail) && (ref == "" || d.Source.Cached || d.Source.Origin == cache.SourceFallback || d.Source.Origin == cache.SourceReused || d.Source.Origin == cache.SourceUnavailable || d.Error != "") {
+				if result == StatusPass && !canPass || result == StatusFail && !verified {
 					result = StatusIncomplete
 				}
 				out = append(out, assess.Observation{
@@ -63,7 +62,7 @@ func (c Check) policyIdentity(d Device, basis string, trial evidence.Digest) (st
 			return "", nil
 		}
 	}
-	raw, err := json.Marshal([]any{"baseline/outcome/v1", c.ID, c.Definition, basis, trial, enabled, severity, params})
+	raw, err := json.Marshal([]any{"baseline/outcome/v2", c.ID, c.Definition, c.Requires, d.Vendor, d.Layers, d.EnabledBy[c.ID], basis, trial, enabled, severity, params})
 	if err != nil {
 		return "", fmt.Errorf("report: invalid effective rule %s: %w", c.ID, err)
 	}
@@ -73,8 +72,13 @@ func (c Check) policyIdentity(d Device, basis string, trial evidence.Digest) (st
 func outcomeSubjects(d *Device, id assess.RuleID, status Status, results []Result) map[string]Status {
 	out := make(map[string]Status)
 	eligible := status == StatusPass || status == StatusFail || status == StatusWaived || status == StatusIncomplete
-	if id == "nac.ports" && d.PortAccess != nil && eligible {
-		collectPortOutcomes(out, d.PortAccess, status)
+	if objects, ok := d.ObjectsFor(id); ok && (eligible || status == StatusNotApplicable) {
+		for _, o := range objects {
+			if _, duplicate := out[o.Subject]; duplicate {
+				o.Status = StatusIncomplete
+			}
+			out[o.Subject] = o.Status
+		}
 		if len(out) > 0 {
 			return out
 		}
@@ -94,31 +98,4 @@ func outcomeSubjects(d *Device, id assess.RuleID, status Status, results []Resul
 		out["device"] = status
 	}
 	return out
-}
-
-func collectPortOutcomes(out map[string]Status, ports *baseline.PortAssessment, status Status) {
-	for _, port := range ports.Ports {
-		if port.Name == "" {
-			continue
-		}
-		name, _ := assess.NewSubject("interface", port.Name).MarshalText()
-		state := StatusIncomplete
-		switch port.State {
-		case baseline.PortPass:
-			if ports.Status == baseline.PortsEvaluated {
-				state = StatusPass
-			}
-		case baseline.PortFail:
-			state = StatusFail
-			if status == StatusWaived {
-				state = StatusWaived
-			}
-		case baseline.PortInterconnect, baseline.PortExcluded:
-			state = StatusNotApplicable
-		}
-		if _, duplicate := out[string(name)]; duplicate {
-			state = StatusIncomplete
-		}
-		out[string(name)] = state
-	}
 }

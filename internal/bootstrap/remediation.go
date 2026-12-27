@@ -5,9 +5,11 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/net-connector/driver"
+	drivers "github.com/gatework/net-connector/vendors"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -31,11 +33,13 @@ func (a *App) Remediation(ctx context.Context, sel device.Selector, ids []assess
 			return remediate.Plan{}, err
 		}
 	}
-	fresh, models, err := a.Runner.ReviewInputs(ctx, s, ids)
+	plan, err := remediate.BuildStream(ctx, saved, targets, repairvendor.Render, func(visit func(report.Device, *baseline.Posture, []report.Check) error) error {
+		return a.Runner.ReviewEach(ctx, s, ids, visit)
+	})
 	if err != nil {
 		return remediate.Plan{}, err
 	}
-	return remediate.BuildContext(ctx, saved, fresh, models, repairvendor.Render, targets)
+	return plan.WithPersistence(reviewProcedure)
 }
 
 // LiveAssessment binds readback checks to the operator's inventory and effective policy.
@@ -141,16 +145,26 @@ type RepairCapability struct {
 // RepairCapabilities reports declared support. Scripts always require complete per-device evidence.
 func RepairCapabilities(checks []assess.Meta) []RepairCapability {
 	reg := vendors.New(nil)
+	registry := drivers.Builtin()
 	var out []RepairCapability
 	for _, platform := range []string{"h3c", "h3c_wireless", "cisco_nxos", "cisco_ios", "centec", "hillstone", "palo_alto", "radware"} {
-		x, _ := reg.For(device.Device{Vendor: platform}, "")
+		x, ok := reg.For(device.Device{Vendor: platform}, "")
+		if !ok {
+			continue
+		}
+		drv, lookupErr := registry.Lookup(platform)
+		canRead := false
+		if lookupErr == nil {
+			_, err := driver.ReadConfigPlan(drv)
+			canRead = err == nil
+		}
 		facets := append(slices.Clone(x.Facets()), evidence.Dimension("dialect."+x.Vendor()))
 		for _, m := range checks {
 			canAudit := !slices.ContainsFunc(m.Requires, func(d evidence.Dimension) bool { return !slices.Contains(facets, d) })
-			row := RepairCapability{Platform: platform, Rule: m.ID, Audit: canAudit, Readback: canAudit}
+			row := RepairCapability{Platform: platform, Rule: m.ID, Audit: canAudit, Readback: canAudit && canRead}
 			if canAudit {
 				row.Script, row.Qualifications = repairvendor.Capability(platform, m.ID)
-				row.Deploy = len(row.Qualifications) > 0
+				row.Deploy = row.Readback && row.Script && len(row.Qualifications) > 0
 			}
 			out = append(out, row)
 		}
@@ -175,4 +189,18 @@ func ValidateWriteScope(p remediate.Plan) error {
 		}
 	}
 	return nil
+}
+
+// Capabilities lists the selected policy's platform coverage. It needs no
+// inventory, configuration snapshot, credentials or device session.
+func Capabilities(ctx context.Context, policy Policy) ([]RepairCapability, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cfg := Config{Policy: policy}
+	catalog, err := cfg.CheckCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return RepairCapabilities(catalog.Metas()), nil
 }

@@ -2,10 +2,11 @@ package mgmt_test
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/gatework/baseline/internal/mgmt"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 )
 
 func TestSourceSet_FirstMatch(t *testing.T) {
@@ -13,13 +14,17 @@ func TestSourceSet_FirstMatch(t *testing.T) {
 	// Compare all 16 action combinations with direct first-match lookup.
 	clauses := []string{"192.0.2.1", "192.0.2.0 0.0.0.3", "192.0.2.4 0.0.0.1", "192.0.2.0 0.0.0.7"}
 	for actions := range 16 {
-		acl := new(parse.Node)
+		var lines []string
 		for i, clause := range clauses {
 			action := "deny"
 			if actions&(1<<i) != 0 {
 				action = "permit"
 			}
-			acl.Children = append(acl.Children, &parse.Node{Text: action + " " + clause})
+			lines = append(lines, action+" "+clause)
+		}
+		acl, err := parse.Tree(t.Context(), parse.Lines(strings.Join(lines, "\n")), parse.TreeOptions{})
+		if err != nil {
+			t.Fatal(err)
 		}
 		got, bad := mgmt.SourceSet(acl, false)
 		if bad != nil || got == nil {
@@ -33,8 +38,11 @@ func TestSourceSet_FirstMatch(t *testing.T) {
 			}
 		}
 	}
-	bad := &parse.Node{Text: "permit unsupported"}
-	if set, node := mgmt.SourceSet(&parse.Node{Children: []*parse.Node{{Text: "permit any"}, bad}}, false); set != nil || node != bad {
+	acl, err := parse.Tree(t.Context(), parse.Lines("permit any\npermit unsupported"), parse.TreeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set, node := mgmt.SourceSet(acl, false); set != nil || node == nil || node.Line() != acl.ChildAt(1).Line() {
 		t.Fatal("ambiguous input must retain its offending line")
 	}
 }

@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/disk"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/disk"
 
 	"github.com/gatework/baseline/remediate"
 )
@@ -68,7 +68,7 @@ func BindCredentials(ctx context.Context, p remediate.Plan, stateDir, path strin
 	if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	_, err = files.WriteJSON(ctx, key, g)
+	_, err = files.WriteJSONLimit(ctx, key, g, store.DefaultLimit)
 	return err
 }
 

@@ -3,7 +3,7 @@ package comware
 import (
 	"strings"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -20,11 +20,11 @@ func (x *extraction) aaaScheme(n *parse.Node, w token.Words) {
 		x.unknown(n, baseline.FacetAAA)
 		return
 	}
-	g := baseline.ServerGroup{Name: w.At(2), Protocol: protocol(w.At(0)), Line: n.Line.Number}
+	g := baseline.ServerGroup{Name: w.At(2), Protocol: protocol(w.At(0)), Line: n.Line().Number}
 	keyed := map[string]bool{}
 	var vrf string
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		switch cw.At(0) {
 		case "primary", "secondary":
 			s, ok := schemeServer(cw)
@@ -32,7 +32,7 @@ func (x *extraction) aaaScheme(n *parse.Node, w token.Words) {
 				x.unknown(c, baseline.FacetAAA)
 				continue
 			}
-			s.Line = c.Line.Number
+			s.Line = c.Line().Number
 			g.Servers = append(g.Servers, s)
 		case "key":
 			if !hasKey(cw.From(2)) {
@@ -103,18 +103,18 @@ func schemeServer(w token.Words) (baseline.Server, bool) {
 func (x *extraction) domain(n *parse.Node, w token.Words, undo bool) {
 	if w.At(1) == "default" {
 		if w.At(2) == "enable" && !undo {
-			x.p.AAA.Default, x.defaultDomainLine = w.At(3), n.Line.Number
+			x.p.AAA.Default, x.defaultDomainLine = w.At(3), n.Line().Number
 		}
 		return
 	}
 	if undo || len(w) != 2 {
 		return
 	}
-	set := baseline.MethodSet{Name: w.At(1), Line: n.Line.Number}
+	set := baseline.MethodSet{Name: w.At(1), Line: n.Line().Number}
 	var def struct{ authn, authz, acct baseline.MethodList }
 	var cmdAcct baseline.MethodList
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		var target *baseline.MethodList
 		switch {
 		case cw.Prefix("authentication", "login"):
@@ -138,7 +138,14 @@ func (x *extraction) domain(n *parse.Node, w token.Words, undo bool) {
 		}
 		*target = methods(cw.From(2))
 		if len(*target) == 0 {
-			x.unknown(c, baseline.FacetAAA)
+			switch {
+			case cw.At(0) == "accounting":
+				x.unknown(c, baseline.FacetAAAAccounting)
+			case cw.Prefix("authorization", "command"):
+				x.unknown(c, baseline.FacetAAACommandAuthorization)
+			default:
+				x.unknown(c, baseline.FacetAAA)
+			}
 		}
 	}
 	// Login-specific methods fall back to the domain's default methods.

@@ -5,10 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -20,7 +21,7 @@ func TestPortOutcomesRequirePositiveEvidence(t *testing.T) {
 	observed := func(at time.Time, state string, source cache.Source, policy string) []assess.Observation {
 		d := report.Device{
 			Device:     device.Device{ID: "edge", Mgmt: netip.MustParseAddr("192.0.2.1")},
-			Source:     report.Source{CapturedAt: at, Digest: evidence.DigestString("config"), Origin: source},
+			Source:     report.Source{Status: backup.StatusAvailable, Identity: cache.IdentityMatched, CapturedAt: at, Digest: evidence.DigestString("config"), Origin: source},
 			Rules:      []assess.RuleOutcome{{Rule: id, State: assess.RuleRan}},
 			PortAccess: &baseline.PortAssessment{Status: baseline.PortsEvaluated},
 		}

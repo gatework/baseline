@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,9 +17,11 @@ import (
 
 	domain "github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/cli"
-	"github.com/gatework/netops/bootstrap"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/artifact"
+	"github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/artifact"
+	"github.com/gatework/netops/v2/term"
 )
 
 type invocation struct {
@@ -278,9 +279,12 @@ func (c *invocation) annotateTrialPolicy(result fields) {
 	}
 }
 
-func receipt(out io.Writer, code int, result fields) int {
-	if err := json.NewEncoder(out).Encode(fields{"schema": "baseline.report.render.v1", "result": result}); err != nil {
+func (c *invocation) receipt(ctx context.Context, out io.Writer, code int, result fields) int {
+	output := term.NewCommandOutput(out)
+	output.SetRequestID(term.RequestID(ctx))
+	if err := ncli.WriteResult(output, "baseline."+c.id+".v1", result, nil); err != nil {
 		return cli.ExitError
 	}
+	output.Finish(&code)
 	return code
 }

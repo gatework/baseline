@@ -3,27 +3,27 @@ package bootstrap
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"time"
 
 	ncboot "github.com/gatework/net-connector/bootstrap"
-	"github.com/gatework/net-connector/connector"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/collection"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/store/archive"
-	"github.com/gatework/netops/store/backup"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/collection"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/store/archive"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/recording"
 
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
 )
+
+// ServiceLimits bounds connections and output at the process boundary.
+type ServiceLimits = ncboot.ServiceLimits
 
 type networkSource struct {
 	environment string
@@ -50,9 +50,20 @@ func (s *networkSource) Scan(context.Context) ([]workflow.Target, error) {
 func (s *networkSource) read(ctx context.Context, d device.Device, mode cache.Mode) (string, report.Source, error) {
 	src := report.Source{Environment: s.environment, Status: backup.StatusAvailable}
 	obs, err := s.observe(ctx, d, mode)
-	src.Attempt = obs.Attempt
+	src.Attempt = cache.StatusForReport(obs.Attempt)
 	if obs.Receipt != nil {
-		src.Origin = obs.Receipt.Source
+		src.Origin, src.Identity = obs.Receipt.Source, obs.Receipt.Identity
+	}
+	if failure.Reason(err) == "identity_mismatch" {
+		src.Identity = cache.IdentityMismatch
+	}
+	if src.Identity == cache.IdentityMismatch {
+		src.Origin, src.Status, src.Reason = cache.SourceUnavailable, backup.StatusConflict, "identity_mismatch"
+		return "", src, errors.Join(err, failure.New(failure.CodeDrifted, "configuration identity"))
+	}
+	if src.Identity == cache.IdentityUnavailable && (err == nil || failure.Primary(err) == failure.CodeIncomplete) {
+		src.Origin, src.Status, src.Reason = cache.SourceUnavailable, backup.StatusMissing, "identity_unavailable"
+		return "", src, errors.Join(err, failure.New(failure.CodeIncomplete, "configuration identity"))
 	}
 	if err != nil && obs.Text == "" {
 		src.Origin, src.Status, src.Reason = cache.SourceUnavailable, backup.StatusMissing, string(failure.Primary(err))
@@ -92,35 +103,22 @@ func (s *networkSource) observations(ctx context.Context, selected []device.Devi
 // BuildEnvironment wires the shared inventory and configuration archive into
 // the same baseline runner used for backup directories.
 func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboot.Environment, mode cache.Mode, logger *slog.Logger, now func() time.Time) (*App, error) {
-	source := &networkSource{environment: profile.Name, mode: mode, path: filepath.Join(profile.CacheDir, "configurations")}
-	if mode == cache.ModeOffline {
-		inv, err := inventory.ReadFile(ctx, profile.Inventory)
-		if err != nil {
-			return nil, err
-		}
-		area, err := archive.OpenExisting(source.path)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		source.inventory = inv
-		source.observe = func(ctx context.Context, d device.Device, _ cache.Mode) (archive.Observation, error) {
-			if area == nil {
-				return archive.Observation{}, archive.ErrNotFound
-			}
-			return area.Observe(ctx, d, d.Labels["view"], cache.ModeOffline, profile.ConfigTTL, nil)
-		}
-	} else {
-		configs, err := collection.OpenConfigurations(ctx, env, profile, environmentPort(env, profile))
-		if err != nil {
-			return nil, err
-		}
-		source.inventory, source.observe = configs.Inventory(), configs.Read
+	source := &networkSource{environment: profile.Name, mode: mode, path: env.EnvironmentDir(profile.Name)}
+	var port ops.Dialer
+	if mode != cache.ModeOffline {
+		c.Logger = logger
+		port = environmentPort(c, env, profile)
 	}
+	configs, err := collection.OpenConfigurationsWithOptions(ctx, env, profile, port, collection.RequireIdentity())
+	if err != nil {
+		return nil, err
+	}
+	source.inventory, source.observe = configs.Inventory(), configs.Read
 	naming, err := c.namingRules()
 	if err != nil {
 		return nil, err
 	}
-	app, err := buildSource(c, logger, naming, now, source)
+	app, err := buildSource(ctx, c, logger, naming, now, source)
 	if err != nil {
 		return nil, err
 	}
@@ -128,12 +126,14 @@ func BuildEnvironment(ctx context.Context, c Config, env nboot.Env, profile nboo
 	return app, nil
 }
 
-func environmentPort(env nboot.Env, profile nboot.Environment) ops.Dialer {
-	return &checkedPort{Dialer: ncboot.EnvironmentPort(env, profile, ncboot.WithIdentity(connector.IdentityEnforce)), env: env, profile: profile}
+func environmentPort(c Config, env nboot.Env, profile nboot.Environment) ops.Dialer {
+	target := recording.Target{Root: env.DataRoot(), Home: env.Home, Module: Name, Environment: profile.Name}
+	return ncboot.EnvironmentPort(env, profile, ncboot.WithLogger(c.Logger),
+		ncboot.WithCredentialSettings(c.settingsPath, c.NoSettings), ncboot.WithRecorderProvider(target.Recorder))
 }
 
-// The released connector delegates recording to applications. Fail closed
-// when the operator requires an unavailable recorder.
+// Deployments retain only native receipts, even when normal inspection
+// sessions use an application recorder.
 func checkRecording(settings map[string]string) error {
 	for _, key := range []string{"EXPECT_RECORD_REQUIRED", "EXPECT_RECORD"} {
 		switch strings.ToLower(strings.TrimSpace(settings[key])) {
@@ -143,25 +143,4 @@ func checkRecording(settings map[string]string) error {
 		}
 	}
 	return nil
-}
-
-type checkedPort struct {
-	ops.Dialer
-	env     nboot.Env
-	profile nboot.Environment
-}
-
-func (p *checkedPort) Open(ctx context.Context, d device.Device, fn func(context.Context, ops.Session) error) (error, error) {
-	settings, ok := nboot.PinnedCredentials(ctx)
-	if !ok {
-		var err error
-		settings, err = p.env.LoadCredentials(ctx, p.env.ConfigPath(), p.profile.EnvFile, false)
-		if err != nil {
-			return err, nil
-		}
-	}
-	if err := checkRecording(settings); err != nil {
-		return err, nil
-	}
-	return p.Dialer.Open(ctx, d, fn)
 }

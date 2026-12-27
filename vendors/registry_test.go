@@ -5,11 +5,30 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline/vendors"
 )
+
+func TestValidateAliases(t *testing.T) {
+	t.Parallel()
+	for _, aliases := range []map[string]string{
+		{"SW": "ios", "sw": "nxos"}, {"SW": "ios", "sw": "ios"},
+		{"edge": "unknown"}, {"": "ios"}, {" padded": "ios"},
+	} {
+		if err := vendors.ValidateAliases(aliases); err == nil {
+			t.Errorf("accepted invalid aliases %v", aliases)
+		}
+	}
+	aliases := map[string]string{"H3C": "ios", "leaf": "nxos"}
+	if err := vendors.ValidateAliases(aliases); err != nil {
+		t.Fatal(err)
+	}
+	if x, ok := vendors.New(aliases).For(device.Device{Vendor: "h3c"}, ""); !ok || x.Vendor() != "ios" {
+		t.Fatal("explicit alias did not override built-in")
+	}
+}
 
 func TestBackupCredentialsAreMasked(t *testing.T) {
 	t.Parallel()

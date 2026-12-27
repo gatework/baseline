@@ -9,14 +9,14 @@ import (
 	"strconv"
 	"strings"
 
-	op "github.com/gatework/netops/operator"
+	op "github.com/gatework/netops/v2/operator"
 )
 
 func handoff(s scope, id string, item *op.Operation, props fields) {
 	switch id {
 	case "change.apply":
 		props["reference"] = fields{"type": "string", "pattern": "^[a-f0-9]{64}$", "x-gatework-cli-placeholder": "PLAN_ID"}
-		item.Route = []string{"baseline", "change", "--apply", "PLAN_ID", "--confirm", "PLAN_ID"}
+		item.Route = []string{"baseline", "change", "--apply", "PLAN_ID", "--confirm", "PLAN_ID", "--ticket", "TICKET_ID"}
 		if s.bound {
 			item.InputSchema["required"] = []string{"reference"}
 			item.Route = append(item.Route, "--environment", cmp.Or(s.environment, "default"))

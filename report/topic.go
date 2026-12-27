@@ -3,7 +3,7 @@ package report
 import (
 	"strings"
 
-	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/v2/assess"
 )
 
 // Topic returns the check family used for selection and report grouping.

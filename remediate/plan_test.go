@@ -1,21 +1,24 @@
 package remediate_test
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/remediate"
@@ -33,7 +36,7 @@ func sample(t *testing.T) (report.Report, map[string]*baseline.Posture) {
 		t.Fatal(err)
 	}
 	dev := device.Device{ID: "access-1", Mgmt: netip.MustParseAddr("192.0.2.11"), Vendor: "h3c"}
-	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{CapturedAt: time.Unix(100, 0), Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}
+	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{Origin: cache.SourceCollected, Identity: cache.IdentityMatched, CapturedAt: time.Unix(100, 0), Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}
 	var checks []report.Check
 	for _, id := range []assess.RuleID{"snmp.community_acl", "snmp.default_community"} {
 		checks = append(checks, report.Check{ID: id, Requires: []evidence.Dimension{baseline.FacetSNMP}})
@@ -261,5 +264,52 @@ func TestReplayBindsEffectiveRuleDefinition(t *testing.T) {
 	rows = remediate.Recheck(d, d, models[d.Device.ID], saved.Checks[:1], rep.Checks[:1])
 	if len(rows) != 1 || rows[0].State != "still_open" {
 		t.Fatal(rows)
+	}
+}
+
+func TestBuildStreamBindsSourceAndSchedule(t *testing.T) {
+	t.Parallel()
+	rep, models := sample(t)
+	first := rep.Devices[0]
+	second := first
+	second.Device.ID = "access-2"
+	second.Device.Mgmt = netip.MustParseAddr("192.0.2.12")
+	second.Results = slices.Clone(first.Results)
+	for i := range second.Results {
+		f := &second.Results[i].Finding
+		f.Evidence = slices.Clone(f.Evidence)
+		f.Evidence[0].Device = second.Device.ID
+	}
+	model := *models[first.Device.ID]
+	model.Device = second.Device
+	models[second.Device.ID] = &model
+	second.Source.Origin = cache.SourceReused
+	rep.Devices = []report.Device{second, first}
+	render := func(remediate.RenderInput) remediate.RenderResult {
+		return remediate.RenderResult{Status: remediate.Ready, Stages: []remediate.Stage{{Name: "test", Verify: "test", Commands: change.Commands("test")}}}
+	}
+	got, err := remediate.BuildStream(t.Context(), nil, nil, render, func(visit func(report.Device, *baseline.Posture, []report.Check) error) error {
+		var wg sync.WaitGroup
+		errs := make([]error, len(rep.Devices))
+		for i, d := range rep.Devices {
+			wg.Go(func() { errs[i] = visit(d, models[d.Device.ID], rep.Checks) })
+		}
+		wg.Wait()
+		return errors.Join(errs...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := remediate.Build(nil, rep, models, render)
+	if err != nil || got.Digest != expected.Digest {
+		t.Fatalf("stream differs %v, got %s want %s", err, got.Digest, expected.Digest)
+	}
+	if len(got.Waves) != 1 || !slices.Equal(got.Waves[0], []string{first.Device.ID}) || got.Devices[1].Actions[0].Status != remediate.Manual {
+		t.Fatalf("unverified source entered deployment: %+v", got)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := remediate.BuildContext(ctx, nil, rep, models, render); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
 	}
 }

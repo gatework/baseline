@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"time"
@@ -15,13 +14,16 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	ncboot "github.com/gatework/net-connector/bootstrap"
-	"github.com/gatework/netops/assess"
-	textrule "github.com/gatework/netops/baseline"
-	nbootstrap "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/store"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/assess"
+	textrule "github.com/gatework/netops/v2/baseline"
+	"github.com/gatework/netops/v2/batch"
+	nbootstrap "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/governance"
+	"github.com/gatework/netops/v2/store"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -44,6 +46,15 @@ const Name = "baseline"
 // paths resolve against the file's directory, "~" against the home
 // directory.
 type Config struct {
+	Logger     *slog.Logger `yaml:"-"`
+	NoSettings bool         `yaml:"-"`
+	compiled   *compiledPolicy
+	naming     *inventory.Naming
+	Change     struct {
+		MaxDevices *int   `yaml:"max_devices,omitempty"`
+		Window     string `yaml:"window_utc,omitempty"`
+	} `yaml:"change,omitempty"`
+
 	Environment string        `yaml:"environment,omitempty"`
 	MaxAge      time.Duration `yaml:"-"`
 	Pinned      *snapshot.Set `yaml:"-"`
@@ -121,16 +132,36 @@ func LoadSettings(ctx context.Context, explicit string, environ map[string]strin
 	if err != nil {
 		return Config{}, err
 	}
-	return parseSettings(document, env)
+	c, err := ParseSettings(document, env)
+	c.NoSettings = disabled
+	return c, err
 }
 
-func parseSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) (Config, error) {
+// ParseSettings decodes the application document and validates its local structure.
+func ParseSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) (Config, error) {
 	home := env.Home
-	var c Config
+	c := Config{Workers: batch.DefaultWorkers}
 	if document.Path != "" {
 		if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
 			return Config{}, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
 		}
+	}
+	if c.Snapshot != "" && !evidence.Digest(c.Snapshot).Valid() {
+		return Config{}, nbootstrap.FieldError("snapshot")
+	}
+	if c.Workers < 1 || c.Workers > nbootstrap.MaxActiveDevices {
+		return Config{}, nbootstrap.FieldError("parallel")
+	}
+	if err := vendors.ValidateAliases(c.Vendors); err != nil {
+		return Config{}, nbootstrap.FieldError("vendors")
+	}
+	rules, err := c.namingRules()
+	if err != nil {
+		return Config{}, nbootstrap.FieldError("naming")
+	}
+	c.naming = rules
+	if _, err := c.ChangePolicy(); err != nil {
+		return Config{}, err
 	}
 	dir := filepath.Dir(document.Path)
 	c.settingsPath = document.Path
@@ -142,24 +173,65 @@ func parseSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) (Config
 	return c, nil
 }
 
-// ValidateSettings checks the document's naming rules and resolves its policy with
-// the same catalog used for inspections. It does not open a device or an archive.
-func ValidateSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) error {
-	c, err := parseSettings(document, env)
-	if err != nil {
+// ChangePolicy converts independent operator settings to the shared wave gate.
+func (c *Config) ChangePolicy() (governance.Policy, error) {
+	policy := governance.Policy{RequireTicket: true}
+	if limit := c.Change.MaxDevices; limit != nil {
+		if *limit < 1 {
+			return governance.Policy{}, nbootstrap.FieldError("change.max_devices")
+		}
+		policy.MaxDevices = map[governance.Class]int{governance.ClassNormal: *limit}
+	}
+	if text := c.Change.Window; text != "" {
+		window, err := governance.ParseWindow(text, time.UTC)
+		if err != nil {
+			return governance.Policy{}, nbootstrap.FieldError("change.window_utc")
+		}
+		policy.Windows = []governance.Window{window}
+	}
+	return policy, nil
+}
+
+type compiledPolicy struct {
+	policy  *policy.Policy
+	catalog *assess.Catalog[*baseline.Posture]
+}
+
+// Compile freezes policy and catalog together for an invocation. Call this
+// after applying overrides and before selecting any inspection targets.
+func (c *Config) Compile(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := c.namingRules(); err != nil {
-		return nbootstrap.FieldError("naming")
+	if c.compiled != nil {
+		return nil
 	}
-	pol, err := LoadPolicy(c.Policy)
+	pol, err := LoadPolicy(ctx, c.Policy)
 	if err != nil {
-		return nbootstrap.FieldError("policy")
+		return fmt.Errorf("%w: %w", nbootstrap.FieldError("policy"), err)
 	}
-	if _, err := Catalog(pol); err != nil {
-		return nbootstrap.FieldError("policy")
+	catalog, err := Catalog(pol)
+	if err != nil {
+		return fmt.Errorf("%w: %w", nbootstrap.FieldError("policy"), err)
 	}
+	c.compiled = &compiledPolicy{pol, catalog}
 	return nil
+}
+
+// CheckCatalog returns the compiled catalog without opening any evidence.
+func (c *Config) CheckCatalog(ctx context.Context) (*assess.Catalog[*baseline.Posture], error) {
+	if err := c.Compile(ctx); err != nil {
+		return nil, err
+	}
+	return c.compiled.catalog, nil
+}
+
+// Classify projects naming labels for selection without changing inventory identity.
+func (c *Config) Classify(d device.Device) device.Device {
+	if c.naming == nil {
+		return d
+	}
+	return c.naming.Classify(d)
 }
 
 // OpenArchive returns the planned members with their verified companion identities.
@@ -181,23 +253,26 @@ type App struct {
 // Build wires the application for c. An empty policy path uses the empty
 // policy: every check with its default parameters.
 func Build(c Config, logger *slog.Logger) (*App, error) {
-	return BuildAt(c, logger, time.Now)
+	return BuildAt(context.Background(), c, logger, time.Now)
 }
 
 // BuildAt constructs an application with the supplied inspection clock.
-func BuildAt(c Config, logger *slog.Logger, now func() time.Time) (*App, error) {
+func BuildAt(ctx context.Context, c Config, logger *slog.Logger, now func() time.Time) (*App, error) {
 	naming, err := c.namingRules()
 	if err != nil {
 		return nil, err
 	}
-	return build(c, logger, naming, now)
+	return build(ctx, c, logger, naming, now)
 }
 
-func (c Config) namingRules() (*inventory.Naming, error) {
+func (c *Config) namingRules() (*inventory.Naming, error) {
+	if c.naming != nil {
+		return c.naming, nil
+	}
 	return inventory.NewNaming(cmp.Or(c.Naming.Pattern, inventory.DefaultPattern), c.Naming.Roles)
 }
 
-func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time) (*App, error) {
+func build(ctx context.Context, c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time) (*App, error) {
 	if c.Source == "" {
 		return nil, errors.New("bootstrap: no source directory")
 	}
@@ -205,7 +280,7 @@ func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() t
 	if c.Pinned != nil {
 		src = source.NewPinnedSet(c.Pinned, ncboot.CleanConfig)
 	}
-	app, err := buildSource(c, logger, naming, now, src)
+	app, err := buildSource(ctx, c, logger, naming, now, src)
 	if err != nil {
 		return nil, err
 	}
@@ -215,15 +290,11 @@ func build(c Config, logger *slog.Logger, naming *inventory.Naming, now func() t
 	return app, nil
 }
 
-func buildSource(c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time, src workflow.Source) (*App, error) {
-	pol, err := LoadPolicy(c.Policy)
-	if err != nil {
+func buildSource(ctx context.Context, c Config, logger *slog.Logger, naming *inventory.Naming, now func() time.Time, src workflow.Source) (*App, error) {
+	if err := c.Compile(ctx); err != nil {
 		return nil, err
 	}
-	catalog, err := Catalog(pol)
-	if err != nil {
-		return nil, err
-	}
+	pol, catalog := c.compiled.policy, c.compiled.catalog
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
 		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredAccess: check.WiredAccess,
@@ -235,14 +306,14 @@ func buildSource(c Config, logger *slog.Logger, naming *inventory.Naming, now fu
 }
 
 // LoadPolicy reads the policy: inline, from its path, or the empty policy.
-func LoadPolicy(p Policy) (*policy.Policy, error) {
+func LoadPolicy(ctx context.Context, p Policy) (*policy.Policy, error) {
 	body := []byte("layers: []\n")
 	switch {
 	case p.Inline != nil:
 		body = p.Inline
 	case p.Path != "":
 		var err error
-		if body, err = os.ReadFile(p.Path); err != nil {
+		if body, _, err = nbootstrap.ReadFile(ctx, p.Path, false); err != nil {
 			return nil, fmt.Errorf("bootstrap: %w", err)
 		}
 	}

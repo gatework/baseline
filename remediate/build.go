@@ -8,10 +8,12 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -55,20 +57,62 @@ func BuildContext(ctx context.Context, saved *report.Report, fresh report.Report
 	if len(overrides) == 1 {
 		targets = overrides[0]
 	}
-	index, err := newPlanIndex(saved, fresh.Checks)
+	return BuildStream(ctx, saved, targets, render, func(visit func(report.Device, *baseline.Posture, []report.Check) error) error {
+		for _, d := range fresh.Devices {
+			if err := visit(d, postures[d.Device.ID], fresh.Checks); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// BuildStream consumes one checked device and its corresponding model per
+// callback. The producer must use one common check declaration, propagate
+// callback errors and join all workers before returning. Only device plans
+// survive the callback. The renderer may be called concurrently.
+func BuildStream(ctx context.Context, saved *report.Report, targets Targets, render Renderer, review func(visit func(report.Device, *baseline.Posture, []report.Check) error) error) (Plan, error) {
+	var (
+		once     sync.Once
+		index    planIndex
+		indexErr error
+		mu       sync.Mutex
+	)
+	plan := Plan{Schema: PlanSchema}
+	if review == nil {
+		return Plan{}, fmt.Errorf("%w: missing assessment", ErrInvalid)
+	}
+	err := review(func(d report.Device, p *baseline.Posture, checks []report.Check) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		once.Do(func() { index, indexErr = newPlanIndex(saved, checks) })
+		if indexErr != nil {
+			return indexErr
+		}
+		if len(checks) == 0 || !reflect.DeepEqual(index.checks, checks) {
+			return fmt.Errorf("%w: missing or inconsistent checks", ErrInvalid)
+		}
+		dp, err := index.device(ctx, d, p, targets[d.Device.ID], render)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		plan.Devices = append(plan.Devices, dp)
+		mu.Unlock()
+		return nil
+	})
 	if err != nil {
 		return Plan{}, err
 	}
-	if err := validateTargets(targets, fresh.Devices, index.decl); err != nil {
+	if err := ctx.Err(); err != nil {
 		return Plan{}, err
 	}
-	plan := Plan{Schema: PlanSchema}
-	for _, d := range fresh.Devices {
-		dp, err := index.device(ctx, d, postures[d.Device.ID], targets[d.Device.ID], render)
-		if err != nil {
-			return Plan{}, err
-		}
-		plan.Devices = append(plan.Devices, dp)
+	if len(plan.Devices) == 0 {
+		return Plan{}, fmt.Errorf("%w: empty assessment", ErrInvalid)
+	}
+	if err := validateTargets(targets, plan.Devices, index.decl); err != nil {
+		return Plan{}, err
 	}
 	slices.SortFunc(plan.Devices, func(a, b DevicePlan) int { return cmp.Compare(a.Device.ID, b.Device.ID) })
 	waves, err := schedule(plan.Devices)
@@ -83,7 +127,7 @@ func BuildContext(ctx context.Context, saved *report.Report, fresh report.Report
 	return plan, plan.Validate()
 }
 
-func validateTargets(targets Targets, devices []report.Device, checks map[assess.RuleID]report.Check) error {
+func validateTargets(targets Targets, devices []DevicePlan, checks map[assess.RuleID]report.Check) error {
 	selected := make(map[string]bool, len(devices))
 	for _, d := range devices {
 		selected[d.Device.ID] = true
@@ -141,7 +185,8 @@ func newPlanIndex(saved *report.Report, checks []report.Check) (planIndex, error
 }
 
 func (x planIndex) device(ctx context.Context, d report.Device, p *baseline.Posture, targets map[assess.RuleID]Target, render Renderer) (DevicePlan, error) {
-	dp := DevicePlan{Device: d.Device.Clone(), Vendor: d.Vendor, SourceDigest: d.Source.Digest}
+	dp := DevicePlan{Device: d.Device.Clone(), Vendor: d.Vendor, SourceDigest: d.Source.Digest,
+		SourceOrigin: d.Source.Origin, SourceIdentity: d.Source.Identity, CapturedAt: d.Source.CapturedAt, Snapshot: d.Source.Snapshot}
 	if p != nil {
 		dp.Version = p.Version
 		if p.Config != nil && p.Config.RawDigest() == d.Source.Digest {
@@ -188,8 +233,21 @@ func (x planIndex) device(ctx context.Context, d report.Device, p *baseline.Post
 		}
 	}
 	dp.Actions = g.actions(render)
+	if !d.Source.VerifiedForClosure() || d.Source.Identity != cache.IdentityMatched {
+		requireSourceReview(dp.Actions)
+	}
 	dp.UnusedTargets, err = g.unusedTargets(targets)
 	return dp, err
+}
+
+// Keep scripts for review while excluding them from executable waves.
+func requireSourceReview(actions []Action) {
+	for i := range actions {
+		a := &actions[i]
+		if a.Status == Ready {
+			a.Status, a.Reason, a.Qualification = Manual, "source_identity_unverified", ""
+		}
+	}
 }
 
 func (b *groupBuilder) unusedTargets(targets map[assess.RuleID]Target) (int, error) {

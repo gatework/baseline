@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // Chinese returns the operator-facing status of one device/check pair.
@@ -26,21 +26,21 @@ func (s Status) Chinese() string {
 	case StatusNotApplicable:
 		return "不适用"
 	case StatusUnsupported:
-		return "未评估"
+		return "不支持"
 	}
 	return "未评估"
 }
 
 // Health counts checks once, even when a check finds several problems on a device.
 type Health struct {
-	Passed      int `json:"passed"`
-	Failed      int `json:"failed"`
-	Waived      int `json:"waived"`
-	Unsupported int `json:"unassessed"`
-	Disabled    int `json:"disabled"`
-	Errors      int `json:"errors"`
-	// MissingEvidence is the subset of unassessed checks with missing or
-	// partial evidence, as distinct from unsupported platform features.
+	Passed        int `json:"passed"`
+	Failed        int `json:"failed"`
+	Waived        int `json:"waived"`
+	Unsupported   int `json:"unsupported"`
+	NotApplicable int `json:"not_applicable"`
+	Disabled      int `json:"disabled"`
+	Errors        int `json:"errors"`
+	// MissingEvidence counts checks without enough evidence to assign a verdict.
 	MissingEvidence int `json:"missing_evidence"`
 	// PartialFailures counts failed checks with additional unresolved evidence.
 	// They remain in Failed and count only once in the rate.
@@ -73,7 +73,7 @@ func (h Health) Status() string {
 		return HealthNoncompliant
 	case h.unavailable:
 		return HealthUnavailable
-	case h.Errors > 0 && h.Passed+h.Waived+h.Unsupported+h.Disabled == 0:
+	case h.Errors > 0 && h.Passed+h.Waived+h.Unsupported+h.NotApplicable+h.MissingEvidence+h.Disabled == 0:
 		return HealthUnavailable
 	case h.Errors > 0 || h.MissingEvidence > 0:
 		return HealthIncomplete
@@ -106,8 +106,9 @@ func (d Device) Health(checks []Check) Health {
 			h.Errors++
 		case StatusIncomplete:
 			h.MissingEvidence++
-			h.Unsupported++
-		case StatusNotApplicable, StatusUnsupported:
+		case StatusNotApplicable:
+			h.NotApplicable++
+		case StatusUnsupported:
 			h.Unsupported++
 		}
 	}

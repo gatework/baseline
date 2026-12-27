@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/gatework/net-connector/driver"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // candidateSession is the operational read/command port on a PAN-OS session.

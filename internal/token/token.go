@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/parse"
 )
 
 // Words is one statement split on white space, with double-quoted words
@@ -90,11 +90,11 @@ var keywordPattern = regexp.MustCompile(`^[a-z][a-z0-9+-]*[a-z+]$`)
 // lowercase keyword.
 func Keyword(n *parse.Node, d config.Dialect) string {
 	limit := 1
-	if n.Depth == 0 && !d.SensitiveLine(n.Text) {
+	if n.Depth() == 0 && !d.SensitiveLine(n.Text()) {
 		limit = 2
 	}
 	out := make([]string, 0, limit)
-	for _, s := range Split(n.Text) {
+	for _, s := range Split(n.Text()) {
 		if len(out) == limit || !keywordPattern.MatchString(s) {
 			break
 		}

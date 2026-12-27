@@ -6,27 +6,50 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store/backup"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/store/backup"
 
 	"github.com/gatework/baseline"
 )
 
 // Source describes the selected backup and the receipt used to verify it.
 type Source struct {
-	Attempt     *cache.Status   `json:"attempt,omitempty"`
-	Environment string          `json:"environment,omitempty"`
-	Origin      cache.Source    `json:"origin,omitempty"`
-	Cached      bool            `json:"cached,omitempty"`
-	File        string          `json:"file,omitempty"`
-	Status      backup.Status   `json:"status"`
-	Reason      string          `json:"reason,omitempty"`
-	CapturedAt  time.Time       `json:"captured_at,omitzero"`
-	Digest      evidence.Digest `json:"sha256,omitempty"`
-	Bytes       int64           `json:"bytes,omitempty"`
+	Identity    cache.IdentityStatus `json:"identity,omitempty"`
+	Snapshot    evidence.Digest      `json:"snapshot_id,omitempty"`
+	Attempt     *cache.Status        `json:"attempt,omitempty"`
+	Environment string               `json:"environment,omitempty"`
+	Origin      cache.Source         `json:"origin,omitempty"`
+	Cached      bool                 `json:"cached,omitempty"`
+	File        string               `json:"file,omitempty"`
+	Status      backup.Status        `json:"status"`
+	Reason      string               `json:"reason,omitempty"`
+	CapturedAt  time.Time            `json:"captured_at,omitzero"`
+	Digest      evidence.Digest      `json:"sha256,omitempty"`
+	Bytes       int64                `json:"bytes,omitempty"`
+}
+
+// VerifiedForClosure requires a verified live identity or a pinned snapshot.
+// A configuration import proves what was stored, not a physical session.
+func (s Source) VerifiedForClosure() bool {
+	if s.Status != backup.StatusAvailable || !s.Digest.Valid() || s.Cached || s.Reason != "" || s.CapturedAt.IsZero() || s.Attempt != nil && s.Attempt.Failed() {
+		return false
+	}
+	switch s.Origin {
+	case cache.SourceCollected:
+		return s.Identity == cache.IdentityMatched
+	case cache.SourceStored:
+		return s.Snapshot.Valid() && (s.Identity == "" || s.Identity == cache.IdentityMatched)
+	case cache.SourceReused, cache.SourceFallback, cache.SourceUnavailable:
+		return false
+	}
+	return false
+}
+
+func (s Source) identityIncomplete() bool {
+	return (s.Identity != "" || s.Origin == cache.SourceCollected) && s.Identity != cache.IdentityMatched
 }
 
 // Verification distinguishes a known violation from an incomplete inspection.
@@ -46,7 +69,7 @@ const (
 
 func (d Device) verification(checks []Check) Verification {
 	h := d.Health(checks)
-	v := Verification{Compliance: NotApplicable, Complete: d.Error == "" && h.Errors == 0 && h.MissingEvidence == 0 && h.PartialFailures == 0}
+	v := Verification{Compliance: NotApplicable, Complete: d.Error == "" && !d.Source.identityIncomplete() && h.Errors == 0 && h.MissingEvidence == 0 && h.PartialFailures == 0}
 	// A report may include outcomes outside the displayed check selection.
 	for _, o := range d.Rules {
 		if status := d.outcome(o); status == StatusIncomplete || status == StatusError {
@@ -73,6 +96,8 @@ func (d Device) outcome(o assess.RuleOutcome) Status {
 		switch {
 		case d.RuleIncomplete(o.Rule):
 			return StatusIncomplete
+		case d.outsideScope(o.Rule):
+			return StatusNotApplicable
 		case o.Rule == "nac.dot1x" && d.WiredDeployment != nil && d.WiredDeployment.Status == baseline.PortsNotApplicable:
 			return StatusNotApplicable
 		case o.Rule == "nac.dot1x" && d.Wired == baseline.WiredOther:
@@ -192,7 +217,7 @@ func Observations(path string, checked []Device) backup.Observations {
 		record := backup.Record{
 			Host: d.Device.Mgmt, Name: d.Device.Name, Vendor: cmp.Or(d.Device.Vendor, d.Device.Platform), File: src.File,
 			Status: src.Status, Reason: src.Reason, CapturedAt: src.CapturedAt, Digest: string(src.Digest), Bytes: src.Bytes,
-			Source: cache.SourceUnavailable,
+			Source: cache.SourceUnavailable, SessionIdentity: src.Identity,
 		}
 		if src.Status == backup.StatusAvailable {
 			record.Source = cache.SourceCollected
@@ -222,6 +247,9 @@ func Observations(path string, checked []Device) backup.Observations {
 // RuleIncomplete reports incomplete observations for an executed check even
 // when a separate binding on the same device proves a violation.
 func (d Device) RuleIncomplete(id assess.RuleID) bool {
+	if d.Source.identityIncomplete() || slices.ContainsFunc(d.Objects[id], func(o Object) bool { return o.Status == StatusIncomplete }) {
+		return true
+	}
 	switch id {
 	case "service.ssh_acl":
 		return d.Coverage.Status(baseline.FacetSSHACLSources) == evidence.StatusPartial
@@ -235,7 +263,7 @@ func (d Device) RuleIncomplete(id assess.RuleID) bool {
 		}
 		return d.Wired == baseline.WiredUnknown
 	case "nac.ports":
-		return d.PortAccess != nil && d.PortAccess.Incomplete()
+		return d.PortAccess == nil || d.PortAccess.Incomplete()
 	}
 	return false
 }

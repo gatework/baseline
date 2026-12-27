@@ -4,9 +4,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/secret"
 )
 
 // Posture is the management-plane model of one device's configuration.
@@ -54,9 +54,10 @@ func (p *Posture) HasACL(name string) bool {
 
 // Logging is the remote syslog configuration.
 type Logging struct {
-	State  State    `json:"state"`
-	Hosts  []Server `json:"hosts,omitempty"`
-	Source string   `json:"source,omitempty"`
+	State      State    `json:"state"`
+	Hosts      []Server `json:"hosts,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	SourceLine int      `json:"source_line,omitempty"`
 }
 
 // Time is the clock configuration.

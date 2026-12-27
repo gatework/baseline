@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
@@ -155,7 +155,7 @@ func TestVerificationUsesEffectiveStatuses(t *testing.T) {
 	checks := []report.Check{{ID: id}}
 	rep := report.NewWithChecks(time.Time{}, checks, []report.Device{d})
 	s := rep.Summary()
-	if rep.SchemaVersion != 4 || rep.Devices[0].Verification != (report.Verification{Compliance: report.Waived, Complete: true}) ||
+	if rep.SchemaVersion != 5 || rep.Devices[0].Verification != (report.Verification{Compliance: report.Waived, Complete: true}) ||
 		s.WaivedDevices != 1 || s.Compliant != 0 || rep.Compliant() != 0 || s.PassRate != nil {
 		t.Fatalf("waived-only device: %+v, %+v", rep.Devices[0].Verification, s)
 	}

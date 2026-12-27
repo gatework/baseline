@@ -7,10 +7,10 @@ import (
 	"strings"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -60,10 +60,10 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		irfPorts:      map[string]int{},
 	}
 	// The port-security switch applies to every interface regardless of section order.
-	for _, n := range doc.Root().Children {
-		switch n.Text {
+	for n := range doc.Root().Children() {
+		switch n.Text() {
 		case "port-security enable":
-			x.securityLine = n.Line.Number
+			x.securityLine = n.Line().Number
 		case "undo port-security enable":
 			x.securityLine = 0
 		}
@@ -77,7 +77,8 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 		&x.p.Services.HTTP, &x.p.Services.HTTPS, &x.p.Services.NETCONF} {
 		s.State = baseline.StateDisabled
 	}
-	for i, n := range doc.Root().Children {
+	for i := range doc.Root().ChildCount() {
+		n := doc.Root().ChildAt(i)
 		if i%256 == 0 && ctx.Err() != nil {
 			return baseline.Extraction{}, ctx.Err()
 		}
@@ -111,7 +112,7 @@ type extraction struct {
 
 // statement dispatches one top-level statement or block.
 func (x *extraction) statement(n *parse.Node) {
-	w := token.Split(n.Text)
+	w := token.Split(n.Text())
 	undo := w.At(0) == "undo"
 	if undo {
 		w = w.From(1)
@@ -120,7 +121,7 @@ func (x *extraction) statement(n *parse.Node) {
 	case "sysname":
 		x.p.Hostname = w.At(1)
 	case "version":
-		x.p.Version = strings.TrimSpace(strings.TrimPrefix(n.Text, "version"))
+		x.p.Version = strings.TrimSpace(strings.TrimPrefix(n.Text(), "version"))
 	case "hwtacacs", "radius":
 		x.aaaScheme(n, w)
 	case "domain":
@@ -192,5 +193,5 @@ func (x *extraction) finish() {
 
 // unknown records n as an undecoded statement of facet.
 func (x *extraction) unknown(n *parse.Node, facet evidence.Dimension) {
-	x.tally.Unrecognized(facet, n.Line.Number, token.Keyword(n, x.p.Config.Dialect()))
+	x.tally.Unrecognized(facet, n.Line().Number, token.Keyword(n, x.p.Config.Dialect()))
 }

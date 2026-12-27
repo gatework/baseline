@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/mgmt"
@@ -16,8 +16,8 @@ import (
 
 // defaultLine establishes platform defaults before reading any line subcommands.
 func (x *extraction) defaultLine(n *parse.Node) baseline.Line {
-	w := token.Split(n.Text)
-	l := baseline.Line{Range: strings.Join(w.From(2), " "), Idle: defaultIdle, IdleSet: true, Line: n.Line.Number}
+	w := token.Split(n.Text())
+	l := baseline.Line{Range: strings.Join(w.From(2), " "), Idle: defaultIdle, IdleSet: true, Line: n.Line().Number}
 	l.Kind = baseline.LineConsole
 	switch w.At(1) {
 	case "vty":
@@ -34,8 +34,8 @@ func (x *extraction) defaultLine(n *parse.Node) baseline.Line {
 func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 	l := x.defaultLine(n)
 	login, local, password := false, false, false
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		switch {
 		case cw.Prefix("login", "authentication"):
 			l.MethodSet = cw.At(2)
@@ -47,26 +47,26 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 			password = true
 		case cw.Prefix("transport", "input"):
 			l.Protocols, l.ProtocolUnknown = transports(cw.From(2))
-			l.ProtocolLine = c.Line.Number
+			l.ProtocolLine = c.Line().Number
 		case cw.Prefix("no", "transport", "input"), cw.Prefix("default", "transport", "input"):
-			l.Protocols, l.ProtocolLine = x.defaultTransports(), c.Line.Number
+			l.Protocols, l.ProtocolLine = x.defaultTransports(), c.Line().Number
 			l.ProtocolUnknown = l.Protocols == nil
 		case cw.Prefix("exec-timeout"):
 			m, err1 := strconv.Atoi(cw.At(1))
 			s, err2 := strconv.Atoi(cmp.Or(cw.At(2), "0"))
 			if err1 != nil || err2 != nil {
-				x.tally.Unrecognized(baseline.FacetLine, c.Line.Number, token.Keyword(c, x.p.Config.Dialect()))
+				x.tally.Unrecognized(baseline.FacetLine, c.Line().Number, token.Keyword(c, x.p.Config.Dialect()))
 				continue
 			}
 			l.Idle = time.Duration(m)*time.Minute + time.Duration(s)*time.Second
 		case cw.Prefix("access-class"):
 			if !cw.Has("out") {
-				l.ACL, l.ACLLine = cw.At(1), c.Line.Number
+				l.ACL, l.ACLLine = cw.At(1), c.Line().Number
 			}
 		case cw.Prefix("authorization", "commands", "15"):
-			l.CommandAuthorizationSet, l.CommandAuthorizationLine = cw.At(3), c.Line.Number
+			l.CommandAuthorizationSet, l.CommandAuthorizationLine = cw.At(3), c.Line().Number
 		case cw.Prefix("accounting", "commands", "15"):
-			l.CommandAccountingSet, l.CommandAccountingLine = cw.At(3), c.Line.Number
+			l.CommandAccountingSet, l.CommandAccountingLine = cw.At(3), c.Line().Number
 		}
 	}
 	switch {
@@ -112,7 +112,7 @@ func (x *extraction) account(n *parse.Node, w token.Words) {
 	if !ok {
 		i = len(x.p.Accounts)
 		x.users[name] = i
-		x.p.Accounts = append(x.p.Accounts, baseline.Account{Name: name, Line: n.Line.Number})
+		x.p.Accounts = append(x.p.Accounts, baseline.Account{Name: name, Line: n.Line().Number})
 	}
 	a := &x.p.Accounts[i]
 	if lvl, ok := w.After("privilege"); ok {
@@ -139,9 +139,9 @@ func (x *extraction) ip(n *parse.Node, w token.Words, no bool) {
 	}
 	switch {
 	case w.Prefix("ip", "http", "server"):
-		svc.HTTP.State, svc.HTTP.Line = state, n.Line.Number
+		svc.HTTP.State, svc.HTTP.Line = state, n.Line().Number
 	case w.Prefix("ip", "http", "secure-server"):
-		svc.HTTPS.State, svc.HTTPS.Line = state, n.Line.Number
+		svc.HTTPS.State, svc.HTTPS.Line = state, n.Line().Number
 	case w.Prefix("ip", "http", "access-class"):
 		svc.HTTP.ACL = w.At(len(w) - 1)
 		svc.HTTPS.ACL = svc.HTTP.ACL
@@ -152,12 +152,12 @@ func (x *extraction) ip(n *parse.Node, w token.Words, no bool) {
 		if w.At(2) != "standard" && w.At(2) != "extended" {
 			name = w.At(2)
 		}
-		a := baseline.ACL{Name: name, Rules: len(n.Children), Line: n.Line.Number}
+		a := baseline.ACL{Name: name, Rules: n.ChildCount(), Line: n.Line().Number}
 		if len(w) == 4 && w.At(2) == "standard" {
 			var bad *parse.Node
 			a.Sources, bad = mgmt.SourceSet(n, false)
 			if bad != nil {
-				x.tally.Unrecognized(baseline.FacetACL, bad.Line.Number, token.Keyword(bad, x.p.Config.Dialect()))
+				x.tally.Unrecognized(baseline.FacetACL, bad.Line().Number, token.Keyword(bad, x.p.Config.Dialect()))
 			}
 		}
 		x.p.ACLs[name] = a
@@ -181,10 +181,10 @@ func (x *extraction) resolveCommands(l *baseline.Line) {
 	l.CommandAuthorization = auth.Commands.Remote()
 	l.CommandAccounting = acct.CommandAccounting.Remote()
 	if l.CommandAuthorizationLine != 0 && len(auth.Commands) == 0 {
-		x.tally.Unrecognized(baseline.FacetManagementPaths, l.CommandAuthorizationLine, "authorization commands")
+		x.tally.Unrecognized(baseline.FacetAAACommandAuthorization, l.CommandAuthorizationLine, "authorization commands")
 	}
 	if l.CommandAccountingLine != 0 && len(acct.CommandAccounting) == 0 {
-		x.tally.Unrecognized(baseline.FacetManagementPaths, l.CommandAccountingLine, "accounting commands")
+		x.tally.Unrecognized(baseline.FacetAAAAccounting, l.CommandAccountingLine, "accounting commands")
 	}
 }
 

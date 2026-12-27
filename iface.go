@@ -1,6 +1,6 @@
 package baseline
 
-import "github.com/gatework/netops/evidence"
+import "github.com/gatework/netops/v2/evidence"
 
 // PortMode is the layer-2 role of an interface.
 type PortMode string

@@ -3,8 +3,8 @@ package cli
 import (
 	"context"
 
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/store/environment"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/store/environment"
 )
 
 // recordAssessment binds every selected rule, including unassessed rules, to

@@ -13,16 +13,16 @@ import (
 	"github.com/gatework/net-connector/connectortest"
 	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/vendors"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/collection"
-	"github.com/gatework/netops/credential"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/ops"
-	"github.com/gatework/netops/secret"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/collection"
+	"github.com/gatework/netops/v2/credential"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/ops"
+	"github.com/gatework/netops/v2/secret"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 var _ ops.ConfigCapturer = (*connector.Session)(nil)
@@ -69,13 +69,17 @@ func verifyTruncatedCollection(t *testing.T, platform, cmd string, cause error, 
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	d := device.Device{ID: "d1", Mgmt: netip.MustParseAddr("192.0.2.10"), Platform: platform}.Normalize()
+	name := "sw1"
+	if platform == "palo_alto" {
+		name = "fw"
+	}
+	d := device.Device{ID: "d1", Name: name, Mgmt: netip.MustParseAddr("192.0.2.10"), Platform: platform}.Normalize()
 	profile := nboot.Environment{Inventory: filepath.Join(root, "devices.yml"), CacheDir: root, ConfigTTL: time.Hour}
-	body := fmt.Sprintf("devices: [{id: %s, mgmt: %s, platform: %s}]\n", d.ID, d.Mgmt, d.Platform)
+	body := fmt.Sprintf("devices: [{id: %s, name: %s, mgmt: %s, platform: %s}]\n", d.ID, d.Name, d.Mgmt, d.Platform)
 	if err := os.WriteFile(profile.Inventory, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := collection.OpenConfigurations(t.Context(), nboot.Env{Home: root}, profile, dialer.Port())
+	c, err := collection.OpenConfigurationsWithOptions(t.Context(), nboot.Env{Home: root}, profile, dialer.Port(), collection.RequireIdentity())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +92,7 @@ func verifyTruncatedCollection(t *testing.T, platform, cmd string, cause error, 
 		t.Fatal("first collection returned no successful output")
 	}
 	verified, err := c.Read(t.Context(), d, cache.ModeOffline)
-	if err != nil || verified.Text == "" {
+	if err != nil || verified.Text == "" || !verified.Reusable(time.Now(), time.Hour) {
 		t.Fatalf("verified configuration archive: %v", err)
 	}
 	fresh, err := c.Collect(t.Context(), d, nil)

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/gatework/net-connector/driver"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 type lockFixture struct {

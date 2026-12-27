@@ -1,6 +1,6 @@
 package cli
 
-import "github.com/gatework/netops/term"
+import "github.com/gatework/netops/v2/term"
 
 // Operator-facing CLI text (STANDARD NAM-10).
 const (
@@ -13,7 +13,7 @@ const (
 	shortChecks   = "列出全部检查项"
 
 	flagConfig    = "配置文件（默认 $BASELINE_CONFIG、./baseline.yml、~/.gatework/baseline.yml）"
-	flagPolicy    = "基线策略文件"
+	flagPolicy    = "离线试算策略文件，正式巡检请使用 --settings"
 	flagSelect    = "选择纳入范围的设备，可重复"
 	flagFormat    = "输出格式"
 	flagFailOn    = "存在不低于该严重级的未豁免问题时以退出码 3 结束"
@@ -104,7 +104,7 @@ const (
 	errInterfaceContext     = "--interface 需要 nac.ports 检查项及完整接口名或缩写"
 	errUnknownInterface     = "设备 %s 的逐口判定中未找到接口 %s"
 	errDuplicateInterface   = "设备 %s 的多个接口匹配 %s"
-	errReport               = "报告格式或版本无效，需要 baseline.check.v1 或 baseline.report.v1"
+	errReport               = "报告格式或版本无效，需要 gatework.operation.v2 中的 baseline.check 或 baseline.report，结果版本 1"
 	errNeedDevice           = "请使用 --select 或 --device 指定一台设备"
 	errDuplicateDevice      = "多条记录匹配 %s，请核对清单中的设备身份"
 	errUnknownDevice        = "未找到设备 %s"
@@ -156,12 +156,6 @@ var sourceMessages = term.Messages{
 	"invalid_summary": "采集摘要无效", "collection_skipped": "采集已跳过", "collection_failed": "采集失败",
 }
 
-var topicNames = map[string]string{
-	"aaa": "管理登录、授权与计费", "account": "本地账户", "clock": "时区",
-	"iface": "接口", "line": "VTY 与 Console", "logging": "Syslog",
-	"nac": "802.1X 与 MAC 认证", "ntp": "时间同步", "service": "管理服务与 SSH ACL",
-	"snmp": "SNMP 管理", "text.comware": "Comware 最佳实践", "text.nxos": "NX-OS 最佳实践",
-}
 var repairReasons = map[string]string{
 	"absent_from_report":           "设备不在原报告中",
 	"backup_unavailable":           "需补采并校验该设备的备份",

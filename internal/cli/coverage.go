@@ -9,15 +9,20 @@ import (
 
 	"strconv"
 
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/report"
 )
+
+type coverageResult struct {
+	selectedInventory
+	Rows []report.CoverageRow `json:"rows"`
+}
 
 func (a *app) coverageCmd() *cobra.Command {
 	return &cobra.Command{
@@ -35,10 +40,7 @@ func (a *app) coverageCmd() *cobra.Command {
 			out := bufio.NewWriter(cmd.OutOrStdout())
 			facets := baseline.Facets()
 			rows := rep.Coverage(facets)
-			if err := a.writeObserved(cmd, struct {
-				selectedInventory
-				Rows []report.CoverageRow `json:"rows"`
-			}{selected, rows}, selected.Targets); err != nil {
+			if err := a.writeObserved(cmd, coverageResult{selected, rows}, selected.Targets); err != nil {
 				return err
 			}
 			if a.json {

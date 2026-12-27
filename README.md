@@ -1,5 +1,7 @@
 # baseline
 
+升级前先读[NetOps v2 迁移步骤](docs/migration-v2.md)。旧库封存，正式复查和整改使用新证据。
+
 多厂商网络设备配置基线检查。把每台设备的配置提取成厂商无关的**管理面模型**，再按**可分层、可例外、可自举**的策略检查：
 
 3A（TACACS+/RADIUS、方法列表、命令授权与计费、主备服务器）· syslog · NTP（含主备次序）· 时区 · SNMP · VTY/Console · 管理服务（Telnet/HTTP/SSHv1）与 SSH ACL · 本地账户 · 802.1X/MAC 认证 · 接口 · 厂商最佳实践。
@@ -10,7 +12,7 @@
 
 ## 快速开始
 
-在仓库根目录运行以下示例，需要 Go、make 和 jq。请用 `go version` 确认 Go 版本至少为 1.27。示例把三台设备的合成备份导入独立的临时环境，后续命令使用同一份快照。
+本版本使用 netops/v2 v2.1.0 和 net-connector v0.30.0。在仓库根目录运行以下示例，需要 Go、make 和 jq。请用 `go version` 确认 Go 版本至少为 1.27。示例把三台设备的合成备份导入独立的临时环境，后续命令使用同一份快照。
 
 ```sh
 make build GOWORK=off
@@ -31,11 +33,11 @@ baseline_lab explain ntp.servers --environment lab --snapshot "$snapshot" --offl
 
 清单中的 `192.0.2.99` 刻意缺少备份。去掉导入命令的 `--exclude 192.0.2.99` 可演练部分缺失，导入会保留回执、返回快照 ID 并以 1 退出。后续常规用法假定已将 `bin` 加入 PATH 并配置了对应环境。
 
-配置文件按 `$BASELINE_CONFIG` → `./baseline.yml` → `~/.gatework/baseline.yml` 查找（gatework 各工具统一布局，见 netops `bootstrap`）。`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里；`--settings`、`-p` 覆盖文件中的值。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
+配置文件按 `$BASELINE_CONFIG` → `./baseline.yml` → `~/.gatework/baseline.yml` 查找（gatework 各工具统一布局，见 netops `bootstrap`）。`policy:` 可以写策略文件路径，也可以把策略直接内联在同一文件里。`--settings` 选择正式设置文件。`-p` 或 `--policy` 仅用于离线试算和查看候选规则。试算报告带有 `policy_basis=trial` 和策略摘要，不能用于整改或正式复验。示例见 [examples/baseline.yml](examples/baseline.yml)（引用 [examples/policy.yml](examples/policy.yml)）。
 
 数据源是配置备份目录：`plan.json`（含 host/name/vendor/backup_filename）加 `<名称>-<IP>.txt`；没有 `plan.json` 时按文件名扫描并按内容识别厂商。
 
-默认情况下，完成检查返回 0。设置 `--fail-on` 后，存在达到阈值的未豁免问题时返回 3。参数或配置错误返回 2。运行失败、缺失设备备份、规则执行出错或适用检查项的证据不足返回 1，仍可导出已有结果。用户中断返回 130。
+默认情况下，完成检查返回 0。设置 `--fail-on` 后，存在达到阈值的未豁免问题时返回 3。参数或配置错误返回 2。运行失败、缺失设备备份、规则执行出错或适用检查项的证据不足返回 1，仍可导出已有结果。变更结果待核时返回 4，保留执行 ID 并停止自动重试。用户中断返回 130。
 
 ## 按专项、设备查看与导出
 
@@ -79,7 +81,7 @@ baseline change --plan --environment lab --snapshot "$BEFORE" --report report.js
 baseline recheck --environment lab --report report.json --snapshot "$AFTER" --json
 ```
 
-在共享清单中选定设备后，普通检查优先使用环境缓存。使用 `--live` 强制采集，使用 `--offline` 断网检查。固定备份和按设备导出的运行快照均通过 `cache import` 导入。回放会校验选中配置的回执和正文。
+在共享清单中选定设备后，普通检查只读取环境缓存，未命中时报告缺证。使用 `--live` 强制采集，使用 `--offline` 断网检查。固定备份和按设备导出的运行快照均通过 `cache import` 导入。回放会校验选中配置的回执和正文。
 
 ```sh
 baseline check --environment dc1 --select 192.0.2.10 --offline --json
@@ -87,7 +89,7 @@ baseline cache import ./snapshots --environment lab
 baseline coverage --environment lab --snapshot "$SNAPSHOT" --select 192.0.2.10
 ```
 
-`check`、`coverage`、`survey` 和按设备执行的 `explain` 将配置证据写入 JSON 的 `.freshness[]`。每行包含设备、来源、观测时间和 SHA-256。自动刷新失败后采用旧配置时，`source` 为 `fallback`，`reason` 给出失败原因。缺失设备仍计入选中范围，检查不完整时退出码为 `1`。
+`check`、`coverage`、`survey` 和按设备执行的 `explain` 将配置证据写入 JSON 的 `.evidence[]`。每行包含设备和来源，可用配置另含观测时间和 SHA-256。身份回执见 `identity`，固定快照见 `snapshot_id`。遇到回退证据时，`source` 为 `fallback`，`reason` 给出失败原因。缺失设备仍计入选中范围，检查不完整时退出码为 `1`。
 
 ### 有线端口准入
 
@@ -103,13 +105,13 @@ baseline coverage --environment lab --snapshot "$SNAPSHOT" --select 192.0.2.10
 
 IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端口的描述可以证明互联用途。单向描述保留为提示。查询单台交换机会按需读取对端的归档配置以核实证据。即使指定 `--live`，也只连接选中的设备。缺少对端归档时，单向描述只作为提示。覆盖范围限于备份可见的接口。
 
-在设备策略层用 `disable: [nac.dot1x, nac.ports]` 排除整机的两项有线检查，也可以单独关闭其中一项。用 `exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]` 排除指定接口，接口缩写和全名等价，通配符在单段编号内匹配。排除聚合口会涵盖其成员。即使唯一配置了认证的接口被排除，同机其他端口仍须检查。报告的 `.result.devices[].wired_deployment` 保存触发接口及行号，`port_access` 保存逐口判定和命中的策略条件。新报告使用 schema 4，历史 schema 2、3 报告仍可按设备复查。[策略示例](examples/policy.yml)
+在设备策略层用 `disable: [nac.dot1x, nac.ports]` 排除整机的两项有线检查，也可以单独关闭其中一项。用 `exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]` 排除指定接口，接口缩写和全名等价，通配符在单段编号内匹配。排除聚合口会涵盖其成员。即使唯一配置了认证的接口被排除，同机其他端口仍须检查。报告的 `.result.devices[].wired_deployment` 保存触发接口及行号，`port_access` 保存逐口判定和命中的策略条件。新报告使用 schema 5，按对象保留判定。v2 外层中的历史 schema 2、3、4 报告只支持离线解释。[策略示例](examples/policy.yml)
 
 `check`、`coverage` 和 `survey` 先在清单中选择设备，随后检查每台的备份来源。提供 `plan.json` 和 schema 2 的 `summary.json` 时，成功回执须与清单、文件长度及 SHA-256 相符。早期备份支持只有清单或只有 `<名称>-<IP>.txt` 的目录。`--select` 接受与策略相同的选择器，例如 `region=lab`、`site=LAB1` 和 `vendor=h3c`。没有匹配目标会报告原因并返回 1。
 
 `survey` 默认只展示分布。`--draft FILE` 写出草案，`--draft -` 在标准输出只写 YAML。每个设置以选中且适用的设备为分母，未采到、证据不全、未配置的设备都留在分母。同一设备存在多个不同有效值时单独计数。仅在票数唯一领先且达到 `--quorum` 时起草该期望。部署前应审阅草案和站点例外。
 
-使用 `--json` 时，`coverage` 的覆盖度行位于 `.result`，所选设备和备份回执位于 `.freshness`。`survey` 的调查结果位于 `.result.survey`，同一对象中的 `source` 和 `targets` 记录选择范围。配合 `--draft -` 时，JSON 的 `.result.draft` 保存 YAML 草案。
+使用 `--json` 时，`coverage` 的覆盖度行位于 `.result.rows`，所选设备和备份回执位于 `.result.targets` 和 `.evidence`。`survey` 的调查结果位于 `.result.survey`，同一对象中的 `source` 和 `targets` 记录选择范围。配合 `--draft -` 时，JSON 的 `.result.draft` 保存 YAML 草案。
 
 ## 厂商覆盖
 

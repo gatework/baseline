@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 )
 
 // DefaultPattern matches "<REGION><campus>-[<area>-]<ROLE><seq>", such as
@@ -34,9 +34,23 @@ func NewNaming(pattern string, roles map[string]string) (*Naming, error) {
 	if !slices.Contains(re.SubexpNames(), "role") && !slices.Contains(re.SubexpNames(), "region") {
 		return nil, fmt.Errorf("inventory: naming pattern has no role or region group")
 	}
+	seen := make(map[string]bool)
+	for _, name := range re.SubexpNames() {
+		if name == "" {
+			continue
+		}
+		if strings.EqualFold(name, "view") || seen[name] {
+			return nil, fmt.Errorf("inventory: reserved or duplicate capture group")
+		}
+		seen[name] = true
+	}
 	r := make(map[string]string, len(roles))
 	for k, v := range roles {
-		r[strings.ToLower(k)] = v
+		key := strings.ToLower(k)
+		if _, duplicate := r[key]; duplicate || key == "" || v == "" || strings.TrimSpace(key) != key || strings.TrimSpace(v) != v {
+			return nil, fmt.Errorf("inventory: invalid or duplicate role mapping")
+		}
+		r[key] = v
 	}
 	return &Naming{pattern: re, roles: r}, nil
 }

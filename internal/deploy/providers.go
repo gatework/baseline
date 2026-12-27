@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/store/disk"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/store/disk"
 )
 
 // ProbeRequest specifies the resource, plan, phase and observed digests that

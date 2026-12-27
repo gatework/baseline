@@ -12,9 +12,9 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/workbook"
@@ -72,8 +72,8 @@ func TestWrite(t *testing.T) {
 	overview, summary, matrix, findings := names[0], names[1], names[2], names[3]
 	checkCells(t, book, overview, 2, map[string]string{
 		"主机名": "=1+1", "管理 IP": "192.0.2.10", "站点": "lab", "角色": "edge", "厂商": "nxos",
-		"设备标签": "rack=B2", "通过": "1", "未通过": "1", "已豁免": "1", "未评估": "1", "停用": "1", "错误": "1",
-		"其中证据不足": "1",
+		"设备标签": "rack=B2", "通过": "1", "未通过": "1", "已豁免": "1", "不支持": "0", "停用": "1", "错误": "1",
+		"证据不足":   "1",
 		"未豁免问题数": "1", "已豁免问题数": "2", "过期豁免": "old-waiver", "策略层": "lab-policy",
 		"通过率": "0.5", "健康状态": rep.Devices[0].Health(rep.Checks).Status(),
 	})
@@ -146,10 +146,10 @@ func TestPartialFailuresAndEffectiveSeverity(t *testing.T) {
 	}
 	defer book.Close()
 	checkCells(t, book, "设备总览", 2, map[string]string{
-		"未通过": "1", "未通过且证据不足": "1", "未豁免问题数": "2", "其中证据不足": "0", "通过率": "0",
+		"未通过": "1", "未通过且证据不足": "1", "未豁免问题数": "2", "证据不足": "0", "通过率": "0",
 	})
 	checkCells(t, book, "检查项汇总", 2, map[string]string{
-		"未通过": "1", "未通过且证据不足": "1", "未评估": "1", "其中证据不足": "1", "通过率": "0",
+		"未通过": "1", "未通过且证据不足": "1", "不支持": "0", "不适用": "0", "证据不足": "1", "通过率": "0",
 	})
 	checkCells(t, book, "设备检查明细", 2, map[string]string{
 		"默认严重级": "low", "生效严重级": "critical", "状态码": "fail", "原因": "insufficient_evidence",

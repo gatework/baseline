@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/secret"
 
 	"github.com/gatework/baseline/remediate"
 )

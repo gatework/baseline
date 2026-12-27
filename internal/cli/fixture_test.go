@@ -6,15 +6,16 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/gatework/baseline/internal/cli"
-	nboot "github.com/gatework/netops/bootstrap"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/inventory"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	nboot "github.com/gatework/netops/v2/bootstrap"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 // fixtureBackup marks a source to import before exercising a CLI command.
@@ -50,6 +51,24 @@ func runFixtureCLI(t *testing.T, args []string, env cli.Env) int {
 		}
 	}
 	inv, _ := device.New(ds)
+	if len(hosts) > 0 {
+		export := t.TempDir()
+		for _, d := range inv.All() {
+			c, err := snapshot.ReadLegacyDir(t.Context(), filepath.Join(src, d.Mgmt.String()), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, o := range c.Outputs {
+				if o.RecordedAt.IsZero() {
+					c.Outputs[i].RecordedAt = time.Unix(1700000000, 0)
+				}
+			}
+			if err := snapshot.WriteExport(t.Context(), filepath.Join(export, d.Mgmt.String()), "fixture", d, c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		src = export
+	}
 	shared := nboot.Env{App: "baseline", Home: env.Home, Environ: env.Environ}
 	conf := filepath.Join(shared.ConfigDir(), "environments")
 	if err = os.MkdirAll(conf, 0700); err != nil {

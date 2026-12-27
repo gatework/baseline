@@ -9,15 +9,14 @@ import (
 	"github.com/gatework/baseline/internal/deploy"
 	"github.com/gatework/baseline/remediate"
 	"github.com/gatework/baseline/report"
-	"github.com/gatework/baseline/survey"
-	"github.com/gatework/netops/cache"
-	"github.com/gatework/netops/cli/settings"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	op "github.com/gatework/netops/operator"
-	"github.com/gatework/netops/store/archive"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/cli/settings"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/store/archive"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 // OperationSchema binds each public action to the result emitted by the CLI.
@@ -33,11 +32,7 @@ func OperationSchema(id, effect string) map[string]any {
 		}
 		return alternatives(op.ResultSchemaFor[checkDocument](), op.ResultSchemaFor[renderedReport]())
 	case "checks":
-		return alternatives(op.ResultSchemaFor[[]checkDescription](), op.ResultSchemaFor[[]struct {
-			Topic       string `json:"topic"`
-			Checks      int    `json:"checks"`
-			Description string `json:"description"`
-		}]())
+		return alternatives(op.ResultSchemaFor[[]bootstrap.CheckDescription](), op.ResultSchemaFor[[]bootstrap.TopicRow]())
 	case "capabilities":
 		return op.ResultSchemaFor[[]bootstrap.RepairCapability]()
 	case "collect":
@@ -45,22 +40,11 @@ func OperationSchema(id, effect string) map[string]any {
 	case "recheck":
 		return op.ResultSchemaFor[[]remediate.RecheckReceipt]()
 	case "explain":
-		return alternatives(op.ResultSchemaFor[explanation](), op.ResultSchemaFor[struct {
-			checkDescription
-			Effective *effectiveRule `json:"effective,omitempty"`
-		}]())
+		return alternatives(op.ResultSchemaFor[explanation](), op.ResultSchemaFor[ruleExplanation]())
 	case "coverage":
-		return op.ResultSchemaFor[struct {
-			selectedInventory
-			Rows []report.CoverageRow `json:"rows"`
-		}]()
+		return op.ResultSchemaFor[coverageResult]()
 	case "survey":
-		return op.ResultSchemaFor[struct {
-			selectedInventory
-			Survey    survey.Survey `json:"survey"`
-			Draft     string        `json:"draft,omitempty"`
-			DraftFile string        `json:"draft_file,omitempty"`
-		}]()
+		return op.ResultSchemaFor[surveyResult]()
 	case "change":
 		return repairSchema(id)
 	default:
@@ -97,13 +81,7 @@ type checkDocument struct {
 func repairSchema(id string) map[string]any {
 	switch id {
 	case "change.plan":
-		return op.ResultSchemaFor[struct {
-			Digest    string                   `json:"digest"`
-			Directory string                   `json:"directory,omitempty"`
-			Devices   int                      `json:"devices"`
-			Waves     int                      `json:"waves"`
-			Actions   map[remediate.Status]int `json:"actions"`
-		}]()
+		return op.ResultSchemaFor[planSummary]()
 	case "change.verify":
 		return op.ResultSchemaFor[deploymentDocument]()
 	case "change.show":
@@ -155,20 +133,6 @@ func localCacheSchema() map[string]any {
 	}]()
 }
 
-func localSnapshotSchema() map[string]any {
-	return op.ResultSchemaFor[struct {
-		ID          string        `json:"snapshot_id"`
-		Kind        string        `json:"kind"`
-		Environment string        `json:"environment"`
-		Counts      backup.Counts `json:"counts"`
-		Members     []struct {
-			snapshot.Member
-			Configuration       backup.Status `json:"configuration_status"`
-			ConfigurationDigest string        `json:"configuration_sha256,omitempty"`
-		} `json:"members"`
-	}]()
-}
-
 func alternatives(envelopes ...map[string]any) map[string]any {
 	results := make([]any, 0, len(envelopes))
 	for _, e := range envelopes {
@@ -183,7 +147,7 @@ func storageSchema(id string) map[string]any {
 	case "cache.status":
 		return alternatives(localCacheSchema(), sharedCacheSchema())
 	case "snapshot.show":
-		return alternatives(localSnapshotSchema(), sharedSnapshotSchema())
+		return alternatives(op.ResultSchemaFor[snapshotResult](), sharedSnapshotSchema())
 	}
 	return controlSchema(id)
 }

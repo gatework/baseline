@@ -6,9 +6,9 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // Extraction is the result of extracting one configuration.
@@ -115,20 +115,12 @@ func (t *Tally) postureIssues(p *Posture, entries map[evidence.Dimension]evidenc
 	if t.supported[FacetVTYTransports] {
 		issues = append(issues, vtyObservationIssues(p, entries)...)
 	}
-	if t.supported[FacetManagementPaths] {
-		for _, path := range p.ManagementPaths() {
-			if _, ok := p.AAA.ServerHosts(path.Set.Login, "authentication"); ok && (path.Found || path.Name == "") {
-				continue
-			}
-			entries[FacetManagementPaths] = evidence.StatusPartial
-			ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: path.Set.Line}
-			issues = append(issues, evidence.Issue{Code: "unresolved_aaa_path", Source: &ref,
-				Fields: []evidence.Field{{Key: "facet", Value: string(FacetManagementPaths)}}})
-		}
-	}
+	issues = append(issues, t.aaaIssues(p, entries)...)
 	if entries[FacetLine] == evidence.StatusPartial {
-		if t.supported[FacetManagementPaths] {
-			entries[FacetManagementPaths] = evidence.StatusPartial
+		for _, dim := range []evidence.Dimension{FacetManagementPaths, FacetAAACommandAuthorization, FacetAAAAccounting} {
+			if t.supported[dim] {
+				entries[dim] = evidence.StatusPartial
+			}
 		}
 		if t.supported[FacetSSHAccess] && p.Services.SSH.State.Enabled() && p.Services.SSH.Access == AccessUnknown && p.Services.SSH.ACL == "" {
 			entries[FacetSSHAccess] = evidence.StatusPartial
@@ -139,6 +131,43 @@ func (t *Tally) postureIssues(p *Posture, entries map[evidence.Dimension]evidenc
 		ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: cmp.Or(p.Services.SSH.AccessLine, p.Services.SSH.Line)}
 		issues = append(issues, evidence.Issue{Code: "ssh_access_unknown", Source: &ref,
 			Fields: []evidence.Field{{Key: "facet", Value: string(FacetSSHAccess)}}})
+	}
+	return issues
+}
+
+// A method naming a remote group proves neither that the group resolves nor
+// that it has a usable server for the requested function. Only effective
+// paths contribute, so a broken accounting reference cannot hide login facts.
+func (t *Tally) aaaIssues(p *Posture, entries map[evidence.Dimension]evidence.Status) []evidence.Issue {
+	var issues []evidence.Issue
+	verify := func(dim evidence.Dimension, path ManagementPath, methods MethodList, function string) {
+		if !t.supported[dim] {
+			return
+		}
+		if _, ok := p.AAA.servers(methods, function); ok && (path.Found || path.Name == "") {
+			return
+		}
+		entries[dim] = evidence.StatusPartial
+		ref := evidence.SourceRef{Device: t.device, Command: "configuration", Line: path.Set.Line}
+		issues = append(issues, evidence.Issue{Code: "unresolved_aaa_path", Source: &ref,
+			Fields: []evidence.Field{{Key: "facet", Value: string(dim)}, {Key: "function", Value: function}}})
+	}
+	for _, path := range p.ManagementPaths() {
+		verify(FacetManagementPaths, path, path.Set.Login, "authentication")
+		if len(path.Set.Authorization) != 0 {
+			verify(FacetManagementPaths, path, path.Set.Authorization, "authorization")
+		}
+		verify(FacetAAAAccounting, path, path.Set.Accounting, "accounting")
+	}
+	if t.supported[FacetAAACommandAuthorization] {
+		for _, path := range p.CommandAuthorizationPaths() {
+			verify(FacetAAACommandAuthorization, path, path.Set.Commands, "authorization")
+		}
+	}
+	if t.supported[FacetAAAAccounting] {
+		for _, path := range p.CommandAccountingPaths() {
+			verify(FacetAAAAccounting, path, path.Set.CommandAccounting, "accounting")
+		}
 	}
 	return issues
 }

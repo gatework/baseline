@@ -15,12 +15,13 @@ import (
 
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
-	"github.com/gatework/netops/store/backup"
-	"github.com/gatework/netops/store/snapshot"
+	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
+	"github.com/gatework/netops/v2/store/backup"
+	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 const (
@@ -41,7 +42,7 @@ func NewPinnedSet(set *snapshot.Set, clean CleanConfig) *Dir {
 }
 
 func (d *Dir) pinnedTarget(m snapshot.Member) workflow.Target {
-	t := workflow.Target{Device: m.Device, Source: report.Source{Environment: d.pinned.Manifest.Environment, Reason: m.Reason}}
+	t := workflow.Target{Device: m.Device, Source: report.Source{Environment: d.pinned.Manifest.Environment, Reason: m.Reason, Identity: m.Identity}}
 	switch m.Status {
 	case "available", "partial":
 		t.Source.Status = backup.StatusAvailable
@@ -56,6 +57,10 @@ func (d *Dir) pinnedTarget(m snapshot.Member) workflow.Target {
 						src.Status, src.Reason = backup.StatusMissing, "file_missing"
 					}
 					return "", src, err
+				}
+				src.Snapshot, src.Origin = evidence.Digest(d.pinned.ID), cache.SourceStored
+				if m.Source == cache.SourceReused || m.Source == cache.SourceFallback {
+					src.Origin, src.Cached = m.Source, true
 				}
 				src.CapturedAt, src.Digest, src.Bytes = m.ObservedAt, m.Digest, int64(len(body))
 				return body, src, nil
@@ -101,6 +106,11 @@ func (d *Dir) readRuntimeMember(ctx context.Context, m snapshot.Member) (string,
 		src.Status, src.Reason = backup.StatusMissing, "configuration_missing"
 		return "", src, ErrNoConfigs
 	}
+	src.Identity = config.Identity
+	if config.Identity == cache.IdentityMismatch {
+		src.Status, src.Reason = backup.StatusConflict, "identity_mismatch"
+		return "", src, backup.ErrIntegrity
+	}
 	src.Reason = "unverified_configuration"
 	if !config.OK() || config.RecordedPrompts == nil {
 		return "", src, backup.ErrIntegrity
@@ -115,6 +125,7 @@ func (d *Dir) readRuntimeMember(ctx context.Context, m snapshot.Member) (string,
 	}
 	src.File = filepath.Join(host, filepath.Base(snapshot.BodyPath(filepath.Join(d.pinned.RuntimeDir(), host, fmt.Sprintf("%02d-%s.json", position, strings.ReplaceAll(config.Command, " ", "-"))))))
 	src.Status, src.Reason = backup.StatusAvailable, ""
+	src.Origin, src.Snapshot = cache.SourceStored, evidence.Digest(d.pinned.ID)
 	src.CapturedAt, src.Bytes, src.Digest = config.RecordedAt, int64(len(text)), evidence.DigestString(text)
 	return text, src, nil
 }
@@ -195,6 +206,14 @@ func (d *Dir) snapshotTarget(ctx context.Context, dir string) workflow.Target {
 	if selected.Command == "" {
 		return t
 	}
+	if selected.Identity == cache.IdentityMismatch {
+		t.Source.Identity, t.Source.Status, t.Source.Reason = cache.IdentityMismatch, backup.StatusConflict, "identity_mismatch"
+		return t
+	}
+	// An external transcript cannot attest to a local session.
+	if selected.Identity != "" {
+		t.Source.Identity = cache.IdentityUnavailable
+	}
 	if !selected.Success || selected.Error != "" || selected.Bytes <= 0 || selected.SHA256 == "" {
 		t.Source.Status, t.Source.Reason = backup.StatusInvalid, "unverified_configuration"
 		return t
@@ -238,6 +257,7 @@ func (d *Dir) readSnapshot(ctx context.Context, dir string, selected snapshot.Si
 		src.Status, src.Reason = backup.StatusInvalid, "unverified_configuration"
 		return "", src, err
 	}
+	src.Origin = cache.SourceStored
 	src.Bytes, src.Digest = int64(len(text)), evidence.DigestString(text)
 	return text, src, nil
 }
@@ -285,6 +305,7 @@ func sameReceipt(o capture.Output, sc snapshot.Sidecar) bool {
 	before, after := capture.PromptHostname(sc.PromptBefore), capture.PromptHostname(sc.PromptAfter)
 	return (before == "" || after == "" || strings.EqualFold(before, after)) && o.RecordedPrompts != nil &&
 		o.RecordedPrompts.Before == sc.PromptBefore && o.RecordedPrompts.After == sc.PromptAfter &&
+		o.CollectionID == sc.CollectionID && o.Identity == sc.Identity &&
 		o.RecordedAt.Equal(sc.RecordedAt) && len(o.Raw) == sc.Bytes && o.Digest() == evidence.Digest(sc.SHA256)
 }
 

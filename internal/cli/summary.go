@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline/report"
 )
@@ -104,7 +104,7 @@ func renderHealth(out io.Writer, rep report.Report, s report.Summary, o checkOpt
 			label string
 			count int
 		}{
-			{"已豁免", s.Checks.Waived}, {"策略停用", s.Checks.Disabled}, {"不适用", s.Checks.Unsupported - s.Checks.MissingEvidence},
+			{"已豁免", s.Checks.Waived}, {"策略停用", s.Checks.Disabled}, {"不支持", s.Checks.Unsupported}, {"不适用", s.Checks.NotApplicable}, {"证据不足", s.Checks.MissingEvidence},
 		} {
 			if group.count > 0 {
 				excluded = append(excluded, fmt.Sprintf("%s %d", group.label, group.count))
@@ -148,7 +148,7 @@ func renderPriorities(out io.Writer, rep report.Report) error {
 
 func renderDetails(out io.Writer, rep report.Report, limit int) error {
 	fmt.Fprintln(out)
-	t := term.NewTable("检查项 ID", "默认严重级", "未通过", "豁免", "通过", "未评估", "停用", "不适用", "检查不完整", "错误", "检查内容")
+	t := term.NewTable("检查项 ID", "默认严重级", "未通过", "豁免", "通过", "不支持", "停用", "不适用", "检查不完整", "错误", "检查内容")
 	for _, s := range rep.ByCheck() {
 		row := []string{string(s.Check.ID), s.Check.Severity.String()}
 		for _, status := range report.Statuses() {

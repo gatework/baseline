@@ -9,11 +9,11 @@ import (
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/connectortest"
 	"github.com/gatework/net-connector/vendors"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/credential"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/credential"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/secret"
 )
 
 // Synthetic single-system listing. Confirm the actual owner/comment columns
@@ -66,8 +66,8 @@ func TestPANSharedCandidateDialogue(t *testing.T) {
 	}
 	dialer, err := connector.NewDialer(connector.Options{
 		Registry: vendors.Builtin(), Credentials: credential.Static{Username: "admin", Password: secret.New("fixture")},
-		Transport: connectortest.NewDialer(t, script), Identity: connector.IdentityEnforce,
-		Timeout: 2 * time.Second,
+		Transport: connectortest.NewDialer(t, script),
+		Timeout:   2 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestPANPreflightRejectsControlBeforeFirstLock(t *testing.T) {
 	}
 	dial, err := connector.NewDialer(connector.Options{
 		Registry: vendors.Builtin(), Credentials: credential.Static{Username: "admin", Password: secret.New("fixture")},
-		Transport: connectortest.NewDialer(t, script), Identity: connector.IdentityEnforce, Timeout: 2 * time.Second,
+		Transport: connectortest.NewDialer(t, script), Timeout: 2 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)

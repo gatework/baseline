@@ -6,7 +6,7 @@ import (
 
 	"github.com/gatework/net-connector/profiles"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline/internal/token"
 )
@@ -26,18 +26,22 @@ func TestSplit(t *testing.T) {
 func TestKeyword(t *testing.T) {
 	t.Parallel()
 	d := profiles.Comware()
+	root, err := parse.Tree(t.Context(), parse.Lines("ntp-service frobnicate fast\n bogus-option secret\nsnmp-agent community read public\ninfo-center 10.0.0.1"), parse.TreeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		node *parse.Node
 		want string
 	}{
-		{&parse.Node{Text: "ntp-service frobnicate fast", Depth: 0}, "ntp-service frobnicate"},
-		{&parse.Node{Text: "bogus-option secret", Depth: 1}, "bogus-option"},
-		{&parse.Node{Text: "snmp-agent community read public", Depth: 0}, "snmp-agent"},
-		{&parse.Node{Text: "info-center 10.0.0.1", Depth: 0}, "info-center"},
+		{root.ChildAt(0), "ntp-service frobnicate"},
+		{root.ChildAt(0).ChildAt(0), "bogus-option"},
+		{root.ChildAt(1), "snmp-agent"},
+		{root.ChildAt(2), "info-center"},
 	}
 	for _, tt := range tests {
 		if got := token.Keyword(tt.node, d); got != tt.want {
-			t.Errorf("%q: got %q, want %q", tt.node.Text, got, tt.want)
+			t.Errorf("%q: got %q, want %q", tt.node.Text(), got, tt.want)
 		}
 	}
 }

@@ -6,10 +6,10 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/gatework/netops/config"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/config"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/vendors"
@@ -170,7 +170,8 @@ func TestIOSCommandOverride(t *testing.T) {
 		lines[0].CommandAccountingLine != 9 || !lines[1].CommandAuthorization || !lines[1].CommandAccounting {
 		t.Fatalf("incorrect command precedence: %+v", lines)
 	}
-	if decode(t, "ios", base+" authorization commands 15 UNKNOWN\n").Coverage.Complete(baseline.FacetManagementPaths) {
+	unknown := decode(t, "ios", base+" authorization commands 15 UNKNOWN\n")
+	if unknown.Coverage.Complete(baseline.FacetAAACommandAuthorization) || !unknown.Coverage.Complete(baseline.FacetManagementPaths) {
 		t.Fatal("missing explicit command list fell back to the default")
 	}
 }
@@ -192,6 +193,125 @@ func TestProtocolScopedAAA(t *testing.T) {
 		hosts, ok := a.ServerHosts(login.Login, "authentication")
 		if !ok || len(hosts) != 1 || hosts[0] != "192.0.2.1" {
 			t.Errorf("%s: protocol selection resolved to %v", tc.vendor, hosts)
+		}
+	}
+}
+
+func TestMonitoringCapabilities(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		vendor                                          string
+		traps, loggingSource, ntpSource, auth, commands bool
+	}{
+		{"comware", true, true, true, true, true},
+		{"ios", true, true, true, true, true},
+		{"nxos", true, true, true, true, true},
+		{"hillstone", true, false, true, true, false},
+		{"panos", false, false, false, true, false},
+		{"alteon", false, false, false, false, false},
+	} {
+		ex := decode(t, tc.vendor, "")
+		for dim, supported := range map[evidence.Dimension]bool{
+			baseline.FacetSNMPTrapHosts: tc.traps, baseline.FacetLoggingSource: tc.loggingSource,
+			baseline.FacetNTPSource: tc.ntpSource, baseline.FacetNTPAuth: tc.auth,
+			baseline.FacetAAACommandAuthorization: tc.commands, baseline.FacetAAAAccounting: tc.commands,
+		} {
+			want := evidence.StatusUnsupported
+			if supported {
+				want = evidence.StatusComplete
+			}
+			if got := ex.Coverage.Status(dim); got != want {
+				t.Errorf("%s %s: got %s, want %s", tc.vendor, dim, got, want)
+			}
+		}
+	}
+}
+
+func TestTrapReceiverEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ vendor, prefix, vrf string }{
+		{"comware", "snmp-agent target-host trap address udp-domain", "vpn-instance"},
+		{"ios", "snmp-server host", "vrf"},
+		{"nxos", "snmp-server host", "use-vrf"},
+		{"hillstone", "snmp-server trap-host", "vrouter"},
+	} {
+		for _, bad := range []string{"", " version 2c", " 192.0.2.999", " 192.0.2.1/32", " 192.0.2.1 udp-port", " 192.0.2.1 udp-port 0", " 192.0.2.1 udp-port 65536", " 192.0.2.1 " + tc.vrf} {
+			ex := decode(t, tc.vendor, tc.prefix+bad)
+			if len(ex.Posture.SNMP.TrapHosts) != 0 || ex.Coverage.Status(baseline.FacetSNMPTrapHosts) != evidence.StatusPartial ||
+				!ex.Coverage.Complete(baseline.FacetSNMP) {
+				t.Errorf("%s %q: malformed receiver must affect only trap coverage: %+v", tc.vendor, bad, ex.Issues)
+			}
+		}
+		for _, host := range []string{"trap-1.example", "2001:db8::1"} {
+			ex := decode(t, tc.vendor, tc.prefix+" "+host)
+			if len(ex.Posture.SNMP.TrapHosts) != 1 || ex.Posture.SNMP.TrapHosts[0].Host != host {
+				t.Errorf("%s: lost receiver %s", tc.vendor, host)
+			}
+		}
+		ex := decode(t, tc.vendor, tc.prefix+" 192.0.2.1 udp-port 10162 "+tc.vrf+" ops")
+		hosts := ex.Posture.SNMP.TrapHosts
+		if len(hosts) != 1 || hosts[0].Host != "192.0.2.1" || hosts[0].Port != 10162 || hosts[0].VRF != "ops" || hosts[0].Line != 1 {
+			t.Errorf("%s: lost trap endpoint attributes: %+v", tc.vendor, hosts)
+		}
+	}
+}
+
+func TestLoggingSourceEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ vendor, prefix string }{
+		{"comware", "info-center loghost source"},
+		{"ios", "logging source-interface"},
+		{"nxos", "logging source-interface"},
+	} {
+		ex := decode(t, tc.vendor, tc.prefix)
+		if ex.Coverage.Status(baseline.FacetLoggingSource) != evidence.StatusPartial {
+			t.Errorf("%s: truncated source reported complete", tc.vendor)
+		}
+		ex = decode(t, tc.vendor, tc.prefix+" Loopback0")
+		if !ex.Coverage.Complete(baseline.FacetLoggingSource) || ex.Posture.Logging.Source != "Loopback0" || ex.Posture.Logging.SourceLine != 1 {
+			t.Errorf("%s: lost source provenance: %+v", tc.vendor, ex.Posture.Logging)
+		}
+	}
+}
+
+func TestRemoteMethodEvidenceByFunction(t *testing.T) {
+	t.Parallel()
+	const base = "hwtacacs scheme tac\n primary authentication 192.0.2.1\n#\n" +
+		"domain system\n authentication login hwtacacs-scheme tac local\n"
+	for _, tc := range []struct {
+		method               string
+		affected, unaffected evidence.Dimension
+	}{
+		{"authorization command hwtacacs-scheme tac", baseline.FacetAAACommandAuthorization, baseline.FacetAAAAccounting},
+		{"authorization command hwtacacs-scheme absent", baseline.FacetAAACommandAuthorization, baseline.FacetAAAAccounting},
+		{"authorization command hwtacacs-scheme", baseline.FacetAAACommandAuthorization, baseline.FacetAAAAccounting},
+		{"accounting login hwtacacs-scheme tac", baseline.FacetAAAAccounting, baseline.FacetAAACommandAuthorization},
+		{"accounting command hwtacacs-scheme absent", baseline.FacetAAAAccounting, baseline.FacetAAACommandAuthorization},
+		{"accounting command hwtacacs-scheme", baseline.FacetAAAAccounting, baseline.FacetAAACommandAuthorization},
+	} {
+		ex := decode(t, "comware", base+" "+tc.method+"\n#\n")
+		if ex.Coverage.Status(tc.affected) != evidence.StatusPartial || !ex.Coverage.Complete(baseline.FacetAAA, baseline.FacetManagementPaths, tc.unaffected) {
+			t.Errorf("%s: wrong function coverage: %+v", tc.method, ex.Issues)
+		}
+	}
+}
+
+func TestCiscoMissingGroupNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		vendor, command string
+		dim             evidence.Dimension
+	}{
+		{"ios", "aaa new-model\naaa authorization commands 15 default group", baseline.FacetAAACommandAuthorization},
+		{"ios", "aaa new-model\naaa accounting exec default start-stop group", baseline.FacetAAAAccounting},
+		{"ios", "aaa new-model\naaa authentication login default group", baseline.FacetManagementPaths},
+		{"nxos", "aaa authorization commands default group", baseline.FacetAAACommandAuthorization},
+		{"nxos", "aaa accounting default group", baseline.FacetAAAAccounting},
+		{"nxos", "aaa authentication login default group", baseline.FacetManagementPaths},
+	} {
+		ex := decode(t, tc.vendor, tc.command)
+		if ex.Coverage.Status(tc.dim) != evidence.StatusPartial || !ex.Coverage.Complete(baseline.FacetAAA) {
+			t.Errorf("%s: command %q affected wrong dimension: %+v", tc.vendor, tc.command, ex.Issues)
 		}
 	}
 }

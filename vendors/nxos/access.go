@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/internal/token"
@@ -16,8 +16,8 @@ import (
 // always authenticate through AAA; the console uses the "console" method
 // set when one is configured.
 func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
-	w := token.Split(n.Text)
-	l := baseline.Line{Auth: baseline.LineAuthAAA, Line: n.Line.Number}
+	w := token.Split(n.Text())
+	l := baseline.Line{Auth: baseline.LineAuthAAA, Line: n.Line().Number}
 	switch w.At(1) {
 	case "vty":
 		l.Kind = baseline.LineVTY
@@ -38,8 +38,8 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 	default:
 		l.Kind = baseline.LineAux
 	}
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		switch cw.At(0) {
 		case "exec-timeout":
 			m, err := strconv.Atoi(cw.At(1))
@@ -50,7 +50,7 @@ func (x *extraction) decodeLine(n *parse.Node) baseline.Line {
 			l.Idle, l.IdleSet = time.Duration(m)*time.Minute, true
 		case "access-class":
 			if !cw.Has("out") {
-				l.ACL, l.ACLLine = cw.At(1), c.Line.Number
+				l.ACL, l.ACLLine = cw.At(1), c.Line().Number
 			}
 		case "ipv6", "session-limit", "speed", "databits", "stopbits", "parity", "modem", "absolute-timeout":
 		default:
@@ -68,7 +68,7 @@ func (x *extraction) account(n *parse.Node, w token.Words) {
 	if !ok {
 		i = len(x.p.Accounts)
 		x.users[name] = i
-		x.p.Accounts = append(x.p.Accounts, baseline.Account{Name: name, Line: n.Line.Number})
+		x.p.Accounts = append(x.p.Accounts, baseline.Account{Name: name, Line: n.Line().Number})
 	}
 	a := &x.p.Accounts[i]
 	if pw, ok := w.After("password"); ok {
@@ -88,18 +88,18 @@ func (x *extraction) account(n *parse.Node, w token.Words) {
 // acl decodes "ip access-list NAME" and counts its entries.
 func (x *extraction) acl(n *parse.Node, w token.Words) {
 	rules := 0
-	for _, c := range n.Children {
-		if c.Text != "" && c.Text[0] >= '0' && c.Text[0] <= '9' {
+	for c := range n.Children() {
+		if c.Text() != "" && c.Text()[0] >= '0' && c.Text()[0] <= '9' {
 			rules++
 		}
 	}
-	x.p.ACLs[w.At(2)] = baseline.ACL{Name: w.At(2), Rules: rules, Line: n.Line.Number}
+	x.p.ACLs[w.At(2)] = baseline.ACL{Name: w.At(2), Rules: rules, Line: n.Line().Number}
 }
 
 // iface decodes Ethernet mode, bundle membership and physical authenticator settings.
 func (x *extraction) iface(n *parse.Node, w token.Words) {
 	name := strings.Join(w.From(1), "")
-	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line.Number, Control: baseline.ControlBypass}
+	i := baseline.Interface{Name: name, Kind: interfaceKind(name), Line: n.Line().Number, Control: baseline.ControlBypass}
 	physical := i.Kind == baseline.InterfacePhysical
 	switch i.Kind {
 	case baseline.InterfacePhysical, baseline.InterfaceAggregate:
@@ -114,8 +114,8 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 	i.Shutdown = physical && x.defaultDown
 	var auth portAuth
 	var bundleMode string
-	for _, c := range n.Children {
-		cw := token.Split(c.Text)
+	for c := range n.Children() {
+		cw := token.Split(c.Text())
 		no := cw.At(0) == "no"
 		if no {
 			cw = cw.From(1)
@@ -156,16 +156,16 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 func (x *extraction) portSetting(i *baseline.Interface, bundleMode *string, c *parse.Node, cw token.Words, no bool) {
 	switch {
 	case cw.At(0) == "shutdown":
-		i.Shutdown, i.ShutdownLine = !no, c.Line.Number
+		i.Shutdown, i.ShutdownLine = !no, c.Line().Number
 	case cw.At(0) == "description":
-		i.Description, i.DescriptionLine = strings.Join(cw.From(1), " "), c.Line.Number
+		i.Description, i.DescriptionLine = strings.Join(cw.From(1), " "), c.Line().Number
 		if no {
 			i.Description = ""
 		}
 	case cw.At(0) == "switchport":
 		x.switchport(i, c, cw, no)
 	case cw.At(0) == "channel-group":
-		i.Member, i.MemberLine, i.Aggregate = !no, c.Line.Number, ""
+		i.Member, i.MemberLine, i.Aggregate = !no, c.Line().Number, ""
 		if !no && cw.Int("channel-group") > 0 {
 			i.Aggregate = "port-channel" + cw.At(1)
 			*bundleMode, _ = cw.After("mode")
@@ -173,7 +173,7 @@ func (x *extraction) portSetting(i *baseline.Interface, bundleMode *string, c *p
 	case cw.Prefix("vpc", "peer-link") && i.Kind == baseline.InterfaceAggregate:
 		i.Link = baseline.PortLink{}
 		if !no {
-			i.Link = baseline.PortLink{Kind: baseline.LinkVPC, Line: c.Line.Number}
+			i.Link = baseline.PortLink{Kind: baseline.LinkVPC, Line: c.Line().Number}
 		}
 	case cw.At(0) == "vpc" && cw.Int("vpc") > 0 && !no && x.memberProfile():
 		i.Aggregation = baseline.AuthNotSupported
@@ -196,7 +196,7 @@ type portAuth struct {
 func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node, w token.Words, no bool) {
 	switch w.At(1) {
 	case "port-control":
-		i.ControlLine = c.Line.Number
+		i.ControlLine = c.Line().Number
 		switch {
 		case no, w.At(2) == "force-authorized":
 			i.Control = baseline.ControlBypass
@@ -209,7 +209,7 @@ func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node,
 			x.unknown(c, baseline.FacetNAC)
 		}
 	case "pae":
-		a.pae, a.paeLine = "", c.Line.Number
+		a.pae, a.paeLine = "", c.Line().Number
 		if !no {
 			a.pae = w.At(2)
 			switch a.pae {
@@ -220,7 +220,7 @@ func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node,
 			}
 		}
 	case "mac-auth-bypass":
-		i.MACAuth, i.MACAuthLine = !no, c.Line.Number
+		i.MACAuth, i.MACAuthLine = !no, c.Line().Number
 	case "host-mode":
 		a.multiHost = !no && w.At(2) == "multi-host"
 	}
@@ -245,7 +245,7 @@ func (x *extraction) switchport(i *baseline.Interface, c *parse.Node, w token.Wo
 			x.unknown(c, baseline.FacetInterface)
 		}
 	case w.Prefix("switchport", "access", "vlan"):
-		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line.Number
+		i.AccessVLAN, i.AccessVLANLine = w.Int("vlan"), c.Line().Number
 		if no {
 			i.AccessVLAN = 0
 		}

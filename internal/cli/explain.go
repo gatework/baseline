@@ -6,23 +6,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/gatework/netops/assess"
-	ncli "github.com/gatework/netops/cli"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/term"
+	"github.com/gatework/netops/v2/assess"
+	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/term"
 
-	"github.com/gatework/baseline/check"
+	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/inventory"
-	"github.com/gatework/baseline/internal/workflow"
-	"github.com/gatework/baseline/report"
 )
+
+type ruleExplanation struct {
+	bootstrap.CheckDescription
+	Effective *effectiveRule `json:"effective,omitempty"`
+}
 
 func (a *app) checksCmd() *cobra.Command {
 	var topics []string
@@ -30,27 +32,23 @@ func (a *app) checksCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "checks", Short: shortChecks, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cat, err := loadCatalog(cmd.Context(), a)
+			c, err := a.settings(cmd.Context())
 			if err != nil {
 				return err
 			}
-			ids, err := workflow.SelectChecks(cat.Metas(), topics, nil)
+			checks, err := c.Checks(cmd.Context(), topics)
 			if err != nil {
 				return err
 			}
 			if listTopics {
-				return a.renderTopics(cmd, ids)
-			}
-			table := term.NewTable("检查项 ID", "默认严重级", "依赖维度", "检查内容")
-			checks := make([]checkDescription, 0, len(ids))
-			for _, id := range ids {
-				r, _ := cat.Lookup(id)
-				d := describeCheck(r.Meta())
-				checks = append(checks, d)
-				table.Add(string(id), d.Severity.String(), dimensions(d.Requires), d.Title)
+				return a.renderTopics(cmd, bootstrap.Topics(checks))
 			}
 			if a.json {
 				return writeResult(cmd, checks)
+			}
+			table := term.NewTable("检查项 ID", "默认严重级", "依赖维度", "检查内容")
+			for _, d := range checks {
+				table.Add(string(d.ID), d.Severity.String(), dimensions(d.Requires), d.Title)
 			}
 			_, err = table.Render(cmd.OutOrStdout(), 0)
 			return runError(err)
@@ -61,42 +59,16 @@ func (a *app) checksCmd() *cobra.Command {
 	return cmd
 }
 
-func (a *app) renderTopics(cmd *cobra.Command, ids []assess.RuleID) error {
-	counts := map[string]int{}
-	for _, id := range ids {
-		counts[report.Topic(id)]++
-	}
-	type topicRow struct {
-		Name        string `json:"topic"`
-		Checks      int    `json:"checks"`
-		Description string `json:"description"`
-	}
-	var rows []topicRow
-	t := term.NewTable("专项", "检查项数", "检查范围")
-	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		rows = append(rows, topicRow{name, counts[name], topicNames[name]})
-		t.Add(name, strconv.Itoa(counts[name]), topicNames[name])
-	}
+func (a *app) renderTopics(cmd *cobra.Command, rows []bootstrap.TopicRow) error {
 	if a.json {
 		return writeResult(cmd, rows)
 	}
+	t := term.NewTable("专项", "检查项数", "检查范围")
+	for _, row := range rows {
+		t.Add(row.Name, strconv.Itoa(row.Checks), row.Description)
+	}
 	_, err := t.Render(cmd.OutOrStdout(), 0)
 	return runError(err)
-}
-
-type checkDescription struct {
-	report.Check
-	Topic string `json:"topic"`
-
-	ParamTypes map[string]assess.ParamKind `json:"parameter_types,omitempty"`
-}
-
-func describeCheck(m assess.Meta) checkDescription {
-	d := checkDescription{Check: report.Declaration(m, check.SensitiveParam), Topic: report.Topic(m.ID), ParamTypes: map[string]assess.ParamKind{}}
-	for _, p := range m.Params {
-		d.ParamTypes[p.Name()] = p.Kind()
-	}
-	return d
 }
 
 type effectiveRule struct {
@@ -137,10 +109,7 @@ func (a *app) explainCmd() *cobra.Command {
 				}
 			}
 			if a.json {
-				return writeResult(cmd, struct {
-					checkDescription
-					Effective *effectiveRule `json:"effective,omitempty"`
-				}{describeCheck(m), e})
+				return writeResult(cmd, ruleExplanation{bootstrap.DescribeCheck(m), e})
 			}
 			w := bufio.NewWriter(cmd.OutOrStdout())
 			fmt.Fprintf(w, textCheckMeta, m.ID, sanitize(m.Title), m.Severity, m.Category, dimensions(m.Requires))

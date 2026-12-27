@@ -9,17 +9,22 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gatework/netops/assess"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/assess"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/secret"
 )
 
 var (
 	varName     = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	labelRef    = regexp.MustCompile(`^label\.[a-z][a-z0-9_.-]{0,63}$`)
 	varRef      = regexp.MustCompile(`\$\{([a-z][a-z0-9_.-]*)\}`)
 	regionTerm  = regexp.MustCompile(`(^|[ ,\t\r\n])region=`)
 	wholeVarRef = regexp.MustCompile(`^\$\{([a-z][a-z0-9_.-]*)\}$`)
 )
+
+func deviceVariable(name string) bool {
+	return builtins[name] != nil || labelRef.MatchString(name)
+}
 
 // builtins are the device variables, by name.
 var builtins = map[string]func(device.Device) string{
@@ -265,11 +270,21 @@ func (p *Policy) expandValue(d device.Device, v any) (any, error) {
 		}
 		var err error
 		s := varRef.ReplaceAllStringFunc(t, func(ref string) string {
+			if err != nil {
+				return ""
+			}
 			val, e := p.value(d, varRef.FindStringSubmatch(ref)[1])
 			if e != nil {
 				err = e
+				return ""
 			}
-			return fmt.Sprint(val)
+			switch val.(type) {
+			case string, int, uint64, float64, bool:
+				return fmt.Sprint(val)
+			default:
+				err = fmt.Errorf("%w: interpolation requires a scalar value", ErrInvalid)
+				return ""
+			}
 		})
 		return s, err
 	case []any:
@@ -294,11 +309,15 @@ func (p *Policy) expandValue(d device.Device, v any) (any, error) {
 // have an explicit fallback so an empty expectation cannot disable a check.
 func (p *Policy) value(d device.Device, name string) (any, error) {
 	if f, ok := builtins[name]; ok {
-		return f(d), nil
+		v := f(d)
+		if strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("%w: missing device variable %q", ErrInvalid, name)
+		}
+		return v, nil
 	}
 	if k, ok := strings.CutPrefix(name, "label."); ok {
-		v, ok := d.Labels[k]
-		if !ok {
+		v := d.Labels[k]
+		if strings.TrimSpace(v) == "" {
 			return nil, fmt.Errorf("%w: missing label %q", ErrInvalid, k)
 		}
 		return v, nil

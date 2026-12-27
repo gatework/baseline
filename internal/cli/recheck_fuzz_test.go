@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 )
 
 func FuzzReport(f *testing.F) {
-	f.Add([]byte(`{"schema":"baseline.check.v1","result":{"schema_version":4,"devices":[],"checks":[{"id":"ntp.servers"}]}}`))
+	f.Add([]byte(`{"schema":"gatework.operation.v2","operation":"baseline.check","result_version":1,"status":"ok","result":{"schema_version":5,"devices":[],"checks":[{"id":"ntp.servers"}]}}`))
 	f.Add([]byte(`{"result":{"policy_basis":"trial","policy_basis":"formal"}}`))
 	f.Fuzz(func(t *testing.T, body []byte) {
 		if len(body) > 1<<16 {
