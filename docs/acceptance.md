@@ -33,7 +33,7 @@
 
 ## 构建、回归与兼容性
 
-- 使用 Go 1.26 或更高版本，在干净的检出目录运行 `GOWORK=off make check`，再以 `GOMAXPROCS=2 make -j3 fuzz GOWORK=off` 检查六个厂商与策略、计划、报告和探针的异常输入。
+- 使用 Go 1.27 或更高版本，在干净的检出目录运行 `GOWORK=off make check`，再以 `GOMAXPROCS=2 make -j3 fuzz GOWORK=off` 检查六个厂商与策略、计划、报告和探针的异常输入。
 - 用 `go test ./internal/bootstrap ./internal/deploy` 核对候选锁、分阶段预审和持久化。联合入口还须验证同批次、同环境、同型号的身份绑定，并在升级前以签发版本核对待处理计划。
 
 ### 早期合成验收样本

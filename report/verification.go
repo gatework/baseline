@@ -190,7 +190,7 @@ func Observations(path string, checked []Device) backup.Observations {
 	for _, d := range checked {
 		src := d.Source
 		record := backup.Record{
-			Entry:  backup.Entry{Host: d.Device.Mgmt, Name: d.Device.Name, Vendor: cmp.Or(d.Device.Vendor, d.Device.Platform), File: src.File},
+			Host: d.Device.Mgmt, Name: d.Device.Name, Vendor: cmp.Or(d.Device.Vendor, d.Device.Platform), File: src.File,
 			Status: src.Status, Reason: src.Reason, CapturedAt: src.CapturedAt, Digest: string(src.Digest), Bytes: src.Bytes,
 			Source: cache.SourceUnavailable,
 		}

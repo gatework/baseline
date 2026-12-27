@@ -11,8 +11,8 @@ import (
 // checks use the rule pack's family, such as "text.comware".
 func Topic(id assess.RuleID) string {
 	name := string(id)
-	if i := strings.LastIndexByte(name, '.'); i >= 0 {
-		return name[:i]
+	if before, _, ok := strings.CutLast(name, "."); ok {
+		return before
 	}
 	return name
 }

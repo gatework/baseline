@@ -244,7 +244,7 @@ func TestCommunityMigrationIdentityAndPollGate(t *testing.T) {
 			if scenario == "original_mismatch" {
 				initial.Line = 9
 			}
-			native := &migrationDevice{testDevice: testDevice{config: "before"}}
+			native := &migrationDevice{config: "before"}
 			previewed := false
 			native.preview = func(batches [][]change.Command) error {
 				if previewed || native.writes != 0 || len(batches) != 2 || len(batches[0]) != 1 || len(batches[1]) != 1 ||
