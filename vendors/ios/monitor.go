@@ -52,7 +52,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 	case no:
 	case w.Prefix("ntp", "server"), w.Prefix("ntp", "peer"):
 		rest := w.From(2)
-		s := baseline.Server{Rank: baseline.RankOrdered, Keyed: rest.Has("key"), Line: n.Line().Number}
+		s := baseline.Server{Rank: baseline.RankOrdered, NTPPeer: w.At(1) == "peer", Keyed: rest.Has("key"), Line: n.Line().Number}
 		if rest.At(0) == "vrf" {
 			s.VRF, rest = rest.At(1), rest.From(2)
 		}

@@ -52,6 +52,8 @@ type Server struct {
 	// or "accounting"; empty means every function.
 	Function string `json:"function,omitempty"`
 	Keyed    bool   `json:"keyed,omitempty"`
+	// NTPPeer distinguishes a symmetric peer from a client/server association.
+	NTPPeer bool `json:"ntp_peer,omitempty"`
 	// NTPAuth is set on devices that configure authentication per NTP slot.
 	// Other devices use the global Time.Auth setting.
 	NTPAuth     State `json:"ntp_auth,omitempty"`

@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/config"
@@ -17,6 +18,7 @@ import (
 	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/report"
 	"github.com/gatework/baseline/vendors"
 )
 
@@ -50,17 +52,19 @@ type nacFact struct {
 }
 
 type interfaceFact struct {
-	Line        int                    `json:"line,omitempty"`
-	Kind        baseline.InterfaceKind `json:"kind"`
-	Mode        baseline.PortMode      `json:"mode,omitempty"`
-	Shutdown    bool                   `json:"shutdown"`
-	Dot1X       bool                   `json:"dot1x"`
-	MACAuth     bool                   `json:"mac_auth"`
-	Control     baseline.PortControl   `json:"control,omitempty"`
-	Member      bool                   `json:"aggregate_member"`
-	Enforcement baseline.AggregateAuth `json:"enforcement,omitempty"`
-	Dot1XLine   int                    `json:"dot1x_line,omitempty"`
-	MACAuthLine int                    `json:"mac_auth_line,omitempty"`
+	Object       string                 `json:"object_key,omitempty"`
+	Line         int                    `json:"line,omitempty"`
+	Kind         baseline.InterfaceKind `json:"kind"`
+	Mode         baseline.PortMode      `json:"mode,omitempty"`
+	Shutdown     bool                   `json:"shutdown"`
+	ShutdownLine int                    `json:"shutdown_line,omitempty"`
+	Dot1X        bool                   `json:"dot1x"`
+	MACAuth      bool                   `json:"mac_auth"`
+	Control      baseline.PortControl   `json:"control,omitempty"`
+	Member       bool                   `json:"aggregate_member"`
+	Enforcement  baseline.AggregateAuth `json:"enforcement,omitempty"`
+	Dot1XLine    int                    `json:"dot1x_line,omitempty"`
+	MACAuthLine  int                    `json:"mac_auth_line,omitempty"`
 }
 
 type bindingFact struct {
@@ -92,37 +96,46 @@ func projectModel(ctx context.Context, req replay.Request, name func(string) (st
 	if err := ctx.Err(); err != nil {
 		return page, err
 	}
-	c, ids, gaps := req.Select([]string{"running-config"})
-	if len(gaps) > 0 {
-		page.Gaps = gaps
+	output, id, gap := configurationOutput(req)
+	if gap != "" {
+		page.Gaps = []string{gap}
 		return page, nil
 	}
-	if len(ids) != 1 || len(c.Outputs) != 1 || !ConfigurationReceipt(req.Member.Receipt, c.Outputs[0].RecordedAt) {
-		page.Gaps = []string{"invalid_configuration_receipt"}
-		return page, nil
-	}
-	base := baselineRow{ObservationID: ids[0], ObservedAt: c.Outputs[0].RecordedAt, Facet: "configuration", Status: evidence.StatusComplete}
-	raw := c.Outputs[0].Raw
-	if !ValidConfigurationBody(raw) {
-		page.Gaps = []string{"invalid_configuration"}
-		return page, nil
-	}
+	base := baselineRow{ObservationID: id, ObservedAt: output.RecordedAt, Facet: "configuration", Status: evidence.StatusComplete}
 	if req.Table == "compliance" {
 		return savedCompliance(ctx, req, base, name)
 	}
-	ex, vendor, gap := extractConfiguration(ctx, req.Member.Device, raw)
+	ex, vendor, gap := extractConfiguration(ctx, req.Member.Device, output.Raw)
 	if err := ctx.Err(); err != nil {
 		return page, err
 	}
 	if gap != "" {
 		page.Gaps = []string{gap}
-		page.Evidence = ids
-		return page, nil
+	} else {
+		base.Dialect = vendor
+		page = configurationPage(req, base, ex)
 	}
-	base.Dialect = vendor
-	page = configurationPage(req, base, ex)
-	page.Evidence = ids
+	page.Evidence = []string{id}
 	return page, ctx.Err()
+}
+
+// configurationOutput accepts a single attested configuration, independently
+// of which facts the caller intends to project.
+func configurationOutput(req replay.Request) (output capture.Output, id, gap string) {
+	if req.Member.Device.Validate() != nil || deviceKey(req.Member.Device) != req.DeviceKey {
+		return capture.Output{}, "", "identity_mismatch"
+	}
+	c, ids, gaps := req.Select([]string{"running-config"})
+	if len(gaps) != 0 {
+		return capture.Output{}, "", gaps[0]
+	}
+	if len(ids) != 1 || len(c.Outputs) != 1 || !ConfigurationReceipt(req.Member.Receipt, c.Outputs[0].RecordedAt) {
+		return capture.Output{}, "", "invalid_configuration_receipt"
+	}
+	if !ValidConfigurationBody(c.Outputs[0].Raw) {
+		return capture.Output{}, "", "invalid_configuration"
+	}
+	return c.Outputs[0], ids[0], ""
 }
 
 // ValidConfigurationBody checks the minimum text contract for replaying a
@@ -142,17 +155,28 @@ func ConfigurationReceipt(r cache.Receipt, at time.Time) bool {
 		d.MatchesCommand("running-config") && d.Commands[0].Failure == ""
 }
 
-// A native backup is already the validated running configuration. Select the
-// same built-in dialect as check, without reading the current inventory or policy.
+// Two known inventory keys must agree before applying vendor defaults. Use
+// the same registry as the caller, including any explicit assessment aliases.
+// An unknown key leaves the ordinary platform or text fallback available.
+func dialectConflict(reg *vendors.Registry, d device.Device) bool {
+	if d.Vendor == "" || d.Platform == "" {
+		return false
+	}
+	vendor, knownVendor := reg.For(device.Device{Vendor: d.Vendor}, "")
+	platform, knownPlatform := reg.For(device.Device{Platform: d.Platform}, "")
+	return knownVendor && knownPlatform && vendor.Vendor() != platform.Vendor()
+}
+
+// Read the built-in dialect without consulting the current inventory or policy.
 func extractConfiguration(ctx context.Context, d device.Device, raw string) (baseline.Extraction, string, string) {
 	var empty baseline.Extraction
 	reg := vendors.New(nil)
+	if dialectConflict(reg, d) {
+		return empty, "", "conflicting_dialect"
+	}
 	adapter, ok := reg.For(d, raw)
 	if !ok {
 		return empty, "", "unsupported_dialect"
-	}
-	if platform, ok := reg.For(device.Device{Platform: d.Platform}, ""); ok && platform.Vendor() != adapter.Vendor() {
-		return empty, "", "conflicting_dialect"
 	}
 	doc, err := config.Parse(ctx, raw, adapter.Dialect(), parse.Limits{})
 	if err != nil {
@@ -213,44 +237,74 @@ func configurationPage(req replay.Request, base baselineRow, ex baseline.Extract
 
 func interfacePage(req replay.Request, base baselineRow, ports []baseline.Interface) replay.Page[baselineRow] {
 	part := replay.Paginate(req, ports)
-	page := replay.Page[baselineRow]{Total: part.Total}
+	page := replay.Page[baselineRow]{Total: part.Total, Rows: make([]baselineRow, 0, len(part.Rows))}
+	names := profiles.Interfaces()
+	index := make(map[string]*baseline.Interface, len(part.Rows))
+	for _, p := range part.Rows {
+		index[names.Key(p.Name)] = nil
+	}
+	indexInterfaces(index, ports)
 	for _, p := range part.Rows {
 		row := base
-		row.Interface = &interfaceFact{Line: p.Line, Kind: p.Kind, Mode: p.Mode, Shutdown: p.Shutdown,
-			Dot1X: p.Dot1x, MACAuth: p.MACAuth, Control: p.Control, Member: p.Member, Enforcement: p.Aggregation, Dot1XLine: p.Dot1xLine, MACAuthLine: p.MACAuthLine}
+		row.Interface = &interfaceFact{
+			Line: p.Line, Kind: p.Kind, Mode: p.Mode, Shutdown: p.Shutdown, ShutdownLine: p.ShutdownLine,
+			Dot1X: p.Dot1x, MACAuth: p.MACAuth, Control: p.Control, Member: p.Member,
+			Enforcement: p.Aggregation, Dot1XLine: p.Dot1xLine, MACAuthLine: p.MACAuthLine,
+		}
+		if index[names.Key(p.Name)] != nil {
+			row.Interface.Object = interfaceObject(&req, p.Name)
+		} else {
+			page.Gaps = []string{"unresolved_interface"}
+		}
 		page.Rows = append(page.Rows, row)
 	}
 	return page
 }
 
-func bindingPage(req replay.Request, base baselineRow, p *baseline.Posture) replay.Page[baselineRow] {
-	part := replay.Paginate(req, p.NAC.DomainBindings())
-	// Keep the join bounded by the requested page. Ambiguous names cannot
-	// justify a link to the first or last declaration.
-	lines := make(map[string]int, len(part.Rows))
-	for _, b := range part.Rows {
-		lines[b.Binding] = 0
+func interfaceObject(req *replay.Request, name string) string {
+	return objectID(req.Ref.Environment, req.DeviceKey, report.ObjectKey("interface", name))
+}
+
+// Index only the normalized names on this page. A second declaration under
+// any alias invalidates the link, even if it falls on another page.
+func indexInterfaces(index map[string]*baseline.Interface, ports []baseline.Interface) {
+	if len(index) == 0 {
+		return
 	}
-	for _, port := range p.Interfaces {
-		if line, wanted := lines[port.Name]; wanted {
-			if line == 0 {
-				lines[port.Name] = port.Line
-			} else {
-				lines[port.Name] = -1
-			}
+	names := profiles.Interfaces()
+	for i := range ports {
+		name := names.Key(ports[i].Name)
+		seen, wanted := index[name]
+		if !wanted {
+			continue
+		}
+		if seen != nil || name == "" {
+			delete(index, name)
+		} else {
+			index[name] = &ports[i]
 		}
 	}
+}
+
+func bindingPage(req replay.Request, base baselineRow, p *baseline.Posture) replay.Page[baselineRow] {
+	part := replay.Paginate(req, p.NAC.DomainBindings())
+	names := profiles.Interfaces()
+	index := make(map[string]*baseline.Interface, len(part.Rows))
+	for _, b := range part.Rows {
+		index[names.Key(b.Binding)] = nil
+	}
+	indexInterfaces(index, p.Interfaces)
 	page := replay.Page[baselineRow]{Total: part.Total}
 	for _, b := range part.Rows {
 		row := base
 		item := bindingFact{Kind: "interface", DomainConfigured: b.Domain != "", Line: b.Line, EnableLine: b.EnableLine, BindingLine: b.BindingLine}
-		switch {
+		switch port := index[names.Key(b.Binding)]; {
 		case b.Binding == "global":
 			item.Kind = "global"
 		case strings.HasPrefix(b.Binding, "wlan service-template "):
 			item.Kind = "wlan"
-		case lines[b.Binding] > 0:
-			item.InterfaceLine = lines[b.Binding]
+		case port != nil && port.Line > 0:
+			item.InterfaceLine = port.Line
 		default:
 			page.Gaps = []string{"unresolved_interface"}
 		}

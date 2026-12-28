@@ -94,13 +94,29 @@ func (x *extraction) iface(n *parse.Node, w token.Words) {
 }
 
 type portAuth struct {
-	pae                               string
-	paeLine, legacyLine               int
-	openLine, noDot1xLine, policyLine int
+	pae                             string
+	paeLine, legacyLine             int
+	openLine, orderLine, policyLine int
+	order                           token.Words
+}
+
+// A pinned configuration cannot disambiguate competing method lists. A
+// valid order restricts already configured methods, never enables them.
+func (a *portAuth) setOrder(methods token.Words, line int) bool {
+	if len(methods) == 0 || a.orderLine != 0 && !slices.Equal(a.order, methods) {
+		return false
+	}
+	for j, method := range methods {
+		if (method != "dot1x" && method != "mab" && method != "webauth") || slices.Contains(methods[:j], method) {
+			return false
+		}
+	}
+	a.order, a.orderLine = methods, line
+	return true
 }
 
 // resolve combines independently configured PAE, control, and authentication method selection.
-func (a portAuth) resolve(i *baseline.Interface) {
+func (a *portAuth) resolve(i *baseline.Interface) {
 	i.Dot1xLine = a.paeLine
 	switch a.pae {
 	case "":
@@ -119,8 +135,13 @@ func (a portAuth) resolve(i *baseline.Interface) {
 	if a.openLine > 0 {
 		i.Control, i.ControlLine = baseline.ControlBypass, a.openLine
 	}
-	if a.noDot1xLine > 0 {
-		i.Dot1x, i.Dot1xLine = false, a.noDot1xLine
+	if a.orderLine > 0 {
+		if !a.order.Has("dot1x") {
+			i.Dot1x, i.Dot1xLine = false, a.orderLine
+		}
+		if !a.order.Has("mab") {
+			i.MACAuth, i.MACAuthLine = false, a.orderLine
+		}
 	}
 	if a.policyLine > 0 && i.Control != baseline.ControlBypass && i.Control != baseline.ControlBlocked {
 		// An IBNS control subscriber policy determines which methods run.
@@ -161,9 +182,10 @@ func (x *extraction) portAuth(i *baseline.Interface, a *portAuth, c *parse.Node,
 	case w.At(0) == "mab":
 		i.MACAuth, i.MACAuthLine = !no, line
 	case w.Prefix("authentication", "order"):
-		a.noDot1xLine = 0
-		if !no && !w.Has("dot1x") {
-			a.noDot1xLine = line
+		if no && len(w) == 2 {
+			a.order, a.orderLine = nil, 0
+		} else if no || !a.setOrder(w.From(2), line) {
+			x.tally.Unrecognized(baseline.FacetNAC, line, token.Keyword(c, x.p.Config.Dialect()))
 		}
 	case w.Prefix("authentication", "open"):
 		a.openLine = 0

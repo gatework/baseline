@@ -82,6 +82,7 @@ type NAC struct {
 	Dot1x        bool          `json:"dot1x"`                   // enabled globally
 	Dot1xUnknown bool          `json:"dot1x_unknown,omitempty"` // effective global state depends on an unresolved port mode
 	MACAuth      bool          `json:"mac_auth"`                // enabled globally
+	MACAuthLine  int           `json:"mac_auth_line,omitempty"`
 	// Bindings are the active authentication domains resolved by the
 	// extractor. Disabled ports and unbound WLAN templates are excluded.
 	Bindings []NACDomain `json:"bindings,omitempty"`

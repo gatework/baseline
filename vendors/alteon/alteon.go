@@ -224,9 +224,9 @@ func (x *extraction) ntp(n *parse.Node) {
 		w := token.Split(c.Text())
 		switch w.At(0) {
 		case "on":
-			p.Time.NTPState = baseline.StateEnabled
+			p.Time.NTPState, p.Time.NTPStateLine = baseline.StateEnabled, c.Line().Number
 		case "off":
-			p.Time.NTPState = baseline.StateDisabled
+			p.Time.NTPState, p.Time.NTPStateLine = baseline.StateDisabled, c.Line().Number
 		case "prisrv", "secsrv":
 			if w.At(1) == "" {
 				x.tally.Unrecognized(baseline.FacetNTP, c.Line().Number, w.At(0))

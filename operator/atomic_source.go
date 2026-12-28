@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/remediate"
 	"github.com/gatework/baseline/report"
+	"github.com/gatework/baseline/vendors"
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
@@ -146,17 +147,14 @@ func (r *assessmentRun) engine(ctx context.Context) (*app.App, error) {
 		return nil, errMissingEvidence
 	}
 	req := replay.Request{Member: m.Member, DeviceKey: r.Device, Ref: ref, Path: path}
-	c, ids, gaps := req.Select([]string{"running-config"})
-	if len(gaps) != 0 || len(ids) != 1 || len(c.Outputs) != 1 || !ConfigurationReceipt(m.Receipt, c.Outputs[0].RecordedAt) {
+	output, _, gap := configurationOutput(req)
+	if gap != "" || dialectConflict(vendors.New(cfg.Vendors), m.Device) {
 		return nil, errMissingEvidence
 	}
-	raw := c.Outputs[0].Raw
-	if !ValidConfigurationBody(raw) {
-		return nil, errMissingEvidence
-	}
+	raw := output.Raw
 	src := report.Source{
 		Status: backup.StatusAvailable, BatchID: r.Batch, Environment: r.Environment,
-		Origin: m.Receipt.Source, Identity: m.Receipt.Identity, CapturedAt: c.Outputs[0].RecordedAt,
+		Origin: m.Receipt.Source, Identity: m.Receipt.Identity, CapturedAt: output.RecordedAt,
 		Digest: evidence.DigestString(raw), Bytes: int64(len(raw)), Cached: m.Receipt.Source != cache.SourceCollected,
 		Attempt: &cache.Status{Receipt: &m.Receipt},
 	}
