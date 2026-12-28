@@ -48,7 +48,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, no bool) {
 	switch {
 	case no:
 	case w.Prefix("ntp", "server"), w.Prefix("ntp", "peer"):
-		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line().Number}
+		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, NTPPeer: w.At(1) == "peer", Keyed: w.Has("key"), Line: n.Line().Number}
 		s.VRF, _ = w.After("use-vrf")
 		if s.Host == "" || s.Host == "prefer" || s.Host == "use-vrf" || s.Host == "key" ||
 			w.Has("use-vrf") && s.VRF == "" || w.Has("key") && w.Int("key") <= 0 {

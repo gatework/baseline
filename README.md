@@ -1,5 +1,7 @@
 # baseline
 
+[从配置发现到运行验证](docs/runtime-methodology.md)给出按对象核对配置和实测状态的开发方法、证据边界、MCP 契约和持续集成步骤。另附[新增检查的 PR 检查表](docs/runtime-review-template.md)。
+
 [AI 原子巡检与三轮审查](docs/atomic-review.md)说明如何用固定配置逐项定位偏差、区分缺证、复验整改，并给出千台离线验收数据。另见[领域规则迁移](docs/domain-review.md)。
 
 ## Gatework 目录布局 v3

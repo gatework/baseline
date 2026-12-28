@@ -62,12 +62,13 @@ type Logging struct {
 
 // Time is the clock configuration.
 type Time struct {
-	NTPState   State    `json:"ntp_state"`
-	NTP        []Server `json:"ntp,omitempty"`
-	Source     string   `json:"source,omitempty"`
-	SourceLine int      `json:"source_line,omitempty"`
-	Auth       bool     `json:"auth,omitempty"`
-	Timezone   Timezone `json:"timezone"`
+	NTPState     State    `json:"ntp_state"`
+	NTPStateLine int      `json:"ntp_state_line,omitempty"` // zero when inferred from associations or a platform default
+	NTP          []Server `json:"ntp,omitempty"`
+	Source       string   `json:"source,omitempty"`
+	SourceLine   int      `json:"source_line,omitempty"`
+	Auth         bool     `json:"auth,omitempty"`
+	Timezone     Timezone `json:"timezone"`
 }
 
 // Sources returns each NTP peer with its effective source. A peer override

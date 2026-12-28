@@ -65,7 +65,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, undo bool) {
 	t := &x.p.Time
 	switch {
 	case w.Prefix("ntp-service", "enable"):
-		t.NTPState = baseline.StateEnabled
+		t.NTPState, t.NTPStateLine = baseline.StateEnabled, n.Line().Number
 		if undo {
 			t.NTPState = baseline.StateDisabled
 		}
@@ -81,7 +81,7 @@ func (x *extraction) ntp(n *parse.Node, w token.Words, undo bool) {
 	case w.Prefix("ntp-service", "authentication-keyid"), w.Prefix("ntp-service", "reliable"):
 	case w.Prefix("ntp-service", "unicast-server"), w.Prefix("ntp-service", "unicast-peer"):
 		rest := w.From(2)
-		var s baseline.Server
+		s := baseline.Server{NTPPeer: w.At(1) == "unicast-peer"}
 		if rest.At(0) == "vpn-instance" {
 			s.VRF, rest = rest.At(1), rest.From(2)
 		}
@@ -115,7 +115,7 @@ func (x *extraction) clock(n *parse.Node, w token.Words) {
 		x.p.Time.Timezone = baseline.Timezone{Name: w.At(2), Offset: d, Set: true, Line: n.Line().Number}
 	case w.Prefix("clock", "protocol"):
 		if w.At(2) == "ntp" {
-			x.p.Time.NTPState = baseline.StateEnabled
+			x.p.Time.NTPState, x.p.Time.NTPStateLine = baseline.StateEnabled, n.Line().Number
 		}
 	case w.Prefix("clock", "summer-time"), w.Prefix("clock", "datetime"):
 	default:

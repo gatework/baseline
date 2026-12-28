@@ -27,7 +27,7 @@ func (x *extraction) nac(n *parse.Node, w token.Words, undo bool) {
 			nac.Method = "chap"
 		}
 	case len(w) == 1 && w.At(0) == "mac-authentication":
-		nac.MACAuth, nac.Line = !undo, n.Line().Number
+		nac.MACAuth, nac.MACAuthLine, nac.Line = !undo, n.Line().Number, n.Line().Number
 	case w.Prefix("dot1x", "mandatory-domain"), w.Prefix("mac-authentication", "domain"):
 		method := nacMethod(w)
 		if undo {
@@ -271,7 +271,7 @@ func (x *extraction) finishWired() {
 		p.NAC.PortSecurity = true
 		p.NAC.Dot1x, p.NAC.MACAuth = x.securityDot1x, x.securityMAC
 		p.NAC.Dot1xUnknown = x.securityUnknown && !x.securityDot1x
-		p.NAC.Dot1xLine, p.NAC.Line = x.securityLine, x.securityLine
+		p.NAC.Dot1xLine, p.NAC.MACAuthLine, p.NAC.Line = x.securityLine, x.securityLine, x.securityLine
 	}
 	version := strings.ToLower(cmp.Or(p.Version, p.Device.Version))
 	if strings.Contains(version, "release 63") || strings.HasPrefix(version, "r63") {

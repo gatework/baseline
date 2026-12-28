@@ -119,7 +119,7 @@ func (x *extraction) statement(n *parse.Node) {
 		// must still see receivers on a different port or in another VRF.
 		x.p.Logging.Hosts = append(x.p.Logging.Hosts, s)
 	case w.Prefix("ntp", "enable"):
-		x.p.Time.NTPState = baseline.StateEnabled
+		x.p.Time.NTPState, x.p.Time.NTPStateLine = baseline.StateEnabled, n.Line().Number
 	case w.Prefix("ntp", "server"):
 		s := baseline.Server{Host: w.At(2), Rank: baseline.RankOrdered, Keyed: w.Has("key"), Line: n.Line().Number}
 		s.VRF, _ = w.After("vrouter")
