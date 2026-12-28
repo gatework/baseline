@@ -21,12 +21,13 @@ import (
 // blocks out of order, then read them in original report order after the
 // generation check. Only a fully successful read may publish a receipt.
 type receiptSink struct {
-	mu      sync.Mutex
-	index   []receiptBlock
-	memory  bytes.Buffer
-	file    *os.File
-	size    int64
-	summary receiptSummary
+	scratchDir func() (string, error)
+	mu         sync.Mutex
+	index      []receiptBlock
+	memory     bytes.Buffer
+	file       *os.File
+	size       int64
+	summary    receiptSummary
 }
 
 type receiptBlock struct {
@@ -54,12 +55,15 @@ func (s receiptSummary) outcome() error {
 	}
 }
 
-func newReceiptSink(n int) *receiptSink { return &receiptSink{index: make([]receiptBlock, n)} }
+func newReceiptSink(n int, scratchDir func() (string, error)) *receiptSink {
+	return &receiptSink{index: make([]receiptBlock, n), scratchDir: scratchDir}
+}
 
 func (s *receiptSink) close() {
 	if s.file != nil {
 		_ = s.file.Close()
 		_ = os.Remove(s.file.Name())
+		s.file = nil
 	}
 }
 
@@ -108,7 +112,11 @@ func (s *receiptSink) append(data []byte) error {
 		return err
 	}
 	if s.file == nil {
-		f, err := os.CreateTemp("", ".baseline-recheck-*")
+		dir, err := s.scratchDir()
+		if err != nil {
+			return err
+		}
+		f, err := os.CreateTemp(dir, ".baseline-recheck-*")
 		if err != nil {
 			return err
 		}

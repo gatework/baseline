@@ -58,7 +58,7 @@ func (a *app) repairRecheck() *cobra.Command {
 			return workflow.ErrNoTargets
 		}
 		saved.Devices = slices.DeleteFunc(saved.Devices, func(d report.Device) bool { return len(d.Results) == 0 })
-		sink := newReceiptSink(len(saved.Devices))
+		sink := newReceiptSink(len(saved.Devices), a.scratchDir)
 		defer sink.close()
 		if err := a.recheckRows(cmd, opt, saved, sink); err != nil {
 			return err
