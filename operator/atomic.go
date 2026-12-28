@@ -45,10 +45,7 @@ func atomicCatalog(s scope) []op.Operation {
 		switch item.ID {
 		case "baseline.members":
 			items = append(items, membersOperation(s, item))
-		case "baseline.current":
-			current := replay.RevisionedCurrent("baseline", s.environment, s.bound)
-			items = append(items, boundedReplay(current.WithResultVersions(1)))
-		case "baseline.collections":
+		case "baseline.current", "baseline.collections":
 			items = append(items, boundedReplay(item))
 		case "baseline.refresh":
 			items = append(items, oneOperation(s, item))

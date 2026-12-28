@@ -22,6 +22,7 @@ import (
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/inventory"
+	"github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/store"
 	"github.com/gatework/netops/v2/store/backup"
 	"github.com/gatework/netops/v2/store/snapshot"
@@ -468,5 +469,23 @@ func TestManagedWorkbookUsesPrivateStaging(t *testing.T) {
 	}
 	if err := a.exportWorkbook(t.Context(), path, report.Report{}); err == nil {
 		t.Fatal("accepted a linked staging directory")
+	}
+}
+
+func TestLinkedCollectionParallelBudget(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	config := filepath.Join(home, "settings.yml")
+	if err := os.WriteFile(config, []byte("parallel: 3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ flag, limit, want int }{
+		{0, 2, 2}, {8, 4, 3}, {1, 2, 1}, {8, 0, 8},
+	} {
+		a := &app{env: Env{Home: home}, config: config, workers: tc.flag}
+		c, err := a.settings(operator.WithParallelLimit(t.Context(), tc.limit))
+		if err != nil || c.Workers != tc.want {
+			t.Errorf("%+v: got %d (%v)", tc, c.Workers, err)
+		}
 	}
 }

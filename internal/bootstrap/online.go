@@ -11,7 +11,9 @@ import (
 	"time"
 
 	ncboot "github.com/gatework/net-connector/bootstrap"
+	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/transport/ssh"
+	"github.com/gatework/net-connector/vendors"
 	"github.com/gatework/netops/v2/batch"
 	nboot "github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
@@ -36,7 +38,7 @@ type Collection struct {
 	ID          string               `json:"collection_id,omitempty"`
 	Receipts    []backup.FileReceipt `json:"receipts,omitempty"`
 	Path        string               `json:"path,omitempty"`
-	Targets     []device.Device      `json:"targets,omitempty"`
+	Targets     []device.Device      `json:"targets,omitzero"`
 	Dimensions  []string             `json:"dimensions,omitempty"`
 	Parallel    int                  `json:"parallel,omitempty"`
 	MaxAge      string               `json:"max_age,omitempty"`
@@ -251,6 +253,9 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 	} else {
 		targets, err = selectDevices(inv, naming.Classify, sel, true)
 	}
+	if events.Preview && errors.Is(err, inventory.ErrNoTargets) {
+		targets, err = []device.Device{}, nil
+	}
 	if err != nil {
 		return nil, Collection{}, err
 	}
@@ -264,6 +269,11 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 		return nil, Collection{}, err
 	}
 	if err := collection.ValidateTargets(ctx, targets); err != nil {
+		return nil, Collection{}, err
+	}
+	// Use the live connector's plan before creating a batch. Check the original
+	// managed member, not the platform suggested by naming or policy rules.
+	if err := validateConfigPlans(ctx, inv, targets); err != nil {
 		return nil, Collection{}, err
 	}
 	if events.Preview {
@@ -386,4 +396,33 @@ func (result *Collection) advanceLatest(ctx context.Context, c Config, events Co
 	latest, err := c.publishLatest(ctx, files)
 	result.Latest = latest
 	return err
+}
+
+func validateConfigPlans(ctx context.Context, inv *device.Inventory, targets []device.Device) error {
+	registry := vendors.Builtin()
+	checked := make(map[string]bool)
+	for _, target := range targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if inv != nil {
+			member, ok := inv.ByAddr(target.Mgmt)
+			if !ok {
+				return failure.New(failure.CodeInvalid, "missing inventory member")
+			}
+			target = member
+		}
+		if checked[target.Platform] {
+			continue
+		}
+		drv, err := registry.Lookup(target.Platform)
+		if err == nil {
+			_, err = driver.ReadConfigPlan(drv)
+		}
+		if err != nil {
+			return failure.Wrap(failure.CodeUnsupported, "running configuration", err)
+		}
+		checked[target.Platform] = true
+	}
+	return nil
 }

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/batch"
+	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/config"
 	"github.com/gatework/netops/v2/device"
@@ -389,7 +391,7 @@ func (r *Runner) extract(ctx context.Context, t Target) Extracted {
 		if t.Source.Reason == "" && errors.As(err, &coded) {
 			t.Source.Reason = coded.SourceReason()
 		}
-		return r.unavailable(t, CodeRead)
+		return r.unavailable(t, cmp.Or(string(capture.ParseFailure(err)), CodeRead))
 	}
 	adapter, ok := r.vendors.For(t.Device, text)
 	if !ok {
@@ -397,12 +399,12 @@ func (r *Runner) extract(ctx context.Context, t Target) Extracted {
 	}
 	doc, err := config.Parse(ctx, text, adapter.Dialect(), parse.Limits{})
 	if err != nil {
-		return r.failed(t, CodeParse, adapter)
+		return r.failed(t, cmp.Or(string(capture.ParseFailure(err)), CodeParse), adapter)
 	}
 	t.Source.Digest = doc.RawDigest()
 	ex, err := adapter.Extract(ctx, t.Device, doc)
 	if err != nil || ex.Posture == nil {
-		return r.failed(t, CodeExtract, adapter)
+		return r.failed(t, cmp.Or(string(capture.ParseFailure(err)), CodeExtract), adapter)
 	}
 	for i, issue := range ex.Issues {
 		if issue.Source != nil {
@@ -460,10 +462,7 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 		d.PortAccess = model.PortAccess
 	}
 	if err != nil {
-		d.Error = CodeCheck
-		if ctx.Err() != nil {
-			d.Error = CodeCancelled
-		}
+		d.Error = cmp.Or(string(capture.ParseFailure(cmp.Or(ctx.Err(), err))), CodeCheck)
 	}
 	if r.o.Observed != nil {
 		d.Observed = r.o.Observed(x.Extraction.Posture, x.Extraction.Coverage)

@@ -1,6 +1,6 @@
 # baseline 开发说明
 
-遵循 [gatework Go 工程规范（go-standards/STANDARD.md）](https://github.com/gatework/go-standards/blob/v1.3.0/STANDARD.md)；提交前运行 `make check`。
+遵循 [gatework Go 工程规范（go-standards/STANDARD.md）](https://github.com/gatework/go-standards/blob/v1.4.0/STANDARD.md)；提交前运行 `make check`。
 
 本模块面向网络运维管理：对异构多厂商设备的配置做基线检查，覆盖 3A、syslog、NTP、时区、SNMP、VTY/Console、SSH ACL、本地账户、802.1X/MAC 认证、接口与厂商最佳实践。设计见 [docs/design.md](docs/design.md)，决策见 [docs/adr](docs/adr)，术语见 [GLOSSARY.md](GLOSSARY.md)。
 

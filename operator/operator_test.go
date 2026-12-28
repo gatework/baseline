@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/gatework/baseline/operator"
+	"github.com/gatework/netops/v2/collection"
 	op "github.com/gatework/netops/v2/operator"
 )
 
@@ -332,13 +333,9 @@ func TestScopedCollectionPreviewIsOffline(t *testing.T) {
 			args["environment"] = "lab"
 		}
 		doc, err := tool.Invoke(t.Context(), args)
-		raw, _ := json.Marshal(doc["result"])
-		var preview struct {
-			Targets    []struct{ ID string }
-			Dimensions []string
-		}
-		if err != nil || doc["status"] != "ok" || json.Unmarshal(raw, &preview) != nil || len(preview.Targets) != 1 || preview.Targets[0].ID != "LAB1-10-SW01" || !slices.Equal(preview.Dimensions, []string{"configuration"}) {
-			t.Fatalf("bound=%v: %v %s %v", bound, doc, raw, err)
+		preview, decodeErr := collection.DecodePreview(doc)
+		if err != nil || decodeErr != nil || len(preview.Targets) != 1 || preview.Targets[0].ID != "LAB1-10-SW01" || !slices.Equal(preview.Dimensions, []string{"configuration"}) {
+			t.Fatalf("bound=%v: %v %v %v", bound, doc, decodeErr, err)
 		}
 	}
 }
