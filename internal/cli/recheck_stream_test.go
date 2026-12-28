@@ -126,7 +126,7 @@ func TestVisitAssessmentValidatesWholeStream(t *testing.T) {
 
 func TestReceiptBundleStablePages(t *testing.T) {
 	t.Parallel()
-	sink := newReceiptSink(3)
+	sink := newReceiptSink(3, (&app{}).scratchDir)
 	defer sink.close()
 	states := []string{"config_resolved", "still_open", "insufficient_evidence"}
 	for _, i := range []int{2, 0, 1} {
@@ -189,5 +189,57 @@ func TestReceiptFlagsAreLocalOnly(t *testing.T) {
 		if command.Flags().Lookup(flag) != nil {
 			t.Fatalf("linked recheck exposes --%s", flag)
 		}
+	}
+}
+
+func TestReceiptScratchDirectory(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	a := &app{env: Env{OperatorEnvironment: "lab", Environ: map[string]string{
+		"GATEWORK_HOME": home, "GATEWORK_ENVIRONMENT": "other",
+	}}}
+	want := filepath.Join(home, "environments", "lab", "run", "baseline", "tmp")
+	sink := newReceiptSink(1, a.scratchDir)
+	t.Cleanup(sink.close)
+	if err := sink.append(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(want); !errors.Is(err, os.ErrNotExist) || sink.file != nil {
+		t.Fatalf("inline receipts created scratch storage: %v", err)
+	}
+	if err := sink.append([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	path := sink.file.Name()
+	info, err := sink.file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(path) != want || info.Mode().Perm() != 0600 || info.Size() != (1<<20)+1 {
+		t.Fatalf("unexpected spill %q %v %d", path, info.Mode(), info.Size())
+	}
+	sink.close()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("scratch file remained: %v", err)
+	}
+}
+
+func TestReceiptScratchFailsClosed(t *testing.T) {
+	t.Parallel()
+	home, other := t.TempDir(), t.TempDir()
+	a := &app{env: Env{Environ: map[string]string{"GATEWORK_HOME": home, "GATEWORK_ENVIRONMENT": "lab"}}}
+	if err := os.Symlink(other, filepath.Join(home, "environments")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"lab", "../invalid"} {
+		a.read.Environment = name
+		sink := newReceiptSink(1, a.scratchDir)
+		t.Cleanup(sink.close)
+		if err := sink.append(make([]byte, (1<<20)+1)); err == nil || sink.file != nil {
+			t.Fatalf("unexpected spill in %q: %v", name, err)
+		}
+	}
+	if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+		t.Fatalf("wrote outside environment: %v %v", entries, err)
 	}
 }

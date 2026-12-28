@@ -335,6 +335,26 @@ func (a *app) runtimeEnv() nboot.Env {
 	return nboot.Env{App: bootstrap.Name, Home: a.env.Home, Environ: a.env.Environ}
 }
 
+// scratchDir is resolved only when work spills to disk. Standalone callers
+// retain the bootstrap default. A managed request must stay in its module.
+func (a *app) scratchDir() (string, error) {
+	layout := a.runtimeEnv()
+	if !layout.Managed() {
+		return "", nil
+	}
+	dir := layout.TempDir(cmp.Or(a.env.OperatorEnvironment, a.read.Environment))
+	if dir == "" {
+		return "", nboot.FieldError("environment")
+	}
+	if err := nboot.CheckManagedPath(layout.DataRoot(), dir); err != nil {
+		return "", err
+	}
+	if err := disk.PrepareDir(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 func (a *app) profile(ctx context.Context, c bootstrap.Config, discoverDefault bool) (*nboot.Environment, error) {
 	if a.env.OperatorEnvironment != "" && a.snapshotID == "" && c.Snapshot == "" {
 		return a.operatorProfile(ctx)
