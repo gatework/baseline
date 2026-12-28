@@ -1,12 +1,14 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/gatework/netops/v2/cache"
+	"github.com/gatework/netops/v2/capture"
 	"github.com/gatework/netops/v2/config"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
@@ -132,7 +134,7 @@ func ValidConfigurationBody(raw string) bool {
 // ConfigurationReceipt verifies a single persisted running configuration.
 // Callers must also verify the command bytes against the capture.
 func ConfigurationReceipt(r cache.Receipt, at time.Time) bool {
-	if len(r.Dimensions) != 1 || !r.Stored || r.Failure != "" || r.StorageFailure != "" || r.CloseFailure != "" || r.Source == cache.SourceFallback || at.IsZero() {
+	if len(r.Dimensions) != 1 || !r.Stored || r.IdentityConflict() || r.Failure != "" || r.StorageFailure != "" || r.CloseFailure != "" || r.Source == cache.SourceFallback || at.IsZero() {
 		return false
 	}
 	d := r.Dimensions[0]
@@ -154,11 +156,11 @@ func extractConfiguration(ctx context.Context, d device.Device, raw string) (bas
 	}
 	doc, err := config.Parse(ctx, raw, adapter.Dialect(), parse.Limits{})
 	if err != nil {
-		return empty, "", "configuration_parse_failed"
+		return empty, "", cmp.Or(string(capture.ParseFailure(err)), "configuration_parse_failed")
 	}
 	ex, err := adapter.Extract(ctx, d, doc)
 	if err != nil || ex.Posture == nil {
-		return empty, "", "configuration_extract_failed"
+		return empty, "", cmp.Or(string(capture.ParseFailure(err)), "configuration_extract_failed")
 	}
 	return ex, adapter.Vendor(), ""
 }

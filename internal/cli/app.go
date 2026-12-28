@@ -18,6 +18,8 @@ import (
 	"github.com/gatework/netops/v2/cli/cachecmd"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/store"
 	"github.com/gatework/netops/v2/store/disk"
 	"github.com/gatework/netops/v2/term"
@@ -127,6 +129,8 @@ func ClassifyError(err error) error {
 	switch field, ok := errors.AsType[nboot.FieldError](err); {
 	case ok:
 		err = term.WithIssue(errors.Join(nboot.ErrConfig, err), term.Issue{Code: "invalid_config", Field: string(field), Reason: "invalid_value"})
+	case failure.Primary(err) == failure.CodeUnsupported:
+		err = term.WithIssue(err, term.Issue{Code: "unsupported", Reason: "unsupported_capability"})
 	case errors.Is(err, workflow.ErrUnknownTopic):
 		err = ncli.WithIssue(err, "topic", "unknown")
 	case errors.Is(err, workflow.ErrUnknownCheck):
@@ -253,6 +257,7 @@ func (a *app) settings(ctx context.Context) (bootstrap.Config, error) {
 			c.Logger = c.Logger.With("request_id", requestID)
 		}
 	}
+	c.Workers = operator.LimitParallel(ctx, cmp.Or(a.workers, c.Workers), c.Workers)
 	a.resolved = &c
 	return c, nil
 }
@@ -306,9 +311,6 @@ func (a *app) build(ctx context.Context) (*bootstrap.App, error) {
 }
 
 func (a *app) buildLoaded(ctx context.Context, c bootstrap.Config) (*bootstrap.App, error) {
-	if a.workers > 0 {
-		c.Workers = a.workers
-	}
 	profile, err := a.profile(ctx, c, c.Source == store.LatestDir(c.BackupDir))
 	if err != nil {
 		return nil, err

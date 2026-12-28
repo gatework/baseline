@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
@@ -126,5 +127,33 @@ func TestPendingTopologyCancellationFinishesOnce(t *testing.T) {
 	}})
 	if !errors.Is(err, context.Canceled) || len(rep.Devices) != 1 || count != 1 || src.rows[1].reads.Load() != 1 {
 		t.Fatalf("deferred cancellation: %v, %d events", err, count)
+	}
+}
+
+type rejectedEvidence struct{ cause error }
+
+func (s rejectedEvidence) Scan(ctx context.Context) (workflow.Scan, error) {
+	scan, err := fakeSource{"first": ""}.Scan(ctx)
+	scan.Targets[0].Read = func(context.Context) (string, report.Source, error) {
+		return "", report.Source{}, errors.Join(errors.New("private"), s.cause)
+	}
+	return scan, err
+}
+
+func TestParseFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		cause error
+		want  failure.Code
+	}{
+		{context.Canceled, failure.CodeCancelled},
+		{context.DeadlineExceeded, failure.CodeTimeout},
+		{&parse.LimitError{Resource: "lines", Limit: 1, Observed: 2}, failure.CodeLimit},
+	} {
+		r := lifecycleRunner(t, rejectedEvidence{tc.cause}, fakeVendors{}, workflow.Options{})
+		rows, err := r.Extract(t.Context(), device.Selector{})
+		if err != nil || len(rows) != 1 || rows[0].Error != string(tc.want) {
+			t.Errorf("%v: got %+v, %v, want %s", tc.cause, rows, err, tc.want)
+		}
 	}
 }

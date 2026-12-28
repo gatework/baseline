@@ -63,9 +63,6 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 	if o.backupDir != "" {
 		c.BackupDir = o.backupDir
 	}
-	if cmd.Flags().Changed("parallel") {
-		c.Workers = a.workers
-	}
 	profile, err := a.profile(cmd.Context(), c, c.Inventory == "")
 	if err != nil {
 		return nil, bootstrap.Collection{}, err
@@ -90,9 +87,6 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 func (a *app) collectCmd() *cobra.Command {
 	var o onlineOptions
 	cmd := &cobra.Command{Use: "collect", Short: "采集当前运行配置并保存为离线备份", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		if o.preview {
-			ncli.SetResultSchema(cmd, "baseline.collect.preview.v1")
-		}
 		if err := ncli.ValidateCollection(true, o.maxAge); err != nil {
 			return err
 		}
@@ -110,6 +104,7 @@ func (a *app) collectCmd() *cobra.Command {
 	}}
 	o.flags(cmd)
 	cmd.Flags().BoolVar(&o.preview, "dry-run", false, "只解析目标与采集范围，不连接设备也不写入批次")
+	ncli.SetPreviewSchema(cmd, "baseline.collect.preview.v1")
 	cmd.Flags().StringArrayVar(&o.dimensions, "dimension", nil, "采集维度 configuration")
 	ncli.CollectionFlags(cmd.Flags(), nil, &o.maxAge)
 	return cmd

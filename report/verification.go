@@ -60,7 +60,7 @@ func (s Source) Incomplete() bool {
 	}
 	if s.Attempt != nil && s.Attempt.Receipt != nil {
 		r := s.Attempt.Receipt
-		if r.Failure != "" || r.CloseFailure != "" || r.StorageFailure != "" || r.Identity == cache.IdentityMismatch {
+		if r.Failure != "" || r.CloseFailure != "" || r.StorageFailure != "" || r.IdentityConflict() {
 			return true
 		}
 		if incompleteSource(r.Source) || slices.ContainsFunc(r.Dimensions, incompleteConfiguration) {
@@ -74,7 +74,8 @@ func (s Source) Incomplete() bool {
 }
 
 // A summary can predate command-level failures. Ignore other dimensions
-// when assessing the configuration that supplied this report.
+// when assessing the configuration that supplied this report, after the
+// caller has ruled out a device-wide identity conflict.
 func incompleteConfiguration(d cache.DimensionReceipt) bool {
 	if d.Dimension != "configuration" {
 		return false

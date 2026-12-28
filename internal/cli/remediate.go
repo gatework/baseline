@@ -218,9 +218,6 @@ func (a *app) buildRepairPlan(cmd *cobra.Command, o repairPlanOptions) error {
 	if err != nil {
 		return err
 	}
-	if a.workers > 0 {
-		c.Workers = a.workers
-	}
 	app, err := a.buildConfig(cmd.Context(), c, profile)
 	if err != nil {
 		return err

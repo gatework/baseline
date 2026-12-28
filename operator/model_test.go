@@ -142,11 +142,19 @@ func TestModelRejectsInvalidConfigurationEvidence(t *testing.T) {
 	sample := configRequest(t, "comware-wlan.txt")
 	sample.Table = "nac"
 	replaytest.EvidenceFailures(t, sample, "configuration", baselineModel)
-	for _, name := range []string{"partial", "wrong_vendor", "member_source", "fallback", "invalid_utf8", "not_stored"} {
+	for _, name := range []string{"partial", "wrong_vendor", "member_source", "fallback", "invalid_utf8", "not_stored", "identity_conflict"} {
 		req := configRequest(t, "comware-wlan.txt")
 		req.Table = "nac"
 		r := &req.Member.Receipt
 		switch name {
+		case "identity_conflict":
+			r.Identity = cache.IdentityMismatch
+			r.Dimensions[0].Identity = cache.IdentityMismatch
+			r.Dimensions[0].Commands[0].Identity = cache.IdentityMismatch
+			req.Member.Capture.Outputs[0].Identity = cache.IdentityMismatch
+			if ConfigurationReceipt(*r, req.Member.Capture.Outputs[0].RecordedAt) {
+				t.Fatal("joint diagnosis would trust a conflicting controller")
+			}
 		case "not_stored":
 			r.Stored = false
 		case "partial":

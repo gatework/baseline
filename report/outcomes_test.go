@@ -83,6 +83,10 @@ func TestIncompleteSourcesCannotEstablishCompliance(t *testing.T) {
 		{"command failure", attempt(evidence.StatusComplete, cache.CommandReceipt{Failure: "timeout"})},
 		{"fallback", report.Source{Origin: cache.SourceFallback}},
 		{"command fallback", attempt(evidence.StatusComplete, cache.CommandReceipt{Source: cache.SourceFallback})},
+		{"sibling identity drift", report.Source{Attempt: &cache.Status{Receipt: &cache.Receipt{Dimensions: []cache.DimensionReceipt{
+			{Dimension: "configuration", Status: evidence.StatusComplete},
+			{Dimension: "runtime", Commands: []cache.CommandReceipt{{Failure: "drifted"}}},
+		}}}}},
 		{"receipt fallback", report.Source{Attempt: &cache.Status{Receipt: &cache.Receipt{Source: cache.SourceFallback}}}},
 		{"failed refresh", report.Source{Attempt: &cache.Status{Failure: "timeout"}}},
 		{"missing", report.Source{Status: backup.StatusMissing}},
