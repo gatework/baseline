@@ -105,6 +105,10 @@ baseline recheck --report before.json \
 
 在线复验可将 `--environment lab --snapshot "$AFTER_SNAPSHOT"` 换为 `--collect --inventory inventory.yml`，用原报告范围与授权清单的交集采集运行配置。每条回执记录设备、规则、对象及前后备份摘要。端口聚合问题拆成逐接口回执。`config_resolved` 表示配置复验通过，`still_open` 表示偏离仍在，`waived` 表示当前违规已获豁免。策略改变返回 `policy_changed`。对象清单完整但原对象已消失时返回 `object_missing`。对象还在但已不适用时返回 `not_applicable`。备份缺失、维度不完整或无法确认原对象时返回 `insufficient_evidence`。自动销项要求原设备、管理地址、环境、视图、策略和对象仍可对齐，且本次模型与回读摘要匹配。前后必须有观测时间，后者须更晚。须有通过验证的独立配置快照，或设备身份匹配的新采集。刷新失败、复用、回退、同时间或同一快照均不能用于销项。同一对象有多项偏离时，按问题和端点分别销项。旧报告无法区分成员时，用 prior_count、open_count 和 waived_count 显示原始、当前未结和已豁免数量。已退役规则返回 policy_changed，并注明 rule_retired，其余规则继续复验。选择器没有匹配设备时报错，选中设备但没有待办时返回空列表，退出码为 0。业务探测及持久化结果见执行计划回执。
 
+同一份可信备份能说明偏离仍在，无法证明问题已解决。任一侧设备身份明确冲突、任一观测时间在未来、当前解析模型与设备或备份摘要不符时，不能确认当前违规或豁免。检查回执的 `insufficient_evidence` 及 `identity_unverified`、`future_evidence`、`source_model_mismatch`，先核对设备、时钟和备份来源。
+
+原报告支持单文件 JSON 或分片报告目录。若关联 CLI 或 MCP 复验回执超过输出上限，`limit_exceeded` 的 `narrow_check_or_use_local_bundle` 提示可按 `--check` 或 `check` 缩小范围。完整结果可用独立 CLI 的 `baseline recheck --offline --report "$REPORT" --snapshot "$SNAPSHOT" --json --bundle "$NEW_DIR"` 保存，再用 `--receipts` 分页，见[分片复验说明](atomic-review.md)。
+
 ## 为 NTP 和 syslog 指定端点
 
 `ntp.servers` 和 `logging.hosts` 保留 `servers` 地址列表。需要区分同一地址的路由实例、端口或来源时，在相应策略层改用 `endpoints`。例如以下 syslog 策略要求接收端使用指定 VRF 和来源。

@@ -1,6 +1,6 @@
 # Baseline 迁入 NetOps v2
 
-> 历史版本说明。下文的目录和覆盖参数适用于旧版。新版本请按 [Gatework 目录布局 v3](../README.md#gatework-目录布局-v3) 初始化独立根目录。
+> 历史版本说明。下文的目录和覆盖参数适用于旧版。新版本请按 [Gatework 目录布局 v4](../README.md#gatework-目录布局-v4) 初始化独立根目录。
 
 ## 一、先确定证据边界
 

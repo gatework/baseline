@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/gatework/net-connector/profiles"
+
 	ncboot "github.com/gatework/net-connector/bootstrap"
 	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/transport/ssh"
@@ -34,23 +36,28 @@ import (
 
 // Collection identifies a replayable batch and its unsuccessful targets.
 type Collection struct {
-	Environment string               `json:"environment,omitempty"`
-	ID          string               `json:"collection_id,omitempty"`
-	Receipts    []backup.FileReceipt `json:"receipts,omitempty"`
-	Path        string               `json:"path,omitempty"`
-	Targets     []device.Device      `json:"targets,omitzero"`
-	Dimensions  []string             `json:"dimensions,omitempty"`
-	Parallel    int                  `json:"parallel,omitempty"`
-	MaxAge      string               `json:"max_age,omitempty"`
-	Publication string               `json:"publication,omitempty"`
-	Assessment  string               `json:"assessment,omitempty"`
-	Export      string               `json:"export,omitempty"`
-	Latest      string               `json:"latest,omitempty"`
-	Failed      []string             `json:"failed,omitempty"`
+	Concurrency *nboot.ResolvedCollection `json:"concurrency,omitempty"`
+	Environment string                    `json:"environment,omitempty"`
+	ID          string                    `json:"collection_id,omitempty"`
+	Receipts    []backup.FileReceipt      `json:"receipts,omitempty"`
+	Path        string                    `json:"path,omitempty"`
+	Targets     []device.Device           `json:"targets,omitzero"`
+	Dimensions  []string                  `json:"dimensions,omitempty"`
+	Parallel    int                       `json:"parallel,omitempty"`
+	MaxAge      string                    `json:"max_age,omitempty"`
+	Publication string                    `json:"publication,omitempty"`
+	Assessment  string                    `json:"assessment,omitempty"`
+	Export      string                    `json:"export,omitempty"`
+	Latest      string                    `json:"latest,omitempty"`
+	Failed      []string                  `json:"failed,omitempty"`
 }
 
 // CollectionEvents reports batch creation and device lifecycle to the caller.
 type CollectionEvents struct {
+	profile     *nboot.Environment
+	Concurrency *nboot.ResolvedCollection
+	// Progress binds the renderer for the lifetime of the admitted batch.
+	Progress func(context.Context) func()
 	peers    *networkSource
 	Preview  bool
 	latest   func(context.Context, string, string) (bool, error)
@@ -91,11 +98,19 @@ func Collect(ctx context.Context, c Config, env nboot.Env, profile *nboot.Enviro
 		}
 		wallStart := time.Now()
 		events.publish = func(end context.Context, dir string) (string, error) {
-			return environment.PublishBackup(end, root, env.EnvironmentName(profile), "baseline", dir, now, now.Add(time.Since(wallStart)))
+			return environment.PublishBackup(profiles.WithVersionDialects(end), root, env.EnvironmentName(profile), "baseline", dir, now, now.Add(time.Since(wallStart)))
 		}
 	}
 	c.NoSettings = disabled || c.NoSettings
 	if profile != nil {
+		events.profile = profile
+		if profile.Paths.Dir != "" {
+			policy, err := profile.ResolveCollection("baseline", 0)
+			if err != nil {
+				return nil, Collection{}, err
+			}
+			c.MaxAge = policy.ReuseAge(c.MaxAge, false, true)
+		}
 		c.Environment = profile.Name
 		configs, err := collection.OpenConfigurationsWithOptions(ctx, env, *profile, environmentPort(c, env, *profile), collection.RequireIdentity())
 		if err != nil {
@@ -276,14 +291,34 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 	if err := validateConfigPlans(ctx, inv, targets); err != nil {
 		return nil, Collection{}, err
 	}
-	if events.Preview {
-		return nil, Collection{Environment: c.Environment, Targets: targets, Dimensions: []string{"configuration"}, Parallel: c.Workers, MaxAge: c.MaxAge.String()}, nil
+	if events.Concurrency != nil {
+		events.Concurrency.Limit(len(targets), "targets")
+		c.Workers = events.Concurrency.Parallel
 	}
+	result := Collection{Environment: c.Environment, Targets: targets, Dimensions: []string{"configuration"}, Parallel: c.Workers, MaxAge: c.MaxAge.String(), Concurrency: events.Concurrency}
+	if events.Preview {
+		return nil, result, nil
+	}
+	ctx, finish, err := nboot.BeginRefresh(ctx, events.profile, "baseline", c.Workers, c.MaxAge > 0)
+	if err != nil {
+		return nil, result, err
+	}
+	defer finish()
+	defer result.Concurrency.Observe(ctx)
+	return runCollection(ctx, c, now, events, read, app, src, result)
+}
+
+func runCollection(ctx context.Context, c Config, now time.Time, events CollectionEvents, read func(context.Context, device.Device) (batchRead, error), app *App, src *batchSource, result Collection) (*App, Collection, error) {
+	targets := result.Targets
 	files, err := store.NewCollectionBatch(c.Batches(), now)
 	if err != nil {
-		return nil, Collection{}, err
+		return nil, result, err
 	}
-	result := Collection{Path: files.Root(), Environment: c.Environment, Targets: targets, Dimensions: []string{"configuration"}, Parallel: c.Workers, MaxAge: c.MaxAge.String()}
+	result.Path = files.Root()
+	if events.Progress != nil {
+		closeProgress := events.Progress(ctx)
+		defer closeProgress()
+	}
 	if events.Batch != nil {
 		events.Batch(result.Path, len(targets))
 	}
@@ -300,6 +335,8 @@ func collectBatch(ctx context.Context, c Config, inv *device.Inventory, sel devi
 		}
 	}}, Task: func(ctx context.Context, d device.Device) (backup.FileReceipt, error) {
 		obs, err := read(ctx, d)
+		done := batch.Persisting(ctx)
+		defer done()
 		return obs.save(ctx, files.Store, d, err)
 	}})
 	result.record(rep.Results)

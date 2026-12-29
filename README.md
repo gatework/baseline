@@ -4,7 +4,7 @@
 
 [AI 原子巡检与三轮审查](docs/atomic-review.md)说明如何用固定配置逐项定位偏差、区分缺证、复验整改，并给出千台离线验收数据。另见[领域规则迁移](docs/domain-review.md)。
 
-## Gatework 目录布局 v3
+## Gatework 目录布局 v4
 
 默认根目录为 `~/.gatework`，主配置为 `gatework.yml`，可用绝对路径 `GATEWORK_HOME` 更换整个根目录。首次安装可执行 `netops settings init --environment lab`。已有旧版配置时，先停写并核对未决执行，运行 `netops settings migrate --from-config ~/.gatework --dry-run --json` 预览，单独归档旧目录后再全新初始化。历史只用原工具只读查阅，凭据单独交付，缓存重新采集。
 
@@ -31,7 +31,7 @@ go build -o bin/baseline ./cmd/baseline
 demo=$(mktemp -d)
 umask 077
 mkdir -p "$demo/.gatework/environments/lab/config"
-printf 'layout_version: 3\n' > "$demo/.gatework/gatework.yml"
+printf 'layout_version: 4\n' > "$demo/.gatework/gatework.yml"
 cp examples/lab-inventory.yml "$demo/.gatework/environments/lab/config/"
 printf 'inventory: lab-inventory.yml\n' > "$demo/.gatework/environments/lab/config/environment.yml"
 baseline_lab() {
@@ -65,7 +65,9 @@ baseline check --select site=LAB1 --export LAB1-基线.xlsx
 baseline check --collect --select 192.0.2.11 --export 单设备检查.xlsx
 ```
 
-`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect --all` 或 `check --collect --all` 会更新配置归档并保存可重放的备份批次。默认采集入口位于 `$GATEWORK_HOME/environments/NAME/data/collections/baseline/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
+`baseline check` 与 `baseline report` 使用同一份合规报告。指定 `--environment NAME` 时，两者默认读取该环境的归档配置。`--offline` 显式限定本地读取，查询不会打开凭据文件或 SSH 连接。对同一环境使用 `baseline collect --all` 或 `check --collect --all` 会更新配置归档并保存可重放的备份批次。默认采集入口位于 `$GATEWORK_HOME/environments/NAME/data/collections/baseline/latest`。环境采集的 `--max-age` 只复用同一设备在该环境内通过校验的归档配置。运行配置的默认复用上限为 48 小时。普通查询不会因过期自动启动采集。`--live` 显式读取所选环境设备的运行配置。用 `cache import DIR --environment NAME` 导入独立备份，用 `--snapshot ID` 指定该次证据。`check` 读最近一次备份。加 `--collect` 后，先从设备清单精确选中目标，再采集和检查。主机名忽略大小写，同名设备可用管理 IP 区分。`--topic` 和 `--check` 支持重复和逗号分隔，同时指定时取交集。设备的分层策略、停用项和豁免继续生效。
+
+`baseline collect --all --kind running-config --dry-run --json` 预览配置范围。使用 `--parallel` 临时覆盖环境为 Baseline 指定的默认额度。连接和回显预留额度按最终并发数配置。上游限制仍然生效，`check --collect`、`report --collect` 和服务调用保留原有共享限制。
 
 使用 `baseline cache import DIR --environment NAME --dry-run` 预览所选设备的归档更新。去掉 `--dry-run` 会导入目录中的配置备份或运行回显。`baseline cache status --environment NAME` 显示同一选区的缓存覆盖和最近采集状态。加 `--collection` 查看配置采集回执，加 `--snapshot ID` 查看固定成员及可用配置数。运行态成员的 `not_in_source` 表示导入时缺席，`configuration_missing` 表示已导入的回显中缺少完整配置命令。两种情况都计入缺失。
 

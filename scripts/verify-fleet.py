@@ -41,7 +41,7 @@ def seed(root, count):
     config = home / "environments/lab/config"
     config.mkdir(parents=True, mode=0o700)
     settings = home / "gatework.yml"
-    settings.write_text("layout_version: 3\ndefault_environment: lab\n")
+    settings.write_text("layout_version: 4\ndefault_environment: lab\n")
     settings.chmod(0o600)
     (config / "environment.yml").write_text("inventory: devices.yml\n")
     (config / "baseline.yml").write_text("policy: policy.yml\n")

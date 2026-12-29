@@ -25,15 +25,15 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
-func sample(t *testing.T) (report.Report, map[string]*baseline.Posture) {
-	t.Helper()
+func sample(tb testing.TB) (report.Report, map[string]*baseline.Posture) {
+	tb.Helper()
 	raw, err := os.ReadFile("../testdata/backup/LAB1-10-SW01-192.0.2.11.txt")
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	doc, err := config.Parse(t.Context(), string(raw), profiles.Comware(), parse.Limits{})
+	doc, err := config.Parse(tb.Context(), string(raw), profiles.Comware(), parse.Limits{})
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	dev := device.Device{ID: "access-1", Mgmt: netip.MustParseAddr("192.0.2.11"), Vendor: "h3c"}
 	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{Origin: cache.SourceCollected, Identity: cache.IdentityMatched, CapturedAt: time.Unix(100, 0), Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}

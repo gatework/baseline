@@ -75,6 +75,7 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 	if err != nil {
 		return nil, err
 	}
+	conflict := evidenceConflict(old.Source, now, p)
 	gap := closureGap(old.Source, now, p)
 	var rows []RecheckReceipt
 	for _, c := range before {
@@ -82,7 +83,7 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 			continue
 		}
 		fresh, found := current[c.ID]
-		review := compareRule(old, now, c, fresh, statuses[c.ID], after != nil && !found, gap)
+		review := compareRule(old, now, c, fresh, statuses[c.ID], after != nil && !found, conflict, gap)
 		members := objectStatuses(now, c.ID)
 		for _, key := range index.keys[c.ID] {
 			if err := ctx.Err(); err != nil {
@@ -266,6 +267,22 @@ func usableSource(src report.Source) bool {
 	return src.Status == backup.StatusAvailable && src.Digest.Valid() && !src.Incomplete()
 }
 
+// A contradictory source cannot establish even a continuing deviation or
+// waiver. Missing proof, by contrast, can preclude just the closure.
+func evidenceConflict(before report.Source, now report.Device, p *baseline.Posture) string {
+	after := now.Source
+	observed := time.Now()
+	switch {
+	case before.Identity == cache.IdentityMismatch || after.Identity == cache.IdentityMismatch:
+		return "identity_unverified"
+	case before.CapturedAt.After(observed) || after.CapturedAt.After(observed):
+		return "future_evidence"
+	case p != nil && p.Config != nil && (!sameDevice(p.Device, now.Device) || p.Config.RawDigest() != after.Digest):
+		return "source_model_mismatch"
+	}
+	return ""
+}
+
 // An earlier observation may confirm an open deviation. Only independent,
 // strictly newer evidence can confirm its resolution.
 func closureGap(before report.Source, now report.Device, p *baseline.Posture) string {
@@ -283,19 +300,17 @@ func closureGap(before report.Source, now report.Device, p *baseline.Posture) st
 		return "same_collection"
 	case before.CapturedAt.IsZero() || after.CapturedAt.IsZero():
 		return "missing_time"
-	case after.CapturedAt.After(time.Now()):
-		return "future_evidence"
 	case !after.CapturedAt.After(before.CapturedAt):
 		return "not_newer"
 	case !after.VerifiedForClosure():
 		return "source_unverified"
-	case p == nil || p.Config == nil || !sameDevice(p.Device, now.Device) || p.Config.RawDigest() != after.Digest:
+	case p == nil || p.Config == nil:
 		return "source_model_mismatch"
 	}
 	return ""
 }
 
-func compareRule(old, now report.Device, c, current report.Check, status report.Status, retired bool, gap string) RecheckReceipt {
+func compareRule(old, now report.Device, c, current report.Check, status report.Status, retired bool, conflict, gap string) RecheckReceipt {
 	before, err := PolicyFingerprint(old, []report.Check{c})
 	r := RecheckReceipt{CollectionID: now.Source.BatchID, Device: old.Device.ID, Rule: c.ID, Before: old.Source.Digest, After: now.Source.Digest,
 		BeforeEvidence: evidenceRef(old.Source, before), AfterEvidence: evidenceRef(now.Source, ""), State: "insufficient_evidence"}
@@ -316,6 +331,8 @@ func compareRule(old, now report.Device, c, current report.Check, status report.
 		r.Reason = "source_unavailable"
 	case !sameDevice(old.Device, now.Device) || old.Source.Environment != now.Source.Environment || now.Vendor != old.Vendor:
 		r.Reason = "device_mismatch"
+	case conflict != "":
+		r.Reason = conflict
 	case !now.Source.CapturedAt.IsZero() && now.Source.CapturedAt.Before(old.Source.CapturedAt):
 		r.Reason = "not_newer"
 	case before != after && !legacyPolicyMatches(old, now, c, current):

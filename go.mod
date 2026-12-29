@@ -3,9 +3,9 @@ module github.com/gatework/baseline
 go 1.27.0
 
 require (
-	github.com/gatework/net-connector v0.31.1
-	github.com/gatework/netops/v2 v2.9.0
-	github.com/gatework/netparse v0.5.1
+	github.com/gatework/net-connector v0.32.0
+	github.com/gatework/netops/v2 v2.12.0
+	github.com/gatework/netparse v0.6.0
 	github.com/google/renameio/v2 v2.0.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0

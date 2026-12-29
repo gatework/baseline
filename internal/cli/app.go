@@ -48,6 +48,8 @@ var (
 
 // Env is the process environment of a run.
 type Env struct {
+	foregroundCollection bool
+
 	linked bool // Caller owns result delivery. Local artifacts are unavailable.
 	// OperatorEnvironment binds a linked request to the service environment.
 	OperatorEnvironment string
@@ -74,8 +76,24 @@ type app struct {
 	workers                    int
 }
 
+// processLimits defers admission only for a standalone, read-only collect.
+// Linked calls keep their caller's limits, including when run without a profile.
+func (e *Env) processLimits(ctx context.Context, args []string) (context.Context, error) {
+	e.foregroundCollection = !e.linked && e.OperatorEnvironment == "" && e.Environ["GATEWORK_SERVICE_LIMITS"] != "1" &&
+		ncli.ProcessOptions(OperatorCommands, args).Command == "collect"
+	if e.linked || e.foregroundCollection {
+		return ctx, nil
+	}
+	var limits bootstrap.ServiceLimits
+	return limits.Local(ctx)
+}
+
 // Run executes the command line args and returns the exit code.
 func Run(ctx context.Context, args []string, env Env) (exitCode int) {
+	ctx, err := env.processLimits(ctx, args)
+	if err != nil {
+		return ncli.ExitCode(err)
+	}
 	if env.Now == nil {
 		env.Now = time.Now
 	}
@@ -156,8 +174,8 @@ func (a *app) validateFlags(cmd *cobra.Command, _ []string) error {
 	if a.policy != "" && (collect || a.read.Live || cmd.Name() == "collect" || cmd.Name() == "change" || cmd.Name() == "recheck") {
 		return ncli.WithIssue(usageError("候选策略仅供离线试算，正式操作请使用 --settings"), "policy", "conflict")
 	}
-	if a.workers > nboot.MaxActiveDevices {
-		return ncli.WithIssue(usageError("--parallel 不能超过 %d", nboot.MaxActiveDevices), "parallel", "out_of_range")
+	if cmd.Flags().Changed("parallel") && (a.workers < 1 || a.workers > nboot.MaxActiveDevices) {
+		return ncli.WithIssue(usageError("--parallel 必须在 1 和 %d 之间", nboot.MaxActiveDevices), "parallel", "out_of_range")
 	}
 	if a.read.Live && (cmd.Name() == "collect" || collect || cmd.Flags().Changed("max-age")) {
 		return ncli.WithIssue(usageError("--live 与采集或缓存复用选项冲突"), "live", "conflict")
@@ -196,12 +214,14 @@ func (a *app) root() *cobra.Command {
 	root.MarkFlagsMutuallyExclusive("snapshot", "live")
 	root.AddCommand(a.settingsCommand())
 	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
-	ncli.ApplySections(root,
-		ncli.Section{ID: "evidence", Title: "证据与采集", Commands: []string{"cache", "snapshot", "collect"}},
-		ncli.Section{ID: "inspection", Title: "基线检查", Commands: []string{"check", "checks", "coverage", "explain", "survey", "report"}},
-		ncli.Section{ID: "repair", Title: "整改与复验", Commands: []string{"change", "recheck", "capabilities"}},
-		ncli.Section{ID: "settings", Title: "工具设置", Commands: []string{"settings"}},
-	)
+	(ncli.Workflows{
+		Query:    []string{"checks", "coverage", "explain", "capabilities"},
+		Inspect:  []string{"check", "survey", "report"},
+		Collect:  []string{"collect"},
+		Evidence: []string{"cache", "snapshot"},
+		Change:   []string{"change", "recheck"},
+		Settings: []string{"settings"},
+	}).Apply(root)
 	ncli.Configure(root)
 	for _, name := range []string{"select", "exclude"} {
 		flag := f.Lookup(name)

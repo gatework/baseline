@@ -96,6 +96,7 @@ func (a *app) changeCmd() *cobra.Command {
 	f.StringSliceVar(&o.repair.scope.topics, "topic", nil, flagTopic)
 	f.StringSliceVar(&o.repair.scope.checks, "check", nil, "选择检查项，可重复或用逗号分隔")
 	cmd.MarkFlagsMutuallyExclusive("plan", "show", "apply", "verify")
+	ncli.DescribeChangeActions(cmd, nil, []string{"confirm", "ticket"})
 	return cmd
 }
 

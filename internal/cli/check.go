@@ -47,6 +47,7 @@ func (a *app) checkCmd(name string) *cobra.Command {
 	f := cmd.Flags()
 	ncli.CollectionFlags(f, &o.collect, &o.maxAge)
 	f.StringVarP(&o.format, "format", "f", "table", flagFormat+"（text/table、json、matrix）")
+	ncli.SetChoices(f.Lookup("format"), "table", "text", "json", "matrix")
 	f.StringVar(&o.failOn, "fail-on", "", flagFailOn+"（info|low|medium|high|critical）")
 	f.BoolVar(&o.details, "details", false, "列出逐项统计、问题明细及无法检查的设备")
 	f.IntVar(&o.limit, "limit", 50, "显示问题明细的条数（0 为全部，显式指定会展开明细）")

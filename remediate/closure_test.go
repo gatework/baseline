@@ -2,6 +2,7 @@ package remediate_test
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -210,5 +211,54 @@ func TestPlanRejectsStaleSource(t *testing.T) {
 	}
 	if len(plan.Waves) > 0 || len(plan.Devices) == 0 || plan.Devices[0].Actions[0].Reason != "backup_unavailable" {
 		t.Fatalf("stale source accepted: %+v", plan.Devices)
+	}
+}
+
+func TestHardEvidenceConflictsPrecedeOpenAndWaiver(t *testing.T) {
+	t.Parallel()
+	rep, models := sample(t)
+	old := rep.Devices[0]
+	old.Source.Snapshot = evidence.DigestString("same")
+	old.Source.BatchID = "same"
+	model := models[old.Device.ID]
+	checks := rep.Checks[:1]
+	for reason, f := range map[string]func(*report.Device){
+		"future_evidence":       func(d *report.Device) { d.Source.CapturedAt = time.Now().Add(time.Hour) },
+		"identity_unverified":   func(d *report.Device) { d.Source.Identity = cache.IdentityMismatch },
+		"source_model_mismatch": func(d *report.Device) { d.Source.Digest = evidence.DigestString("other") },
+	} {
+		for _, waiver := range []*report.Waiver{nil, {ID: "exempt"}} {
+			now := old
+			now.Results = slices.Clone(old.Results)
+			now.Results[0].Waiver = waiver
+			f(&now)
+			if reason == "future_evidence" {
+				before := old
+				before.Source.CapturedAt, now.Source.CapturedAt = now.Source.CapturedAt, old.Source.CapturedAt
+				rows := remediate.Recheck(before, now, model, checks, checks)
+				if len(rows) != 1 || rows[0].State != "insufficient_evidence" || rows[0].Reason != reason {
+					t.Fatalf("future old source waiver=%v: %+v", waiver, rows)
+				}
+				now.Source.CapturedAt = before.Source.CapturedAt
+			}
+			rows := remediate.Recheck(old, now, model, checks, checks)
+			if len(rows) != 1 || rows[0].State != "insufficient_evidence" || rows[0].Reason != reason {
+				t.Errorf("%s waiver=%v: %+v", reason, waiver, rows)
+			}
+		}
+	}
+}
+
+func BenchmarkRecheckDuplicateFindings(b *testing.B) {
+	rep, models := sample(b)
+	d := rep.Devices[0]
+	d.Results = slices.Repeat(d.Results, 512)
+	p := models[d.Device.ID]
+	b.ReportAllocs()
+	for b.Loop() {
+		rows, err := remediate.RecheckContext(b.Context(), d, d, p, rep.Checks, rep.Checks)
+		if err != nil || len(rows) != 2 || rows[0].OpenCount != 512 {
+			b.Fatalf("%v %v", rows, err)
+		}
 	}
 }
