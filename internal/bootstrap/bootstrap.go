@@ -73,8 +73,9 @@ type Config struct {
 		Roles   map[string]string `yaml:"roles,omitempty"`
 	} `yaml:"naming,omitempty"`
 	// Vendors maps inventory vendor keys to extractor names.
-	Vendors map[string]string `yaml:"vendors,omitempty"`
-	Workers int               `yaml:"parallel,omitempty"`
+	Vendors        map[string]string `yaml:"vendors,omitempty"`
+	Workers        int               `yaml:"parallel,omitempty"`
+	ModuleParallel int               `yaml:"-" json:"-"`
 }
 
 // Policy is the policy entry of baseline.yml: a path or an inline
@@ -143,6 +144,13 @@ func ParseSettings(document nbootstrap.SettingsFile, env nbootstrap.Env) (Config
 		if err := nbootstrap.DecodeYAML(document.Body, &c); err != nil {
 			return Config{}, fmt.Errorf("bootstrap: %s: %w", document.Path, err)
 		}
+	}
+	if env.Managed() {
+		n, err := nbootstrap.ModuleParallel(document.Body)
+		if err != nil {
+			return Config{}, err
+		}
+		c.ModuleParallel = n
 	}
 	if c.Snapshot != "" && !evidence.Digest(c.Snapshot).Valid() {
 		return Config{}, nbootstrap.FieldError("snapshot")

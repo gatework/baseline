@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## v0.26.0（2026-12-28）
+
+- 整改复验先核对设备身份、型号、规则和对象。拒绝用缺失对象、冲突回执、未来时间和回退配置证明已修复。配置已修正与业务已恢复分别判定。
+- 使用 `baseline recheck --report REPORT --snapshot ID --offline` 固定复验依据。大报告可用 `--check` 缩小范围，或在本地用 `--json --bundle DIR` 分片。
+- 接入 Gatework 目录布局 v4。运行配置采集的预览和执行共用并发及超时策略，独立入口与 NetOps 入口使用同一命令实现。升级前核对旧目录与未决执行。
+
 ## v0.25.0（2026-12-27）
 
 - 新增 `operator.InspectInterface`、`InspectClock`、`InspectAccess`，从固定配置批次读取端口、时钟和接入认证事实。核对设备身份、命令回执及相关维度覆盖，返回证据引用和缺口。

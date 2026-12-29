@@ -200,7 +200,7 @@ func (a *app) deliverReceipts(cmd *cobra.Command, s *receiptSink, dir string) er
 	var result any
 	if dir != "" || s.size > inlineReceipts {
 		if a.env.linked || a.env.OperatorEnvironment != "" {
-			return term.WithIssue(runError(term.ErrResultLimit), term.Issue{Code: "limit_exceeded"})
+			return term.WithIssue(runError(term.ErrResultLimit), term.Issue{Code: "limit_exceeded", Reason: "narrow_check_or_use_local_bundle"})
 		}
 		if dir == "" {
 			cfg, err := a.settings(ctx)

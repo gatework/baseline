@@ -243,3 +243,19 @@ func TestReceiptScratchFailsClosed(t *testing.T) {
 		t.Fatalf("wrote outside environment: %v %v", entries, err)
 	}
 }
+
+func TestLinkedOversizeRecheckGuidance(t *testing.T) {
+	t.Parallel()
+	cmd, _, err := OperatorCommands().Find([]string{"recheck"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.SetContext(t.Context())
+	for _, env := range []Env{{linked: true}, {OperatorEnvironment: "lab"}} {
+		a := app{env: env, json: true}
+		err := a.deliverReceipts(cmd, &receiptSink{size: inlineReceipts + 1}, "")
+		if issue, ok := term.IssueOf(err); !ok || issue.Code != "limit_exceeded" || issue.Reason != "narrow_check_or_use_local_bundle" || !errors.Is(err, term.ErrResultLimit) {
+			t.Fatalf("unactionable failure: %+v %v", issue, err)
+		}
+	}
+}

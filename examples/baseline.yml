@@ -33,8 +33,5 @@ naming:
 vendors:
   hp_comware: comware
 
-parallel: 8
-
-# 在线模式。路径相对于本配置文件；每次运行都创建独立的备份批次。
-# inventory: devices.yml
-# ssh: {port: 22, known_hosts: known_hosts}
+# 配额在 environment.yml 的 collect.modules.baseline.parallel 配置。
+# inventory 和 ssh 也属于 environment.yml。

@@ -3,6 +3,7 @@
 # -> domain (root model, check, policy, survey, report) <- vendors.
 declared:
   - ./operator
+  - ./command
   - .
   - ./check
   - ./remediate
@@ -112,3 +113,7 @@ rules:
     deny: [github.com/gatework/go-expect/...,
            github.com/gatework/go-netops/..., github.com/gatework/parser/...]
     transitive: true
+
+  - name: native and unified commands share one entry point
+    packages: [./command]
+    only_local: [./internal/cli]

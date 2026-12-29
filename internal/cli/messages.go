@@ -185,7 +185,7 @@ const (
 	errRecheckReport   = "需要 --report 指定原检查报告"
 	flagRecheckCollect = "从授权清单实时采集原报告范围内的设备"
 	flagRecheckRules   = "仅复验指定规则"
-	flagRecheckReport  = "原检查报告 JSON"
+	flagRecheckReport  = "原检查报告 JSON 或分片报告目录，回执过大可用 --check 缩小范围"
 )
 const msgUnboundSource = "密钥来源尚未绑定。可以导出模板，下发或复验前需指定密钥来源并重新生成计划。"
 

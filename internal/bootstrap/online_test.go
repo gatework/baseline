@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gatework/baseline/report"
+	"github.com/gatework/netops/v2/admission"
 	"github.com/gatework/netops/v2/batch"
 	nboot "github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
@@ -322,5 +323,43 @@ func TestManagedPeerReadChecksArchiveWithoutExpandingSelection(t *testing.T) {
 	now = now.Add(2 * time.Minute)
 	if body, _, err := peers.readPeer(ctx, peer); err == nil || body != "" {
 		t.Fatal("stale peer permitted")
+	}
+}
+
+func TestAdmittedBatchUsesResolvedTargets(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	c := Config{Inventory: filepath.Join(root, "devices.yml"), BackupDir: filepath.Join(root, "backups"), Workers: 50}
+	if err := os.WriteFile(c.Inventory, []byte("devices: [{name: sw, mgmt: 192.0.2.1, platform: h3c}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profile := &nboot.Environment{Name: "lab"}
+	profile.Paths.Dir = root
+	policy, err := profile.ResolveCollection("baseline", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := CollectionEvents{profile: profile, Concurrency: &policy}
+	_, result, err := collect(t.Context(), c, device.Selector{}, time.Now(), events, func(ctx context.Context, _ device.Device) (archive.ReadResult, error) {
+		state, ok := admission.Current(ctx)
+		if !ok || state.Parallel != 1 || state.Module != "baseline" {
+			t.Errorf("expected one admitted worker: %+v", state)
+		}
+		p, err := admission.Acquire(ctx)
+		if err != nil {
+			return archive.ReadResult{}, err
+		}
+		defer p.Release()
+		p.Ready()
+		done := p.CommandSent()
+		defer done()
+		return observed("sysname sw"), nil
+	})
+	if err != nil || result.Concurrency == nil || result.Parallel != 1 || result.Concurrency.Parallel != result.Parallel || result.Concurrency.JobID == "" || result.Concurrency.Commands != 1 || result.Concurrency.PeakCommands != 1 || result.Concurrency.PeakSessions != 1 {
+		t.Fatalf("batch=%+v error=%v", result, err)
+	}
+	status, err := admission.Show(t.Context(), profile.Paths.AdmissionDir(), result.Concurrency.JobID)
+	if err != nil || status.State != "finished" || status.Active != 0 || status.Parallel != 1 {
+		t.Fatalf("job=%+v error=%v", status, err)
 	}
 }

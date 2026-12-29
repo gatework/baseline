@@ -25,6 +25,11 @@ import (
 // ServiceLimits bounds connections and output at the process boundary.
 type ServiceLimits = ncboot.ServiceLimits
 
+// LocalCollection binds limits after resolving the foreground collection width.
+func LocalCollection(ctx context.Context, workers int) (context.Context, error) {
+	return ncboot.LocalCollection(ctx, workers)
+}
+
 type networkSource struct {
 	view        workflow.ReadView
 	environment string

@@ -221,6 +221,11 @@ func configure(s scope, item *op.Operation) {
 		delete(props, "select")
 		delete(props, "exclude")
 	}
+	// A staged file is a CLI --show argument, not a flag named after
+	// the provider action. Keep the typed input and handler unchanged.
+	if id == "change.show_file" {
+		item.Route = []string{"baseline", "change", "--show", "FILE"}
+	}
 	declare(item, id, props)
 	if id == "capabilities" || id == "checks" {
 		delete(props, "select")
@@ -279,6 +284,7 @@ func declare(item *op.Operation, id string, props fields) {
 		addFile("report", false)
 	case "recheck", "recheck.live", "recheck.collect":
 		addFile("report", true)
+		item.Description += " 回执过大时用 check 缩小范围，或用独立 baseline recheck --json --bundle 保存完整回执。"
 	case "change.export":
 		addFile("file", false)
 		props["reference"] = fields{"type": "string", "pattern": "^[a-f0-9]{64}$"}

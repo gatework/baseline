@@ -7,11 +7,12 @@ import (
 	"io"
 	"time"
 
-	"github.com/gatework/netops/v2/device"
-
 	"github.com/spf13/cobra"
 
+	nboot "github.com/gatework/netops/v2/bootstrap"
 	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/operator"
 
 	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/inventory"
@@ -67,6 +68,9 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 	if err != nil {
 		return nil, bootstrap.Collection{}, err
 	}
+	if cmd.Name() == "collect" && !cmd.Flags().Changed("max-age") && operator.DeviceAuthorization(cmd.Context()) == nil {
+		c.MaxAge = profile.AutomaticAge(false, true)
+	}
 	if profile != nil {
 		if o.inventory != "" {
 			profile.Inventory = o.inventory
@@ -75,9 +79,28 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 			c.BackupDir = bootstrap.EnvironmentCollectionDir(a.runtimeEnv(), c.BackupDir, profile.Name)
 		}
 	}
+	ctx := cmd.Context()
+	var concurrency *nboot.ResolvedCollection
+	if profile != nil && profile.Paths.Dir != "" {
+		profile = profile.WithModuleParallel("baseline", c.ModuleParallel)
+		policy, err := profile.ResolveCollection("baseline", a.workers)
+		if err != nil {
+			return nil, bootstrap.Collection{}, err
+		}
+		policy.Limit(operator.LimitParallel(ctx, policy.Parallel, policy.ModuleParallel), "caller")
+		c.Workers = policy.Parallel
+		concurrency = &policy
+	}
+	if !o.preview && a.env.foregroundCollection && a.runtimeEnv().Managed() {
+		ctx, err = bootstrap.LocalCollection(ctx, c.Workers)
+		if err != nil {
+			return nil, bootstrap.Collection{}, err
+		}
+	}
 	events := progress.collectionEvents()
 	events.Preview = o.preview
-	app, result, err := bootstrap.Collect(cmd.Context(), c, a.runtimeEnv(), profile, a.envFile, a.noSettings, sel, a.env.Now(), events)
+	events.Concurrency = concurrency
+	app, result, err := bootstrap.Collect(ctx, c, a.runtimeEnv(), profile, a.envFile, a.noSettings, sel, a.env.Now(), events)
 	if result.ID != "" || o.preview {
 		result.Environment = a.runtimeEnv().EnvironmentName(profile)
 	}
@@ -87,6 +110,13 @@ func (a *app) collect(cmd *cobra.Command, o onlineOptions, sel device.Selector, 
 func (a *app) collectCmd() *cobra.Command {
 	var o onlineOptions
 	cmd := &cobra.Command{Use: "collect", Short: "采集当前运行配置并保存为离线备份", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		kind, err := ncli.CollectionKind(cmd)
+		if err != nil {
+			return err
+		}
+		if kind != "" && kind != "running-config" {
+			return usageError("baseline 仅支持 --kind running-config")
+		}
 		if err := ncli.ValidateCollection(true, o.maxAge); err != nil {
 			return err
 		}
@@ -102,10 +132,27 @@ func (a *app) collectCmd() *cobra.Command {
 		progress.Close()
 		return a.finishCollection(cmd, o.preview, result, err)
 	}}
+	if a.env.foregroundCollection && !a.runtimeEnv().Managed() {
+		cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+			c, err := a.settings(cmd.Context())
+			if err != nil {
+				return err
+			}
+			ctx, err := bootstrap.LocalCollection(cmd.Context(), c.Workers)
+			if err != nil {
+				return err
+			}
+			cmd.SetContext(ctx)
+			return nil
+		}
+	}
 	o.flags(cmd)
 	cmd.Flags().BoolVar(&o.preview, "dry-run", false, "只解析目标与采集范围，不连接设备也不写入批次")
 	ncli.SetPreviewSchema(cmd, "baseline.collect.preview.v1")
+	ncli.KindFlag(cmd)
 	cmd.Flags().StringArrayVar(&o.dimensions, "dimension", nil, "采集维度 configuration")
+	ncli.SetChoices(cmd.Flags().Lookup("dimension"), "configuration")
+	ncli.SetChoices(cmd.Flags().Lookup("kind"), "running-config")
 	ncli.CollectionFlags(cmd.Flags(), nil, &o.maxAge)
 	return cmd
 }

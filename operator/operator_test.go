@@ -339,3 +339,16 @@ func TestScopedCollectionPreviewIsOffline(t *testing.T) {
 		}
 	}
 }
+
+func TestFileReviewRoute(t *testing.T) {
+	t.Parallel()
+	for _, catalog := range [][]op.Operation{operator.Operations(), operator.OperationsForEnvironment("lab", t.TempDir())} {
+		i := slices.IndexFunc(catalog, func(o op.Operation) bool { return o.ID == "baseline.change.show_file" })
+		if i < 0 {
+			t.Fatal("file review missing from catalog")
+		}
+		if got := catalog[i].Route; !slices.Equal(got, []string{"baseline", "change", "--show", "FILE"}) {
+			t.Errorf("file review route = %q", got)
+		}
+	}
+}
