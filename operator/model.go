@@ -5,7 +5,8 @@ import (
 	"context"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	app "github.com/gatework/baseline/internal/bootstrap"
 
 	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/v2/cache"
@@ -121,51 +122,16 @@ func projectModel(ctx context.Context, req replay.Request, name func(string) (st
 
 // configurationOutput accepts a single attested configuration, independently
 // of which facts the caller intends to project.
-func configurationOutput(req replay.Request) (output capture.Output, id, gap string) {
-	if req.Member.Device.Validate() != nil || deviceKey(req.Member.Device) != req.DeviceKey {
-		return capture.Output{}, "", "identity_mismatch"
-	}
-	c, ids, gaps := req.Select([]string{"running-config"})
-	if len(gaps) != 0 {
-		return capture.Output{}, "", gaps[0]
-	}
-	if len(ids) != 1 || len(c.Outputs) != 1 || !ConfigurationReceipt(req.Member.Receipt, c.Outputs[0].RecordedAt) {
-		return capture.Output{}, "", "invalid_configuration_receipt"
-	}
-	if !ValidConfigurationBody(c.Outputs[0].Raw) {
-		return capture.Output{}, "", "invalid_configuration"
-	}
-	return c.Outputs[0], ids[0], ""
+func configurationOutput(req replay.Request) (capture.Output, string, string) {
+	return app.ConfigurationOutput(req)
 }
 
-// ValidConfigurationBody checks the minimum text contract for replaying a
-// stored assessment. It does not assert dialect or policy compliance.
-func ValidConfigurationBody(raw string) bool {
-	return utf8.ValidString(raw) && strings.TrimSpace(raw) != ""
-}
+// ValidConfigurationBody checks the minimum text contract for replay.
+func ValidConfigurationBody(raw string) bool { return app.ValidConfigurationBody(raw) }
 
 // ConfigurationReceipt verifies a single persisted running configuration.
-// Callers must also verify the command bytes against the capture.
-func ConfigurationReceipt(r cache.Receipt, at time.Time) bool {
-	if len(r.Dimensions) != 1 || !r.Stored || r.IdentityConflict() || r.Failure != "" || r.StorageFailure != "" || r.CloseFailure != "" || r.Source == cache.SourceFallback || at.IsZero() {
-		return false
-	}
-	d := r.Dimensions[0]
-	return d.Dimension == "configuration" && d.Status.Complete() && d.Source == r.Source && d.ObservedAt.Equal(at) &&
-		d.MatchesCommand("running-config") && d.Commands[0].Failure == ""
-}
-
-// Two known inventory keys must agree before applying vendor defaults. Use
-// the same registry as the caller, including any explicit assessment aliases.
-// An unknown key leaves the ordinary platform or text fallback available.
-func dialectConflict(reg *vendors.Registry, d device.Device) bool {
-	if d.Vendor == "" || d.Platform == "" {
-		return false
-	}
-	vendor, knownVendor := reg.For(device.Device{Vendor: d.Vendor}, "")
-	platform, knownPlatform := reg.For(device.Device{Platform: d.Platform}, "")
-	return knownVendor && knownPlatform && vendor.Vendor() != platform.Vendor()
-}
+func ConfigurationReceipt(r cache.Receipt, at time.Time) bool     { return app.ConfigurationReceipt(r, at) }
+func dialectConflict(reg *vendors.Registry, d device.Device) bool { return app.DialectConflict(reg, d) }
 
 // Read the built-in dialect without consulting the current inventory or policy.
 func extractConfiguration(ctx context.Context, d device.Device, raw string) (baseline.Extraction, string, string) {

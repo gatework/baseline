@@ -212,7 +212,7 @@ func TestModelManagedScope(t *testing.T) {
 	req := configRequest(t, "comware-wlan.txt")
 	replaytest.Publish(t, req)
 	bound := OperationsForEnvironment("lab", t.TempDir())
-	replaytest.Catalog(t, Operations(), bound, 44)
+	replaytest.Catalog(t, Operations(), bound, 45)
 	reg, err := op.NewRegistry(bound)
 	if err != nil {
 		t.Fatal(err)

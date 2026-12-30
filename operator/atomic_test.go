@@ -25,7 +25,7 @@ import (
 func TestAtomicCatalog(t *testing.T) {
 	t.Parallel()
 	for _, catalog := range [][]op.Operation{AtomicOperations(), AtomicOperationsForEnvironment("lab", t.TempDir())} {
-		if len(catalog) != 12 {
+		if len(catalog) != 13 {
 			t.Fatalf("tools %d", len(catalog))
 		}
 		reg, err := op.NewRegistry(catalog)

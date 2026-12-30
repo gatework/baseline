@@ -66,9 +66,9 @@ func atomicCatalog(s scope) []op.Operation {
 			return r.recheck(ctx)
 		}),
 	)
-	return op.DeclareAccess(items, []op.AccessGroup{
+	return op.DeclareAccess(withPatrol(s, items), []op.AccessGroup{
 		{Effect: "read", Permission: "read", Scope: "environment", Names: "rules collections members current"},
-		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "model assess findings diagnose gaps compare finding.recheck"},
+		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "patrol model assess findings diagnose gaps compare finding.recheck"},
 		{Effect: "collect", Permission: "collect", Scope: "observation", Names: "refresh.one"},
 	})
 }
