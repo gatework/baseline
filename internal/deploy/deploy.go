@@ -91,7 +91,7 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 	}
 	if opt.VerifyOnly {
 		if opt.Origin == "" {
-			return r, errors.New("deploy: verification requires an apply attempt")
+			return r, errors.New("deploy: verification requires an apply attempt or manual registration")
 		}
 	} else if p.Schema != remediate.PlanSchema || p.SavePolicy != 1 {
 		return r, errors.New("deploy: historical plan is read-only; regenerate for deployment")
@@ -106,8 +106,8 @@ func Run(ctx context.Context, p remediate.Plan, opt Options) (Report, error) {
 		if err != nil {
 			return r, err
 		}
-		if !opt.VerifyOnly || origin.Plan != p.Digest || origin.Operation != "apply" {
-			return r, errors.New("deploy: source execution is not an apply of this plan")
+		if !opt.VerifyOnly || origin.Plan != p.Digest || !origin.VerificationSource() || (origin.Operation == ManualRegistration && !ManualOnly(p)) {
+			return r, errors.New("deploy: source execution does not belong to this plan")
 		}
 	}
 	files, err := store.Open(opt.StateDir)

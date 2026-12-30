@@ -171,6 +171,10 @@ func (a *app) checkSource(cmd *cobra.Command, opts onlineOptions, sel device.Sel
 	if cmd.Flags().Changed("inventory") || cmd.Flags().Changed("collection-dir") {
 		return nil, nil, usageError("--inventory 和 --collection-dir 用于 --collect 模式")
 	}
+	if cmd.Name() == "recheck" {
+		app, err := a.buildReview(cmd.Context())
+		return app, nil, err
+	}
 	app, err := a.build(cmd.Context())
 	return app, nil, err
 }
@@ -188,7 +192,7 @@ func (a *app) finishCollection(cmd *cobra.Command, preview bool, result bootstra
 	printCollectionFailures(cmd, result)
 	if publication := exporting(cmd.Context()); publication != nil && result.ID != "" {
 		if err == nil {
-			err = a.protect(cmd.Context(), result.Environment, "baseline-export", result.ID, []string{result.ID})
+			err = a.stageExport(cmd.Context(), result.Environment, "baseline-export", result.ID, []string{result.ID}, publication)
 		}
 		if err != nil {
 			publication.Blocked = true

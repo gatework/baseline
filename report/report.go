@@ -56,7 +56,10 @@ func (r Result) Open() bool { return r.Waiver == nil }
 
 // Device is the result of one device.
 type Device struct {
-	PeerCollections []string `json:"peer_collections,omitempty"`
+	ParamLayers     map[assess.RuleID]map[string]string `json:"param_layers,omitempty"`
+	ParamSources    map[assess.RuleID]map[string]string `json:"param_sources,omitempty"`
+	SeverityBy      map[assess.RuleID]string            `json:"severity_by,omitempty"`
+	PeerCollections []string                            `json:"peer_collections,omitempty"`
 	// Objects records the scope actually assessed, including successful and excluded members.
 	Objects map[assess.RuleID][]Object `json:"objects,omitempty"`
 
@@ -155,12 +158,13 @@ type Report struct {
 	// ReportID is the retention owner of a formally published report.
 	ReportID evidence.Digest `json:"report_id,omitempty"`
 	// Environment and policy basis identify linked-service assessments, including offline policy trials.
-	Environment   string          `json:"environment,omitempty"`
-	PolicyBasis   string          `json:"policy_basis,omitempty"`
-	PolicyDigest  evidence.Digest `json:"policy_sha256,omitempty"`
-	Source        backup.Counts   `json:"source"`
-	SchemaVersion int             `json:"schema_version"`
-	GeneratedAt   time.Time       `json:"generated_at"`
+	Environment    string          `json:"environment,omitempty"`
+	StandardDigest evidence.Digest `json:"standard_sha256,omitempty"`
+	PolicyBasis    string          `json:"policy_basis,omitempty"`
+	PolicyDigest   evidence.Digest `json:"policy_sha256,omitempty"`
+	Source         backup.Counts   `json:"source"`
+	SchemaVersion  int             `json:"schema_version"`
+	GeneratedAt    time.Time       `json:"generated_at"`
 	// Checks are the declarations of every check in catalog order.
 	Checks  []Check  `json:"checks"`
 	Devices []Device `json:"devices"`

@@ -24,7 +24,7 @@ func loggingRules() []Rule {
 				return enabled(in.Model, in.Model.Logging.State, "info-center", fixLogging)
 			}),
 		assess.NewRule(meta("logging.hosts", titleLoggingHosts, assess.SeverityMedium, assess.CategoryConfiguration, f,
-			append(serverParams(1), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
+			append(serverParams("logging.hosts"), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
 			return serverList(in, "logging", in.Model.Logging.Hosts, fixLogging)
 		}),
 		assess.Check(meta("logging.source", titleLoggingSource, assess.SeverityLow, assess.CategoryConfiguration, facets(baseline.FacetLoggingSource),
@@ -41,7 +41,7 @@ func timeRules() []Rule {
 		assess.Check(meta("ntp.enabled", titleNTPEnabled, assess.SeverityHigh, assess.CategoryConfiguration, f),
 			func(in Input) []assess.Finding { return enabled(in.Model, in.Model.Time.NTPState, "NTP", fixNTP) }),
 		assess.NewRule(meta("ntp.servers", titleNTPServers, assess.SeverityMedium, assess.CategoryConfiguration, f,
-			append(serverParams(2), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
+			append(serverParams("ntp.servers"), assess.List("endpoints"))...), func(_ context.Context, in Input) ([]assess.Finding, error) {
 			return serverList(in, "ntp", in.Model.Time.NTP, fixNTP)
 		}),
 		assess.Check(meta("ntp.source", titleNTPSource, assess.SeverityLow, assess.CategoryConfiguration, facets(baseline.FacetNTP, baseline.FacetNTPSource),
@@ -115,7 +115,7 @@ func snmpRules() []Rule {
 		assess.NewRule(meta("snmp.trap_hosts", titleSNMPTrapHosts, assess.SeverityLow, assess.CategoryConfiguration,
 			facets(baseline.FacetSNMP, baseline.FacetSNMPTrapHosts),
 			assess.List("servers"), assess.Text("order", string(OrderAny)), assess.Bool("exclusive", false),
-			assess.Integer("min", 1)),
+			assess.Integer("min", serverMinimum("snmp.trap_hosts"))),
 			func(_ context.Context, in Input) ([]assess.Finding, error) {
 				if in.Model.SNMP.State != baseline.StateEnabled {
 					return nil, nil
@@ -169,15 +169,18 @@ func serverList(in Input, kind string, servers []baseline.Server, fix string) ([
 	if kind == "ntp" {
 		source, sourceLine = p.Time.Source, p.Time.SourceLine
 	}
-	var actual []string
+	actual := make([]string, 0, len(servers))
+	observed := make(map[Endpoint]bool, len(servers))
 	for _, s := range baseline.Ordered(servers) {
-		key := EndpointOf(s, kind == "ntp", source).String()
-		if !slices.Contains(actual, key) {
-			actual = append(actual, key)
+		e := EndpointOf(s, kind == "ntp", source)
+		if !observed[e] {
+			actual = append(actual, e.String())
+			observed[e] = true
 		}
 	}
 	findings := serverFindings(p, sub, firstLine(servers), fix, spec, actual)
 	for i := range findings {
+		describeMissingEndpoints(&findings[i], endpoints, observed)
 		for _, s := range servers {
 			line := s.SourceLine
 			if s.Source == "" {

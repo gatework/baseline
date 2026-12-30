@@ -101,7 +101,7 @@ func TestArtifactsAndCatalog(t *testing.T) {
 				t.Errorf("%s exposes %s", id, k)
 			}
 		}
-		if fields["policy"] != nil && !strings.HasPrefix(id, "check.trial") {
+		if fields["policy"] != nil && !strings.HasPrefix(id, "check.trial") && id != "policy.impact" {
 			t.Errorf("%s exposes trial policy", id)
 		}
 		if strings.HasSuffix(id, ".live") && tool.Effect != "collect" {
@@ -114,6 +114,7 @@ func TestArtifactsAndCatalog(t *testing.T) {
 	}{
 		{"change.verify", map[string]any{"reference": strings.Repeat("f", 64)}},
 		{"check.trial", map[string]any{"policy": "../policy.yml"}},
+		{"policy.impact", map[string]any{"snapshot": strings.Repeat("a", 64), "policy": "../policy.yml"}},
 		{"change.export", map[string]any{}},
 		{"change.show_file", map[string]any{"file": "/tmp/plan"}},
 		{"survey", map[string]any{"quorum": 0}},
@@ -351,4 +352,46 @@ func TestFileReviewRoute(t *testing.T) {
 			t.Errorf("file review route = %q", got)
 		}
 	}
+}
+
+func TestRestrictedStandardGovernance(t *testing.T) {
+	h := newHarness(t)
+	for _, name := range []string{"standard.publish", "standard.rollback", "change.register_manual"} {
+		if _, ok := h.tools[name]; ok {
+			t.Fatalf("unexpected operator capability %s", name)
+		}
+	}
+	for _, name := range []string{"status", "waivers", "standard.show", "standard.suggest", "standard.preview", "standard.save"} {
+		tool, ok := h.tools[name]
+		if !ok {
+			t.Fatal(name)
+		}
+		perm, scope := tool.ManagedAccess()
+		want := "sensitive_read"
+		if name == "standard.save" {
+			want = "plan+save+sensitive_read"
+		}
+		if perm != want || scope != "environment" {
+			t.Errorf("%s %s %s", name, perm, scope)
+		}
+		if !strings.HasPrefix(name, "standard.") {
+			continue
+		}
+		props := tool.InputSchema["properties"].(map[string]any)
+		for _, key := range []string{"ticket", "rollback", "owner", "waiver", "expires", "reason", "confirm", "policy"} {
+			if props[key] != nil {
+				t.Errorf("%s exposed %s", name, key)
+			}
+		}
+		if name == "standard.save" {
+			required := tool.InputSchema["required"].([]string)
+			if props["exclude"] != nil || props["confirmed_preview_sha256"] == nil || !slices.Contains(required, "confirmed_preview_sha256") {
+				t.Fatal("unsafe standard save")
+			}
+		}
+	}
+	args := map[string]any{"select": []string{"site=LAB1"}, "check": "ntp.servers", "params": map[string]any{"min": 1}, "snapshot": strings.Repeat("a", 64), "name": "trial"}
+	h.call(t, "standard.save", args, "invalid")
+	args["confirm"] = strings.Repeat("a", 64)
+	h.call(t, "standard.save", args, "invalid")
 }

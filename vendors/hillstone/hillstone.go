@@ -78,11 +78,12 @@ func (e *Extractor) Extract(ctx context.Context, d device.Device, doc *config.Do
 }
 
 type extraction struct {
-	p      *baseline.Posture
-	tally  *baseline.Tally
-	hosts  map[string]mgmt.SourceList // admin host sources by protocol
-	manage map[string]int             // protocol to the line of an interface managing it
-	authz  string                     // aaa-server used for admin logins
+	p         *baseline.Posture
+	tally     *baseline.Tally
+	hosts     map[string]mgmt.SourceList // admin host sources by protocol
+	manage    map[string]int             // protocol to the line of an interface managing it
+	authz     string                     // aaa-server used for admin logins
+	authzLine int                        // zero only when the binding is absent
 }
 
 func (x *extraction) statement(n *parse.Node) {
@@ -94,8 +95,8 @@ func (x *extraction) statement(n *parse.Node) {
 		x.p.Version = w.At(1)
 	case w.Prefix("aaa-server") && n.ChildCount() > 0:
 		x.aaaServer(n, w)
-	case w.Prefix("admin", "authorization-mode", "aaa-server"), w.Prefix("admin", "auth-server"):
-		x.authz = w.At(len(w) - 1)
+	case w.Prefix("admin", "authorization-mode"), w.Prefix("admin", "auth-server"):
+		x.adminBinding(w, n.Line().Number)
 	case w.Prefix("admin", "host"):
 		proto := w.At(len(w) - 1)
 		x.hosts[proto] = x.hosts[proto].With(hostAccess(w), n.Line().Number)
@@ -263,16 +264,40 @@ func (x *extraction) managerCommunity(name string, write bool, line int) {
 	}
 }
 
+// Keep the reference until all groups (including forward declarations) are
+// known. Conflicting bindings cannot be resolved by taking the last word.
+func (x *extraction) adminBinding(w token.Words, line int) {
+	var target string
+	switch {
+	case len(w) == 4 && w.Prefix("admin", "authorization-mode", "aaa-server"):
+		target = w.At(3)
+	case len(w) == 3 && w.Prefix("admin", "auth-server"):
+		target = w.At(2)
+	}
+	if x.authzLine != 0 && x.authz != target {
+		target = ""
+	}
+	x.authz, x.authzLine = target, line
+}
+
+func (x *extraction) adminMethods() baseline.MethodSet {
+	set := baseline.MethodSet{Name: "admin", Line: x.authzLine}
+	if x.authzLine == 0 {
+		set.Login = baseline.MethodList{{Kind: baseline.MethodLocal}}
+		return set
+	}
+	g, ok := x.p.AAA.Group(x.authz)
+	if !ok || len(g.Servers) == 0 || slices.ContainsFunc(g.Servers, func(s baseline.Server) bool { return strings.TrimSpace(s.Host) == "" }) {
+		x.tally.Unrecognized(baseline.FacetManagementPaths, x.authzLine, "admin")
+		return set
+	}
+	set.Login = baseline.MethodList{{Kind: baseline.MethodGroup, Protocol: g.Protocol, Group: g.Name}, {Kind: baseline.MethodLocal}}
+	set.Authorization = set.Login
+	return set
+}
+
 func (x *extraction) finish() {
-	if x.authz != "" {
-		if g, ok := x.p.AAA.Group(x.authz); ok {
-			list := baseline.MethodList{{Kind: baseline.MethodGroup, Protocol: g.Protocol, Group: g.Name}, {Kind: baseline.MethodLocal}}
-			x.p.AAA.Sets = append(x.p.AAA.Sets, baseline.MethodSet{Name: "admin", Login: list, Authorization: list})
-		}
-	}
-	if _, ok := x.p.AAA.Set("admin"); !ok {
-		x.p.AAA.Sets = append(x.p.AAA.Sets, baseline.MethodSet{Name: "admin", Login: baseline.MethodList{{Kind: baseline.MethodLocal}}})
-	}
+	x.p.AAA.Sets = append(x.p.AAA.Sets, x.adminMethods())
 	svc := &x.p.Services
 	for proto, s := range mgmt.Listeners(svc) {
 		s.State = baseline.StateDisabled

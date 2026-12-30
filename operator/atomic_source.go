@@ -13,7 +13,6 @@ import (
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/remediate"
 	"github.com/gatework/baseline/report"
-	"github.com/gatework/baseline/vendors"
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
@@ -22,30 +21,42 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 
 	op "github.com/gatework/netops/v2/operator"
-	"github.com/gatework/netops/v2/operator/replay"
-	"github.com/gatework/netops/v2/store/backup"
-	"github.com/gatework/netops/v2/store/environment"
 	"github.com/gatework/netops/v2/store/snapshot"
 )
 
 type assessmentInput struct {
-	Environment string `json:"environment"`
-	Report      string `json:"report"`
-	Snapshot    string `json:"snapshot_id"`
-	Batch       string `json:"collection_id"`
-	Device      string `json:"device_key"`
-	Rule        string `json:"rule"`
-	Topic       string `json:"topic,omitempty"`
-	Platform    string `json:"platform,omitempty"`
-	Objects     bool   `json:"objects,omitempty"`
-	Finding     string `json:"finding_id"`
-	Revision    string `json:"revision"`
-	Limit       int    `json:"limit"`
-	Offset      int    `json:"offset"`
+	Findings      []string `json:"finding_ids,omitempty"`
+	PatrolRef     string   `json:"patrol_ref,omitempty"`
+	BeforeRef     string   `json:"before_ref,omitempty"`
+	AfterRef      string   `json:"after_ref,omitempty"`
+	State         string   `json:"state,omitempty"`
+	Severity      string   `json:"severity,omitempty"`
+	GroupRef      string   `json:"group_ref,omitempty"`
+	View          string   `json:"view,omitempty"`
+	AssessmentRef string   `json:"assessment_ref,omitempty"`
+	ReportRef     string   `json:"report_ref,omitempty"`
+	GroupBy       string   `json:"group_by,omitempty"`
+	Target        string   `json:"target,omitempty"`
+	Latest        bool     `json:"latest,omitempty"`
+	Environment   string   `json:"environment"`
+	Report        string   `json:"report"`
+	Snapshot      string   `json:"snapshot_id"`
+	Batch         string   `json:"collection_id"`
+	Device        string   `json:"device_key"`
+	Rule          string   `json:"rule"`
+	Topic         string   `json:"topic,omitempty"`
+	Platform      string   `json:"platform,omitempty"`
+	Objects       bool     `json:"objects,omitempty"`
+	Finding       string   `json:"finding_id"`
+	Revision      string   `json:"revision"`
+	Limit         int      `json:"limit"`
+	Offset        int      `json:"offset"`
 }
 
 type assessmentRun struct {
 	assessmentInput
+	group          groupSelection
+	at             time.Time
 	cfg            app.Config
 	layout         bootstrap.Env
 	members        *device.Inventory
@@ -55,6 +66,7 @@ type assessmentRun struct {
 	saved, current report.Report
 	posture        *baseline.Posture
 	partial        bool
+	notice         string
 	reportDigest   evidence.Digest
 	policyDigest   evidence.Digest
 }
@@ -67,7 +79,7 @@ func (s scope) prepareRun(ctx context.Context, in assessmentInput, action string
 	if op.DeviceAuthorization(ctx) != nil {
 		return nil, op.ErrDenied
 	}
-	r := &assessmentRun{assessmentInput: in}
+	r := &assessmentRun{assessmentInput: in, at: time.Now()}
 	cfg, err := s.metadata(ctx, in.Environment)
 	if err != nil {
 		return nil, metadataError(err)
@@ -93,23 +105,13 @@ func (s scope) prepareRun(ctx context.Context, in assessmentInput, action string
 	if err != nil {
 		return nil, op.ErrDenied
 	}
-	if action == "members" {
+	if action == "reports" || action == "members" || action == "device.resolve" || action == "sources" && in.ReportRef == "" {
 		return r, nil
 	}
-	if in.Report != "" {
-		root := s.artifacts
-		if !s.bound {
-			root = filepath.Join(r.layout.EnvironmentDir(r.Environment), "artifacts")
+	if in.Report != "" || in.ReportRef != "" {
+		if err := r.loadReport(ctx, s.reportRoot(r), action); err != nil {
+			return nil, err
 		}
-		if in.Device == "" && (action == "findings" || action == "gaps") {
-			return r, r.scanFleet(ctx, root, action)
-		}
-		archive, err := cli.ReadAssessment(ctx, root, in.Report, r.Environment, in.Device, r.members)
-		if err != nil {
-			return nil, op.ErrArguments
-		}
-		r.saved, r.partial, r.reportDigest = archive.Report, archive.Partial, archive.Digest
-		r.current = r.saved
 	}
 	if in.Batch != "" || in.Snapshot != "" {
 		if err := r.evaluate(ctx); err != nil {
@@ -119,6 +121,12 @@ func (s scope) prepareRun(ctx context.Context, in assessmentInput, action string
 	return r, ctx.Err()
 }
 
+func (s scope) reportRoot(r *assessmentRun) string {
+	if s.bound {
+		return s.artifacts
+	}
+	return filepath.Join(r.layout.EnvironmentDir(r.Environment), "artifacts")
+}
 func (r *assessmentRun) pinned(ctx context.Context) (*snapshot.Set, error) {
 	if !evidence.Digest(r.Snapshot).Valid() {
 		return nil, op.ErrArguments
@@ -126,40 +134,31 @@ func (r *assessmentRun) pinned(ctx context.Context) (*snapshot.Set, error) {
 	return r.readers.snapshots.OpenBoundSetAt(ctx, r.snapshotsDir, r.Environment, r.Snapshot, r.members)
 }
 
-func (r *assessmentRun) engine(ctx context.Context) (*app.App, error) {
+func (r *assessmentRun) withEngine(ctx context.Context, d device.Device, ids []assess.RuleID, review func(context.Context, *app.App) error) error {
 	cfg := r.cfg
 	if r.Snapshot != "" {
 		set, err := r.pinned(ctx)
-		if err != nil || set.Manifest.Kind != "configuration" {
-			return nil, errMissingEvidence
+		if err != nil {
+			return errMissingEvidence
 		}
 		cfg.Pinned = set
 		cfg.Source, cfg.Environment, cfg.Snapshot = set.ConfigDir(), set.Manifest.Environment, set.ID
-		return app.BuildAt(ctx, cfg, cfg.Logger, time.Now)
+		if set.Manifest.Kind == "runtime" {
+			cfg.Source = set.RuntimeDir()
+		}
 	}
-	path, err := environment.Path(r.layout.DatabaseTarget(r.Environment), r.Environment)
-	if err != nil {
-		return nil, errMissingEvidence
+	history := app.History{Environment: r.Environment, Members: r.members, Snapshots: r.snapshotsDir, DatabaseRoot: r.layout.DatabaseTarget(r.Environment)}
+	req := app.AssessmentRequest{Device: d, Rules: ids, Batch: r.Batch, At: r.decisionTime()}
+	err := history.WithAssessment(ctx, cfg, req, review)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	ref := environment.CollectionRef{Environment: r.Environment, Module: app.Name, ID: r.Batch}
-	m, err := environment.PinnedMember(ctx, path, ref, r.Device)
-	if err != nil {
-		return nil, errMissingEvidence
+	if errors.Is(err, workflow.ErrNoTargets) || errors.Is(err, app.ErrMissingConfiguration) ||
+		err != nil && r.Batch != "" && !errors.Is(err, op.ErrArguments) && !errors.Is(err, op.ErrResult) {
+
+		return errMissingEvidence
 	}
-	req := replay.Request{Member: m.Member, DeviceKey: r.Device, Ref: ref, Path: path}
-	output, _, gap := configurationOutput(req)
-	if gap != "" || dialectConflict(vendors.New(cfg.Vendors), m.Device) {
-		return nil, errMissingEvidence
-	}
-	raw := output.Raw
-	src := report.Source{
-		Status: backup.StatusAvailable, BatchID: r.Batch, Environment: r.Environment,
-		Origin: m.Receipt.Source, Identity: m.Receipt.Identity, CapturedAt: output.RecordedAt,
-		Digest: evidence.DigestString(raw), Bytes: int64(len(raw)), Cached: m.Receipt.Source != cache.SourceCollected,
-		Attempt: &cache.Status{Receipt: &m.Receipt},
-	}
-	target := workflow.Target{Device: m.Device, Source: src, Read: func(ctx context.Context) (string, report.Source, error) { return raw, src, ctx.Err() }}
-	return app.BuildAssessment(ctx, cfg, target)
+	return err
 }
 
 func (r *assessmentRun) evaluate(ctx context.Context) error {
@@ -167,13 +166,21 @@ func (r *assessmentRun) evaluate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	engine, err := r.engine(ctx)
-	if err != nil {
-		return err
+	var ids []assess.RuleID
+	if r.Rule != "" {
+		id, err := r.resolveRule(ctx)
+		if err != nil {
+			return err
+		}
+		ids = []assess.RuleID{id}
 	}
-	// Inventory display names can change independently of identity. Resolve
-	// the address only inside the already bound manifest, then check the full
-	// identity (including platform and view) before any source read.
+	return r.withEngine(ctx, d, ids, func(ctx context.Context, engine *app.App) error {
+		return r.evaluateSelected(ctx, d, ids, engine)
+	})
+}
+
+func (r *assessmentRun) evaluateSelected(ctx context.Context, d device.Device, ids []assess.RuleID, engine *app.App) error {
+	// Narrow the bound source before any target or archived peer is read.
 	sel, err := device.ParseSelection([]string{"ip=" + d.Mgmt.String()}, nil)
 	if err != nil {
 		return op.ErrArguments
@@ -185,14 +192,6 @@ func (r *assessmentRun) evaluate(ctx context.Context) error {
 	targets := selection.Devices()
 	if len(targets) != 1 || deviceKey(targets[0]) != r.Device {
 		return errMissingEvidence
-	}
-	var ids []assess.RuleID
-	if r.Rule != "" {
-		id, err := r.resolveRule(ctx)
-		if err != nil {
-			return err
-		}
-		ids = []assess.RuleID{id}
 	}
 	rep, models, err := engine.Runner.ReviewInputs(ctx, selection, ids)
 	if err != nil {
@@ -234,4 +233,56 @@ func (s scope) refreshOne(ctx context.Context, in assessmentInput, refresh op.Op
 		doc["schema"] = "baseline.refresh.one.v1"
 	}
 	return doc, err
+}
+
+func (r *assessmentRun) loadReport(ctx context.Context, root, action string) error {
+	var err error
+	var expected evidence.Digest
+	if r.ReportRef != "" {
+		r.Report, expected, err = cli.ResolveReportRef(ctx, root, r.ReportRef)
+		if err != nil {
+			return op.ErrArguments
+		}
+	}
+	verify := func(digest evidence.Digest) error {
+		if r.ReportRef != "" && (digest != expected || cli.VerifyReportRef(ctx, root, r.Report, r.ReportRef) != nil) {
+			return op.RevisionChanged()
+		}
+		return nil
+	}
+	if action == "repair.batch" {
+		if err := r.selectRepairs(ctx, root); err != nil {
+			return err
+		}
+		return verify(r.reportDigest)
+	}
+	if r.Device == "" && (action == "findings" || action == "gaps") {
+		if err := r.scanFleet(ctx, root, action); err != nil {
+			return err
+		}
+		return verify(r.reportDigest)
+	}
+	archive, err := cli.ReadAssessment(ctx, root, r.Report, r.Environment, r.Device, r.members)
+	if err != nil {
+		return op.ErrArguments
+	}
+	if err := verify(archive.Digest); err != nil {
+		return err
+	}
+	r.saved, r.partial, r.reportDigest = archive.Report, archive.Partial, archive.Digest
+	if action == "finding.recheck" || action == "compare" || action == "sources" {
+		history := app.History{Environment: r.Environment, Snapshots: r.snapshotsDir, DatabaseRoot: r.layout.DatabaseTarget(r.Environment), Members: r.members}
+		history, err = history.WithNaming(r.cfg)
+		if err != nil {
+			return metadataError(err)
+		}
+		if err := history.RestoreTimes(ctx, r.saved.Devices); err != nil {
+			return err
+		}
+	}
+	if r.GroupRef != "" && !r.inGroup(&r.saved.Devices[0], r.saved.Checks) {
+		return invalidGroup()
+	}
+	r.current = r.saved
+	return nil
 }

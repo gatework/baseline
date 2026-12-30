@@ -8,8 +8,6 @@ import (
 	"io"
 	"time"
 
-	"github.com/gatework/netops/v2/patrol"
-
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -18,10 +16,12 @@ import (
 	"github.com/gatework/netops/v2/cache"
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/cli/cachecmd"
+	"github.com/gatework/netops/v2/cli/settings"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/patrol"
 	"github.com/gatework/netops/v2/store"
 	"github.com/gatework/netops/v2/store/disk"
 	"github.com/gatework/netops/v2/term"
@@ -60,12 +60,13 @@ type Env struct {
 	Environ map[string]string
 	Home    string
 	Now     func() time.Time
-	// WriteFile writes a file the user asked for (draft policy).
+	// WriteFile publishes a new draft exclusively, without replacing existing files.
 	WriteFile func(path string, data []byte) error
 }
 
 type app struct {
 	resolved                   *bootstrap.Config
+	formalPolicy               bootstrap.Policy
 	delivery                   *ncli.Delivery
 	envFile                    string
 	read                       ncli.ReadOptions
@@ -82,7 +83,7 @@ type app struct {
 // Linked calls keep their caller's limits, including when run without a profile.
 func (e *Env) processLimits(ctx context.Context, args []string) (context.Context, error) {
 	e.foregroundCollection = !e.linked && e.OperatorEnvironment == "" && e.Environ["GATEWORK_SERVICE_LIMITS"] != "1" &&
-		ncli.ProcessOptions(OperatorCommands, args).Command == "collect"
+		ncli.ProcessOptions(NativeCommands, args).Command == "collect"
 	if e.linked || e.foregroundCollection {
 		return ctx, nil
 	}
@@ -100,7 +101,9 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 		env.Now = time.Now
 	}
 	if env.WriteFile == nil {
-		env.WriteFile = func(path string, data []byte) error { _, err := disk.WriteFile(ctx, path, data); return err }
+		env.WriteFile = func(path string, data []byte) error {
+			return settings.InstallCopy(ctx, path, data, false, false)
+		}
 	}
 	delivery := ncli.NewDelivery(env.Stdout, env.Stderr)
 	output := delivery.Output
@@ -167,24 +170,15 @@ func ClassifyError(err error) error {
 }
 
 func (a *app) validateFlags(cmd *cobra.Command, _ []string) error {
-	if cmd.Name() == "patrol" {
-		for _, name := range []string{"settings", "no-settings", "env-file", "snapshot", "policy", "select", "parallel", "live"} {
-			if cmd.Flags().Changed(name) {
-				return usageError("patrol 不支持 --%s", name)
-			}
-		}
+	if impact, _ := cmd.Flags().GetBool("impact"); impact {
+		ncli.SetResultSchema(cmd, "baseline.policy.impact.v1")
+	}
+	if err := validatePatrolFlags(cmd); err != nil {
+		return err
 	}
 	collect, _ := cmd.Flags().GetBool("collect")
-	if bound := a.env.OperatorEnvironment; bound != "" {
-		if a.read.Environment != "" && a.read.Environment != bound {
-			return usageError("请求与服务绑定的环境不同")
-		}
-		if a.policy != "" && (collect || a.read.Live || cmd.Name() != "check" && cmd.Name() != "report") {
-			return usageError("候选策略仅供离线试算")
-		}
-	}
-	if a.policy != "" && (collect || a.read.Live || cmd.Name() == "collect" || cmd.Name() == "change" || cmd.Name() == "recheck") {
-		return ncli.WithIssue(usageError("候选策略仅供离线试算，正式操作请使用 --settings"), "policy", "conflict")
+	if err := a.validatePolicySource(cmd, collect); err != nil {
+		return err
 	}
 	if cmd.Flags().Changed("parallel") && (a.workers < 1 || a.workers > nboot.MaxActiveDevices) {
 		return ncli.WithIssue(usageError("--parallel 必须在 1 和 %d 之间", nboot.MaxActiveDevices), "parallel", "out_of_range")
@@ -209,6 +203,11 @@ func (a *app) root() *cobra.Command {
 	}
 
 	root.Example = "  baseline cache import ./backups --environment lab\n  baseline check --environment lab --offline --topic snmp"
+	if !a.env.linked {
+		prefix := cliPrefix()
+		root.Example = "  " + prefix + " status\n  " + prefix + " standard show --check ntp.servers\n  " + prefix + " check --offline\n  " + prefix + " check --save morning\n  " + prefix + " issues list --from morning"
+		root.AddCommand(a.issuesCmd())
+	}
 	root.PersistentPreRunE = a.validateFlags
 	f := root.PersistentFlags()
 	f.StringVar(&a.envFile, "env-file", "", "设备凭据文件")
@@ -224,11 +223,12 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.json, "json", false, flagJSON)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("snapshot", "live")
+	root.AddCommand(a.statusCmd(), a.waiversCmd(), a.standardCmd())
 	root.AddCommand(a.settingsCommand(), patrol.Command("baseline", ReadPatrol, a.runtimeEnv()))
 	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	(ncli.Workflows{
-		Query:    []string{"checks", "coverage", "explain", "capabilities"},
-		Inspect:  []string{"patrol", "check", "survey", "report"},
+		Query:    []string{"status", "standard", "waivers", "checks", "coverage", "explain", "capabilities"},
+		Inspect:  []string{"patrol", "check", "issues", "survey", "report"},
 		Collect:  []string{"collect"},
 		Evidence: []string{"cache", "snapshot"},
 		Change:   []string{"change", "recheck"},
@@ -275,7 +275,8 @@ func (a *app) settings(ctx context.Context) (bootstrap.Config, error) {
 		if err != nil {
 			return c, fmt.Errorf("%w: %w", nboot.FieldError("policy"), err)
 		}
-		c.Policy = bootstrap.Policy{Inline: body}
+		a.formalPolicy = c.Policy
+		c = c.WithPolicy(bootstrap.Policy{Inline: body})
 		a.trialDigest = evidence.DigestOf(body)
 	}
 	if a.runtimeEnv().Managed() {
@@ -463,4 +464,30 @@ func runError(err error) error {
 
 func writeResult(cmd *cobra.Command, value any) error {
 	return runError(ncli.WriteCommandResult(cmd, value, nil))
+}
+
+func validatePatrolFlags(cmd *cobra.Command) error {
+	if cmd.Name() == "patrol" {
+		for _, name := range []string{"settings", "no-settings", "env-file", "snapshot", "policy", "select", "exclude", "parallel", "live"} {
+			if cmd.Flags().Changed(name) {
+				return usageError("patrol 不支持 --%s，按范围查看请使用 %s status", name, cliPrefix())
+			}
+		}
+	}
+	return nil
+}
+
+func (a *app) validatePolicySource(cmd *cobra.Command, collect bool) error {
+	if bound := a.env.OperatorEnvironment; bound != "" {
+		if a.read.Environment != "" && a.read.Environment != bound {
+			return usageError("请求与服务绑定的环境不同")
+		}
+		if a.policy != "" && (collect || a.read.Live || cmd.Name() != "check" && cmd.Name() != "report") {
+			return usageError("候选策略仅供离线试算")
+		}
+	}
+	if a.policy != "" && (collect || a.read.Live || cmd.Name() == "collect" || cmd.Name() == "change" || cmd.Name() == "recheck") {
+		return ncli.WithIssue(usageError("候选策略仅供离线试算，正式操作请使用 --settings"), "policy", "conflict")
+	}
+	return nil
 }

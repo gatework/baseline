@@ -16,7 +16,7 @@ import (
 func TestFutureObservationsCannotResolveHistory(t *testing.T) {
 	t.Parallel()
 	for _, origin := range []cache.Source{cache.SourceStored, cache.SourceCollected} {
-		source := report.Source{Status: backup.StatusAvailable, Identity: cache.IdentityMatched, Origin: origin, Snapshot: evidence.DigestString("snap"), Digest: evidence.DigestString("config"), CapturedAt: time.Now().Add(time.Hour)}
+		source := report.Source{TimeBasis: report.TimeObservation, Status: backup.StatusAvailable, Identity: cache.IdentityMatched, Origin: origin, Snapshot: evidence.DigestString("snap"), Digest: evidence.DigestString("config"), CapturedAt: time.Now().Add(time.Hour)}
 		if source.VerifiedForClosure() {
 			t.Errorf("%s accepted future observation", origin)
 		}

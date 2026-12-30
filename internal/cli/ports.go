@@ -53,11 +53,19 @@ func (x *explanation) selectPort(name string) error {
 		}
 	}
 	p := x.Port
-	x.Interface, x.Reason, x.Complete = p.Name, p.Reason, true
+	x.Interface, x.Reason = p.Name, p.Reason
+	// A sibling port can be unknown while this one is fully observed.
+	// Device-wide evidence gaps still apply after narrowing the scope.
+	x.Complete = x.portEvidenceComplete
 	x.Params = map[string]any{}
 	switch p.State {
 	case baseline.PortPass:
-		x.Status = report.StatusPass
+		if x.Complete && assessment.Status == baseline.PortsEvaluated {
+			x.Status = report.StatusPass
+		} else {
+			x.Status, x.Complete = report.StatusIncomplete, false
+			x.Reason = cmp.Or(x.Source.Reason, "partial_config")
+		}
 	case baseline.PortFail:
 		x.Status = report.StatusFail
 		x.Results = portFindings(results, *p)

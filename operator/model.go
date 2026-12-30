@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	app "github.com/gatework/baseline/internal/bootstrap"
-
 	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/capture"
@@ -19,6 +17,8 @@ import (
 	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/internal/issues"
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/baseline/vendors"
 )
@@ -123,21 +123,25 @@ func projectModel(ctx context.Context, req replay.Request, name func(string) (st
 // configurationOutput accepts a single attested configuration, independently
 // of which facts the caller intends to project.
 func configurationOutput(req replay.Request) (capture.Output, string, string) {
-	return app.ConfigurationOutput(req)
+	return bootstrap.ConfigurationOutput(req)
 }
 
-// ValidConfigurationBody checks the minimum text contract for replay.
-func ValidConfigurationBody(raw string) bool { return app.ValidConfigurationBody(raw) }
+// ValidConfigurationBody checks the minimum text contract for stored assessments.
+func ValidConfigurationBody(raw string) bool {
+	return bootstrap.ValidConfigurationBody(raw)
+}
 
 // ConfigurationReceipt verifies a single persisted running configuration.
-func ConfigurationReceipt(r cache.Receipt, at time.Time) bool     { return app.ConfigurationReceipt(r, at) }
-func dialectConflict(reg *vendors.Registry, d device.Device) bool { return app.DialectConflict(reg, d) }
+// Callers must also verify the command bytes against the capture.
+func ConfigurationReceipt(r cache.Receipt, at time.Time) bool {
+	return report.ConfigurationReceipt(r, at)
+}
 
 // Read the built-in dialect without consulting the current inventory or policy.
 func extractConfiguration(ctx context.Context, d device.Device, raw string) (baseline.Extraction, string, string) {
 	var empty baseline.Extraction
 	reg := vendors.New(nil)
-	if dialectConflict(reg, d) {
+	if reg.ConflictingDialect(d) {
 		return empty, "", "conflicting_dialect"
 	}
 	adapter, ok := reg.For(d, raw)
@@ -228,7 +232,7 @@ func interfacePage(req replay.Request, base baselineRow, ports []baseline.Interf
 }
 
 func interfaceObject(req *replay.Request, name string) string {
-	return objectID(req.Ref.Environment, req.DeviceKey, report.ObjectKey("interface", name))
+	return issues.ObjectID(req.Ref.Environment, req.DeviceKey, report.ObjectKey("interface", name))
 }
 
 // Index only the normalized names on this page. A second declaration under

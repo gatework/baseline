@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,12 @@ func TestChangeModeValidationPrecedesSettingsAndState(t *testing.T) {
 		{[]string{"--show", "--plan"}, "--show"},
 		{[]string{"--show", "-o"}, "--show"},
 		{[]string{"--apply="}, "--apply"},
+		{[]string{"--register-manual="}, "--register-manual"},
+		{[]string{"--register-manual", id}, "--confirm"},
+		{[]string{"--register-manual", id, "--confirm", id}, "--ticket"},
+		{[]string{"--register-manual", id, "--confirm", id, "--ticket", "CHG-42", "--inventory", "devices.yml"}, "--inventory"},
+		{[]string{"--register-manual", id, "--apply", id}, "register-manual"},
+		{[]string{"--register-manual", id, "--live"}, "--live"},
 		{[]string{"--verify="}, "--verify"},
 		{[]string{"--plan", "--show", id}, "plan"},
 		{[]string{"--show", id, "--apply", id, "--confirm", id}, "show"},
@@ -66,7 +73,7 @@ func TestChangeModeValidationPrecedesSettingsAndState(t *testing.T) {
 		t.Fatalf("unexpected state: %v, %v", entries, err)
 	}
 	code, out, diag := runStreams(t, "change", "--help")
-	for _, flag := range []string{"--plan", "--show", "--apply", "--verify", "--confirm"} {
+	for _, flag := range []string{"--plan", "--show", "--register-manual", "--apply", "--verify", "--confirm"} {
 		if code != 0 || !strings.Contains(out, flag) {
 			t.Fatalf("help missing %s: %d %s %s", flag, code, out, diag)
 		}
@@ -174,17 +181,44 @@ func TestReviewedRemediation(t *testing.T) {
 			Reasons           []string
 		}
 	}
-	if err := json.Unmarshal(out.Bytes(), &fromSettings); err != nil || !fromSettings.matches("change.plan") || fromSettings.Result.Readiness != "review_only" || !slices.Contains(fromSettings.Result.Reasons, "no_executable_actions") || fromSettings.Result.Digest != doc.Result.Digest {
-		t.Fatal("settings selected different plan", out.String(), err)
+	if err := json.Unmarshal(out.Bytes(), &fromSettings); err != nil || !fromSettings.matches("change.plan") || fromSettings.Result.Readiness != "review_only" || !slices.Contains(fromSettings.Result.Reasons, "no_executable_actions") || fromSettings.Result.Digest == doc.Result.Digest {
+		t.Fatal("settings without a report must not reuse the reviewed digest", out.String(), err)
+	}
+	// The same scope uses identical devices/actions. Schema 5 separately
+	// commits to the exact input report bytes when one has been reviewed.
+	var generated struct{ Result remediate.Plan }
+	code := invoke("change", "--show", fromSettings.Result.Digest, "--json")
+	if code != 0 || json.Unmarshal(out.Bytes(), &generated) != nil || generated.Result.ReportDigest != "" ||
+		!doc.Result.ReportDigest.Valid() || generated.Result.Snapshot != doc.Result.Snapshot ||
+		!reflect.DeepEqual(generated.Result.Devices, doc.Result.Devices) {
+		t.Fatalf("expected the same reviewed inputs except report binding: %s", out.String())
 	}
 	for _, args := range [][]string{{"change", "--show"}, {"change", "--show", "--plan", dir}, {"change", "--apply", "--plan", dir, "--confirm", doc.Result.Digest}, {"change", "--apply", dir, dir, "--confirm", doc.Result.Digest}, {"change", "--plan", "--out", dir}, {"change", "--verify", "--execution", "unknown"}, {"change", "--verify", doc.Result.Digest}, {"remediate", "plan"}} {
 		if code := invoke(args...); code == 0 {
 			t.Fatalf("unexpectedly accepted %q", args)
 		}
 	}
+	manualArgs := []string{"change", "--register-manual", doc.Result.Digest, "--confirm", doc.Result.Digest, "--ticket", "CHG-42", "--offline", "--json"}
+	if code := invoke(manualArgs...); code == 0 || !strings.Contains(out.String(), "report_policy_mismatch") {
+		t.Fatalf("accepted changed standard: %d %s %s", code, &out, &errOut)
+	}
+	manualArgs = append(manualArgs, "--settings", formal)
+	var registered struct {
+		operationHeader
+		Result deploy.Report
+	}
+	if code := invoke(manualArgs...); code != 0 || json.Unmarshal(out.Bytes(), &registered) != nil || !registered.matches("change.register_manual") || registered.Result.Status != deploy.Registered || registered.Result.Run == "" || len(registered.Result.Records) != 0 || registered.Result.Actor == "" || registered.Result.Ticket != "CHG-42" {
+		t.Fatalf("manual registration failed: %d %s %s", code, out.String(), errOut.String())
+	}
+	if code := invoke("change", "--show", registered.Result.Run, "--settings", formal); code != 0 || !strings.Contains(out.String(), "未连接设备") || !strings.Contains(out.String(), "--verify "+registered.Result.Run) {
+		t.Fatalf("missing manual follow-up: %d %s %s", code, out.String(), errOut.String())
+	}
 	// This inventory fails before an SSH session can open. Its execution
 	// remains reviewable, and verify resolves the original bound snapshot.
 	missing := filepath.Join(root, "missing-inventory.yml")
+	if code := invoke("change", "--verify", registered.Result.Run, "--inventory", missing, "--json"); code == 0 || !strings.Contains(out.String(), registered.Result.Run) {
+		t.Fatalf("manual verification lost origin: %d %s %s", code, out.String(), errOut.String())
+	}
 	if code := invoke("change", "--apply", doc.Result.Digest, "--confirm", doc.Result.Digest, "--inventory", missing); code != cli.ExitUsage || !strings.Contains(errOut.String(), "--ticket") {
 		t.Fatal("expected a required ticket before deployment", code, errOut.String())
 	}
@@ -219,6 +253,9 @@ func TestReviewedRemediation(t *testing.T) {
 	if err := os.WriteFile(profile, []byte("inventory: devices.yml\nssh: {port: 2222}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if code := invoke(manualArgs...); code == 0 || strings.Contains(out.String(), deploy.Registered) {
+		t.Fatalf("registered after port drift: %d %s %s", code, out.String(), errOut.String())
+	}
 	if code := invoke("change", "--verify", applied.Result.Run); code == 0 || !strings.Contains(errOut.String(), "SSH 端口") {
 		t.Fatal(out.String(), errOut.String())
 	}
@@ -226,7 +263,7 @@ func TestReviewedRemediation(t *testing.T) {
 		t.Fatal(out.String(), errOut.String())
 	}
 	var rebound struct{ Result struct{ Digest string } }
-	if err := json.Unmarshal(out.Bytes(), &rebound); err != nil || rebound.Result.Digest == doc.Result.Digest {
+	if err := json.Unmarshal(out.Bytes(), &rebound); err != nil || rebound.Result.Digest == fromSettings.Result.Digest {
 		t.Fatal(out.String(), err)
 	}
 	path := filepath.Join(dir, "plan.json")
@@ -287,7 +324,8 @@ func TestManualTimezoneRecheck(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(root, config), later, later); err != nil {
 		t.Fatal(err)
 	}
-	verify("config_resolved")
+	// Copying the corrected file changes mtime, without proving a new observation.
+	verify("insufficient_evidence")
 	if err := os.Remove(filepath.Join(root, config)); err != nil {
 		t.Fatal(err)
 	}
@@ -337,5 +375,13 @@ func TestRecheckRetiredRuleAndSelection(t *testing.T) {
 	}
 	if code != 0 || json.Unmarshal([]byte(out), &clean) != nil || !clean.matches("recheck") || clean.Result == nil || len(clean.Result) != 0 {
 		t.Fatalf("clean scope: %d %s %s", code, out, diag)
+	}
+}
+
+func TestRegisterManualNativeOnly(t *testing.T) {
+	t.Parallel()
+	cmd, _, err := cli.OperatorCommands().Find([]string{"change"})
+	if err != nil || cmd.Flags().Lookup("register-manual") != nil || strings.Contains(cmd.Example, "register-manual") {
+		t.Fatalf("manual registration exposed as a linked operation: %v", err)
 	}
 }

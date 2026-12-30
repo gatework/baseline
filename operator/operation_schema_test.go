@@ -19,7 +19,7 @@ func TestSnapshotAndAssessmentOutputSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteString("  - {id: absent, mgmt: 192.0.2.99, platform: cisco_nxos}\n"); err != nil {
+	if _, err := f.WriteString("  - {id: absent, name: LAB2-LEF99, mgmt: 192.0.2.99, platform: cisco_nxos}\n"); err != nil {
 		_ = f.Close()
 		t.Fatal(err)
 	}
@@ -61,6 +61,11 @@ func TestSnapshotAndAssessmentOutputSchemas(t *testing.T) {
 	counts, _ := view["counts"].(map[string]any)
 	if counts["available"] != float64(1) || counts["missing"] != float64(1) {
 		t.Errorf("snapshot coverage: %v", counts)
+	}
+	impact := call("policy.impact", map[string]any{"snapshot": id, "policy": "policy.yml", "check": []any{"ntp.servers"}})
+	if impact["policy_basis"] != "trial" || impact["snapshot_id"] != id || impact["standard_sha256"] == nil ||
+		impact["policy_sha256"] == nil || impact["revision"] == nil {
+		t.Fatalf("incomplete trial provenance: %v", impact)
 	}
 	checked := call("check", map[string]any{"snapshot": id, "check": []any{"ntp.servers"}})
 	records, _ := checked["devices"].([]any)

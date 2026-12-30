@@ -85,7 +85,10 @@ func (s Stage) ReviewedEndpoints() []string {
 
 // Action binds a proposed resource change to the checks and source lines that justified it.
 type Action struct {
-	Qualification string `json:"qualification,omitempty"`
+	InputRequired string           `json:"input_required,omitempty"`
+	ManualDesign  bool             `json:"manual_design,omitempty"`
+	Findings      []FindingBinding `json:"findings,omitempty"`
+	Qualification string           `json:"qualification,omitempty"`
 
 	// SourceACL binds the ordered ACL entries that authorized a management change.
 	SourceACL evidence.Digest `json:"source_acl,omitempty"`
@@ -108,11 +111,13 @@ type Action struct {
 
 // DevicePlan binds actions to a particular platform, source and effective policy.
 type DevicePlan struct {
-	SourceOrigin   cache.Source         `json:"source_origin,omitempty"`
-	SourceIdentity cache.IdentityStatus `json:"source_identity,omitempty"`
-	CapturedAt     time.Time            `json:"captured_at,omitzero"`
-	Snapshot       evidence.Digest      `json:"snapshot_id,omitempty"`
-	SaveProcedure  evidence.Digest      `json:"save_procedure,omitempty"`
+	SourceEnvironment string               `json:"source_environment,omitempty"`
+	SourceTimeBasis   report.TimeBasis     `json:"source_time_basis,omitempty"`
+	SourceOrigin      cache.Source         `json:"source_origin,omitempty"`
+	SourceIdentity    cache.IdentityStatus `json:"source_identity,omitempty"`
+	CapturedAt        time.Time            `json:"captured_at,omitzero"`
+	Snapshot          evidence.Digest      `json:"snapshot_id,omitempty"`
+	SaveProcedure     evidence.Digest      `json:"save_procedure,omitempty"`
 	// StateDigest covers the extracted configuration independent of volatile banners.
 	StateDigest evidence.Digest `json:"state_digest,omitempty"`
 	// UnusedTargets counts scoped target parameters for which the run had no matching finding.
@@ -127,11 +132,16 @@ type DevicePlan struct {
 	Actions       []Action                 `json:"actions"`
 }
 
-// PlanSchema identifies reviewed plans with bound source identity and capture time.
-const PlanSchema = 3
+// PlanSchema identifies reviewed plans with explicit links between actions and deviations.
+const PlanSchema = 5
 
 // Plan is a review artifact. Digest covers the full device set, scripts, targets and waves.
 type Plan struct {
+	// StandardDigest binds the formal document at issuance, including waivers.
+	StandardDigest evidence.Digest `json:"standard_sha256,omitempty"`
+	// ReportDigest covers the complete input document, not its bundle manifest.
+	ReportDigest     evidence.Digest `json:"report_sha256,omitempty"`
+	SelectedFindings []string        `json:"selected_findings,omitempty"`
 	// Collections binds the concrete source and peer batches reviewed for this plan.
 	Collections []string     `json:"collections,omitempty"`
 	SavePolicy  int          `json:"save_policy,omitempty"`
@@ -159,6 +169,8 @@ type RenderInput struct {
 
 // RenderResult describes the disposition and stages supported by a platform.
 type RenderResult struct {
+	InputRequired string
+	ManualDesign  bool
 	Qualification string
 
 	// WiredDomain binds the reviewed port domain, including one inferred from peer access ports.
@@ -194,6 +206,13 @@ func (p Plan) Validate() error {
 	if err != nil || (p.Schema < 1 || p.Schema > PlanSchema) || sum != p.Digest || p.SSHPort < 0 || p.SSHPort > 65535 {
 		return fmt.Errorf("%w: schema or digest", ErrInvalid)
 	}
+	if p.StandardDigest != "" && (p.Schema < 5 || !p.StandardDigest.Valid()) {
+		return fmt.Errorf("%w: formal standard digest", ErrInvalid)
+	}
+	if err := p.validateBindings(); err != nil {
+		return err
+	}
+	at := time.Now()
 	seen := map[string]bool{}
 	addrs := map[string]bool{}
 	for _, d := range p.Devices {
@@ -208,8 +227,8 @@ func (p Plan) Validate() error {
 			return err
 		}
 		if ready {
-			if p.Schema >= 3 && (d.SourceIdentity != cache.IdentityMatched || d.CapturedAt.IsZero() || d.SourceOrigin != cache.SourceCollected && !(d.SourceOrigin == cache.SourceStored && d.Snapshot.Valid())) {
-				return fmt.Errorf("%w: unverified source", ErrInvalid)
+			if err := d.validateSource(p.Schema, at); err != nil {
+				return err
 			}
 			if d.Device.Validate() != nil || !d.PolicyDigest.Valid() || !d.SourceDigest.Valid() || d.Vendor == "" || addrs[d.Device.Mgmt.String()] {
 				return fmt.Errorf("%w: unbound device", ErrInvalid)
@@ -221,6 +240,17 @@ func (p Plan) Validate() error {
 	want, err := schedule(p.Devices)
 	if err != nil || !slices.EqualFunc(p.Waves, want, slices.Equal[[]string]) {
 		return fmt.Errorf("%w: wave membership or order", ErrInvalid)
+	}
+	return nil
+}
+
+func (d DevicePlan) validateSource(schema int, at time.Time) error {
+	if schema >= 4 && (d.SourceTimeBasis != report.TimeObservation || d.CapturedAt.After(at)) {
+		return fmt.Errorf("%w: unverified observation time", ErrInvalid)
+	}
+	verified := d.SourceOrigin == cache.SourceCollected || d.SourceOrigin == cache.SourceStored && d.Snapshot.Valid()
+	if schema >= 3 && (d.SourceIdentity != cache.IdentityMatched || d.CapturedAt.IsZero() || !verified) {
+		return fmt.Errorf("%w: unverified source", ErrInvalid)
 	}
 	return nil
 }
@@ -251,6 +281,21 @@ func (p Plan) WithPersistence(resolve func(DevicePlan) (evidence.Digest, error))
 	return p, err
 }
 
+// WithStandard freezes the formal document after preview and before publication.
+// Rebinding an issued plan requires a new assessment and explicit review.
+func (p Plan) WithStandard(standard evidence.Digest) (Plan, error) {
+	if err := p.Validate(); err != nil {
+		return Plan{}, err
+	}
+	if p.Schema != PlanSchema || !standard.Valid() || p.StandardDigest != "" || p.SSHPort != 0 {
+		return Plan{}, fmt.Errorf("%w: standard binding", ErrInvalid)
+	}
+	p.StandardDigest = standard
+	var err error
+	p.Digest, err = p.checksum()
+	return p, err
+}
+
 // WithSource binds an environment and its optional immutable backup set to
 // the already-reviewed actions. This preserves the peer evidence used at planning.
 func (p Plan) WithSource(environment, snapshot string, port int) (Plan, error) {
@@ -263,7 +308,13 @@ func (p Plan) WithSource(environment, snapshot string, port int) (Plan, error) {
 	if port < 1 || port > 65535 {
 		return Plan{}, errors.New("remediate: invalid SSH port")
 	}
+	if len(p.SelectedFindings) > 0 && (environment != p.Environment || snapshot != p.Snapshot || p.SSHPort != 0 && p.SSHPort != port) {
+		return Plan{}, fmt.Errorf("%w: reviewed source changed", ErrInvalid)
+	}
 	p.Environment, p.Snapshot, p.SSHPort = environment, snapshot, port
+	if err := p.validateBindings(); err != nil {
+		return Plan{}, err
+	}
 	var err error
 	p.Digest, err = p.checksum()
 	return p, err

@@ -121,7 +121,7 @@ func assessPorts(p *baseline.Posture, policy portExceptions, layers map[string]s
 			continue
 		}
 		d := localPort(p, i, g)
-		recordReadiness(&a.Deployment, d.State, i.Shutdown || g.Shutdown, duplicate || duplicateGroup)
+		recordReadiness(&a.Deployment, d.State, i.Shutdown || g.Shutdown, duplicate || duplicateGroup || requiresPeer(i))
 		if !enabled {
 			continue
 		}
@@ -315,6 +315,8 @@ func applyPortPolicy(d baseline.PortDecision, p *baseline.Posture, i, group base
 	}
 	if i.Link.Confirmed() {
 		d.State, d.Reason = baseline.PortInterconnect, i.Link.Kind
+	} else if requiresPeer(i) {
+		d.State, d.Reason = baseline.PortUncertain, "peer_unverified"
 	} else if d.State == baseline.PortPass && !p.NAC.Dot1x {
 		d.State, d.Reason = baseline.PortFail, "global_disabled"
 	}

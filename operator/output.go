@@ -110,9 +110,22 @@ func (c *invocation) finish(ctx context.Context, doc fields) (fields, error) {
 	if c.publication.Blocked || c.files.WorkDir() == "" {
 		return doc, nil
 	}
+	// A successful survey may have only reference evidence. Do not open
+	// the artifact destination when the CLI deliberately skipped the draft.
+	if c.id == "survey.draft" && doc["status"] == "partial" {
+		var result struct {
+			Skipped string `json:"draft_skipped"`
+		}
+		if raw, ok := doc["result"].(json.RawMessage); ok && json.Unmarshal(raw, &result) == nil && result.Skipped != "" {
+			return op.ArtifactReceipt(doc, c.files.WorkDir(), "")
+		}
+	}
 	ref := ""
 	if c.files.HasOutput() && (doc["status"] == "ok" || doc["status"] == "findings" || doc["status"] == "partial") {
 		name, files, err := c.files.PublishDirectory(ctx)
+		// Scratch writes are private. The final rename is the exposure point,
+		// even if the response cannot subsequently be encoded or delivered.
+		c.published = mayBePublished(name, err)
 		if err != nil {
 			return nil, err
 		}
@@ -134,6 +147,15 @@ func (c *invocation) finish(ctx context.Context, doc fields) (fields, error) {
 		}
 	}
 	return op.ArtifactReceipt(doc, c.files.WorkDir(), ref)
+}
+
+// A rename may be applied even when the filesystem reports an error.
+func mayBePublished(name string, err error) bool {
+	if name != "" {
+		return true
+	}
+	link, ok := errors.AsType[*os.LinkError](err)
+	return ok && (link.Op == "renameat" || link.Op == "rename")
 }
 
 // Collections keep their normal archive and latest pointer. Export only the immutable batch.

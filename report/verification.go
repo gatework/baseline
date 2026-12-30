@@ -17,7 +17,8 @@ import (
 
 // Source describes the selected backup and the receipt used to verify it.
 type Source struct {
-	Stale bool `json:"stale,omitempty"`
+	TimeBasis TimeBasis `json:"time_basis,omitempty"`
+	Stale     bool      `json:"stale,omitempty"`
 	// BatchID identifies the immutable environment collection, never a command session.
 	BatchID     string               `json:"collection_id,omitempty"`
 	Identity    cache.IdentityStatus `json:"identity,omitempty"`
@@ -37,18 +38,12 @@ type Source struct {
 // VerifiedForClosure requires a verified live identity or a pinned snapshot.
 // A configuration import proves what was stored, not a physical session.
 func (s Source) VerifiedForClosure() bool {
-	if s.Status != backup.StatusAvailable || !s.Digest.Valid() || s.Cached || s.Incomplete() || s.CapturedAt.IsZero() || s.CapturedAt.After(time.Now()) {
-		return false
-	}
-	switch s.Origin {
-	case cache.SourceCollected:
-		return s.Identity == cache.IdentityMatched
-	case cache.SourceStored:
-		return s.Snapshot.Valid() && (s.Identity == "" || s.Identity == cache.IdentityMatched)
-	case cache.SourceReused, cache.SourceFallback, cache.SourceUnavailable:
-		return false
-	}
-	return false
+	return s.VerifiedForClosureAt(time.Now())
+}
+
+// VerifiedForClosureAt evaluates the original observation against a single decision time.
+func (s Source) VerifiedForClosureAt(at time.Time) bool {
+	return s.RecommendationEligible(at) && (s.Origin == cache.SourceCollected || s.Snapshot.Valid())
 }
 
 // Incomplete reports a known gap in a source, including failed refreshes
@@ -256,7 +251,7 @@ func Observations(path string, checked []Device) backup.Observations {
 		src := d.Source
 		record := backup.Record{
 			Host: d.Device.Mgmt, Name: d.Device.Name, Vendor: cmp.Or(d.Device.Vendor, d.Device.Platform), File: src.File,
-			Status: src.Status, Reason: src.Reason, CapturedAt: src.CapturedAt, Digest: string(src.Digest), Bytes: src.Bytes,
+			Status: src.Status, Reason: src.Reason, TimeBasis: string(src.TimeBasis), CapturedAt: src.CapturedAt, Digest: string(src.Digest), Bytes: src.Bytes,
 			Source: cache.SourceUnavailable, SessionIdentity: src.Identity,
 		}
 		if src.Status == backup.StatusAvailable {
@@ -305,7 +300,10 @@ func (d Device) RuleIncomplete(id assess.RuleID) bool {
 		}
 		return d.Wired == baseline.WiredUnknown
 	case "nac.ports":
-		return d.PortAccess == nil || d.PortAccess.Incomplete()
+		if d.PortAccess != nil && d.PortAccess.Status == baseline.PortsNotApplicable && d.PortAccess.Reason == "deployment_expected_off" {
+			return false
+		}
+		return !d.PortEvidenceComplete() || d.PortAccess.Incomplete()
 	}
 	return false
 }

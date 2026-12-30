@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -185,6 +186,9 @@ const inlineReceipts = (32 << 20) - (64 << 10)
 func (a *app) deliverReceipts(cmd *cobra.Command, s *receiptSink, dir string) error {
 	ctx := cmd.Context()
 	if !a.json {
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "配置复验（业务恢复另验）\n设备  规则  对象  结论  原因  原有/未结/豁免"); err != nil {
+			return runError(err)
+		}
 		err := s.each(ctx, func(line []byte) error {
 			var row remediate.RecheckReceipt
 			if err := json.Unmarshal(line, &row); err != nil {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 func TestLargeBundleReplay(t *testing.T) {
@@ -48,5 +50,34 @@ func TestBundleCancelled(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("partial bundle visible")
+	}
+}
+
+func TestBundleReaderReusesOnlyVerifiedBytes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	r := bundleReader{root: root, check: t.Context().Err}
+	for i, part := range []string{"abcd", "ef", "gh"} {
+		r.parts = append(r.parts, bundlePart{Bytes: len(part), Digest: evidence.DigestOf([]byte(part))})
+		if i == 2 {
+			part = "xx"
+		}
+		if err := os.WriteFile(filepath.Join(dir, partName(i)), []byte(part), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := make([]byte, 4)
+	if _, err := io.ReadFull(&r, first); err != nil || string(first) != "abcd" {
+		t.Fatalf("first part %q: %v", first, err)
+	}
+	buf := &r.block[0]
+	next, err := io.ReadAll(&r)
+	if err == nil || string(next) != "ef" || buf != &r.block[0] || string(first) != "abcd" {
+		t.Fatalf("verified prefix %q: %v", next, err)
 	}
 }

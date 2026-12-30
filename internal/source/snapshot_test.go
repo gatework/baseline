@@ -3,6 +3,7 @@ package source_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -323,5 +324,26 @@ func TestRuntimeSnapshotRejectsExplicitMismatch(t *testing.T) {
 	rows, err := source.NewDir(root, fixtureCleaner).Scan(t.Context())
 	if err != nil || len(rows.Targets) != 1 || rows.Targets[0].Read != nil || rows.Targets[0].Source.Status != backup.StatusConflict || rows.Targets[0].Source.Identity != cache.IdentityMismatch {
 		t.Fatalf("mismatched device became readable: %v", err)
+	}
+}
+
+func TestPinnedTargetUsesCanonicalAddress(t *testing.T) {
+	t.Parallel()
+	d := device.Device{ID: "leaf", Mgmt: netip.MustParseAddr("::ffff:192.0.2.1")}
+	set := &snapshot.Set{Manifest: snapshot.Manifest{
+		Kind: "configuration", Members: []snapshot.Member{{Device: d, Status: "missing"}},
+	}}
+	dir := source.NewPinnedSet(set, nil)
+	target, err := dir.PinnedTarget(t.Context(), d.Mgmt.Unmap())
+	if err != nil || target.Device.ID != d.ID || target.Source.Status != backup.StatusMissing {
+		t.Fatalf("mapped target not preserved: %+v %v", target, err)
+	}
+	if _, err := dir.PinnedTarget(t.Context(), d.Mgmt.Unmap().Next()); err == nil {
+		t.Fatal("unrelated address matched")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := dir.PinnedTarget(ctx, d.Mgmt); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
 	}
 }

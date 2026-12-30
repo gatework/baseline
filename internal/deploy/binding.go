@@ -178,3 +178,30 @@ func credentialRefs(p remediate.Plan) map[string]bool {
 	}
 	return refs
 }
+
+// CheckCredentialBindings verifies the reviewed generations using metadata
+// only. Accepting a plan cannot create or replace credential bindings.
+func CheckCredentialBindings(ctx context.Context, p remediate.Plan, stateDir, path string) error {
+	refs := credentialRefs(p)
+	if len(refs) == 0 {
+		return nil
+	}
+	files, err := store.OpenExisting(stateDir)
+	if err != nil {
+		return err
+	}
+	var g generations
+	if err := files.ReadJSON(ctx, bindingsPath(p.Digest), 0, &g); err != nil || len(g) != len(refs) {
+		return ErrCredentialsUnbound
+	}
+	for ref := range refs {
+		f, mark, _, err := openCredential(path, ref)
+		if err != nil {
+			return ErrCredentialsUnbound
+		}
+		if err := f.Close(); err != nil || mark == "" || mark != g[ref] {
+			return ErrCredentialsUnbound
+		}
+	}
+	return ctx.Err()
+}

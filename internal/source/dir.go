@@ -163,7 +163,7 @@ func (d *Dir) provenance(r backup.Record) report.Source {
 		origin = cache.SourceStored
 	}
 	return report.Source{Environment: d.environment, Origin: origin, Identity: r.SessionIdentity, Cached: r.Source == cache.SourceReused, Status: r.Status, Reason: r.Reason, File: r.File,
-		CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest)}
+		TimeBasis: report.ParseTimeBasis(r.TimeBasis), CapturedAt: r.CapturedAt, Bytes: r.Bytes, Digest: evidence.Digest(r.Digest)}
 }
 
 func (d *Dir) snapshotObservations(ctx context.Context, snapshots []workflow.Target, devices []device.Device, checked []report.Device) (backup.Observations, error) {

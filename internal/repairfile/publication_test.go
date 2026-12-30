@@ -115,3 +115,73 @@ func TestResumeRequiresBoundPrivateManifest(t *testing.T) {
 		t.Fatal("changed private plan")
 	}
 }
+
+func TestReviewIssuedLegacyReadOnly(t *testing.T) {
+	t.Parallel()
+	p := remediate.Plan{Schema: 3, Environment: "lab"}
+	body, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Digest = string(evidence.DigestOf(body))
+	pub := Publisher{State: t.TempDir(), Actor: "owner"}
+	ctx := t.Context()
+	if _, err := pub.Publish(ctx, p, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pub.ReviewIssued(ctx, p.Digest, "lab"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pub.Staged(ctx, p.Digest, "lab"); err == nil {
+		t.Fatal("resumed a historical plan")
+	}
+	if _, err := pub.ReviewIssued(ctx, p.Digest, "other"); err == nil {
+		t.Fatal("cross-environment read")
+	}
+	wrong := pub
+	wrong.Actor = "other"
+	if _, err := wrong.ReviewIssued(ctx, p.Digest, "lab"); err == nil {
+		t.Fatal("cross-actor read")
+	}
+	if err := os.Remove(filepath.Join(pub.State, issued(p.Digest))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pub.ReviewIssued(ctx, p.Digest, "lab"); err == nil {
+		t.Fatal("staging is not issuance")
+	}
+}
+
+func TestRegistrationRequiresPublisherOrigin(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	plan, err := fixturePlan(t).WithStandard(evidence.DigestString("standard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Publisher{State: t.TempDir()}
+	if _, err := p.Publish(ctx, plan, "", false); err != nil {
+		t.Fatal(err)
+	}
+	local := Publisher{Actor: "local", State: p.State}
+	if _, _, err := local.ForRegistration(ctx, plan.Digest, plan.Environment); err == nil {
+		t.Fatal("bare publication granted registration")
+	}
+	p.Remote, p.Operator, p.Request = true, "planner", "req-1"
+	if _, err := p.Publish(ctx, plan, "", false); err != nil {
+		t.Fatal(err)
+	}
+	p.Operator, p.Request = "other", "req-2"
+	if _, err := p.Publish(ctx, plan, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.ForRegistration(ctx, plan.Digest, plan.Environment); err == nil {
+		t.Fatal("remote registration")
+	}
+	if _, _, err := local.Staged(ctx, plan.Digest, plan.Environment); err == nil {
+		t.Fatal("acceptance may not resume remote publication")
+	}
+	_, origin, err := local.ForRegistration(ctx, plan.Digest, plan.Environment)
+	if err != nil || origin.Channel != "operator" || origin.Request != "req-1" || origin.Issuer != evidence.DigestString("planner") {
+		t.Fatal("lost original publication", origin, err)
+	}
+}

@@ -21,7 +21,7 @@ func TestPortOutcomesRequirePositiveEvidence(t *testing.T) {
 	observed := func(at time.Time, state string, source cache.Source, policy string) []assess.Observation {
 		d := report.Device{
 			Device:     device.Device{ID: "edge", Mgmt: netip.MustParseAddr("192.0.2.1")},
-			Source:     report.Source{Status: backup.StatusAvailable, Identity: cache.IdentityMatched, CapturedAt: at, Digest: evidence.DigestString("config"), Origin: source},
+			Source:     report.Source{TimeBasis: report.TimeObservation, Status: backup.StatusAvailable, Identity: cache.IdentityMatched, CapturedAt: at, Digest: evidence.DigestString("config"), Origin: source},
 			Rules:      []assess.RuleOutcome{{Rule: id, State: assess.RuleRan}},
 			PortAccess: &baseline.PortAssessment{Status: baseline.PortsEvaluated},
 		}
@@ -106,5 +106,20 @@ func TestIncompleteSourcesCannotEstablishCompliance(t *testing.T) {
 				t.Errorf("known violation must remain visible with incomplete evidence: %+v", r.Devices[0].Verification)
 			}
 		})
+	}
+}
+
+func TestPartialPortEvidenceCannotPass(t *testing.T) {
+	t.Parallel()
+	for _, change := range []func(*report.Device){
+		func(d *report.Device) { d.Source.Stale = true },
+		func(d *report.Device) { d.PortAccess.Reason = "partial_config" },
+		func(d *report.Device) { d.WiredDeployment = &baseline.WiredDeployment{Partial: true} },
+	} {
+		d := report.Device{PortAccess: &baseline.PortAssessment{Status: baseline.PortsEvaluated, Ports: []baseline.PortDecision{{Name: "p", State: baseline.PortPass}}}}
+		change(&d)
+		if objects, ok := d.ObjectsFor("nac.ports"); !ok || objects[0].Status != report.StatusIncomplete || !d.RuleIncomplete("nac.ports") {
+			t.Fatalf("unverified pass: %+v", objects)
+		}
 	}
 }

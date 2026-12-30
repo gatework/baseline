@@ -47,6 +47,10 @@ type Resolved struct {
 
 	// ParamLayers names the layer supplying each effective parameter.
 	ParamLayers map[assess.RuleID]map[string]string
+	// ParamSources records variable and lookup expansion without disclosing lookup values.
+	ParamSources map[assess.RuleID]map[string]string
+	// SeverityBy names the layer supplying a severity override.
+	SeverityBy map[assess.RuleID]string
 	// SiteParameters lists parameters whose effective target depends on a site selector or lookup.
 	SiteParameters map[assess.RuleID][]string
 	// EnabledBy names the layer which last enabled or disabled a check.
@@ -87,9 +91,15 @@ func (p *Policy) ResolveFor(d device.Device, now time.Time, known, selected []as
 	r.SiteParameters = p.siteParameters(r.ParamLayers)
 	for _, id := range slices.Sorted(maps.Keys(r.Policy.Rules)) {
 		rp := r.Policy.Rules[id]
-		params, err := p.expand(d, rp.Params)
+		params, sources, err := p.expand(d, rp.Params)
 		if err != nil {
 			return Resolved{}, fmt.Errorf("policy: check %s: %w", id, err)
+		}
+		if len(sources) > 0 {
+			if r.ParamSources == nil {
+				r.ParamSources = make(map[assess.RuleID]map[string]string)
+			}
+			r.ParamSources[id] = sources
 		}
 		rp.Params = params
 		r.Policy.Rules[id] = rp
@@ -160,6 +170,12 @@ func applyRule(r *Resolved, id assess.RuleID, rp assess.RulePolicy, layer string
 	r.Policy.Rules[id] = merge(r.Policy.Rules[id], rp)
 	if rp.Enabled != nil {
 		r.EnabledBy[id] = layer
+	}
+	if rp.Severity != assess.SeverityUnset {
+		if r.SeverityBy == nil {
+			r.SeverityBy = make(map[assess.RuleID]string)
+		}
+		r.SeverityBy[id] = layer
 	}
 	if len(rp.Params) == 0 {
 		return
@@ -272,33 +288,55 @@ func merge(a, b assess.RulePolicy) assess.RulePolicy {
 // expand substitutes variables in parameter values. A string that is
 // exactly one reference to a list-valued lookup becomes that list, and
 // inside a list it is spliced.
-func (p *Policy) expand(d device.Device, params map[string]any) (map[string]any, error) {
+func (p *Policy) expand(d device.Device, params map[string]any) (map[string]any, map[string]string, error) {
 	if params == nil {
-		return params, nil
+		return params, nil, nil
 	}
+	var sources map[string]string
 	out := make(map[string]any, len(params))
 	for _, k := range slices.Sorted(maps.Keys(params)) {
-		e, err := p.expandValue(d, params[k])
+		var origin expansion
+		e, err := p.expandValue(d, params[k], &origin)
 		if err != nil {
-			return nil, fmt.Errorf("param %s: %w", k, err)
+			return nil, nil, fmt.Errorf("param %s: %w", k, err)
+		}
+		if origin != 0 {
+			if sources == nil {
+				sources = make(map[string]string)
+			}
+			sources[k] = origin.name()
 		}
 		out[k] = e
 	}
-	return out, nil
+	return out, sources, nil
 }
 
-func (p *Policy) expandValue(d device.Device, v any) (any, error) {
+// Mixed lists and nested lookups retain the strongest source. A fallback in
+// any branch must remain visible to the reviewer even after interpolation.
+type expansion uint8
+
+const (
+	variable expansion = iota + 1
+	lookup
+	fallback
+)
+
+func (e expansion) name() string {
+	return [...]string{"literal", "variable", "lookup", "lookup_default"}[e]
+}
+
+func (p *Policy) expandValue(d device.Device, v any, source *expansion) (any, error) {
 	switch t := v.(type) {
 	case string:
 		if m := wholeVarRef.FindStringSubmatch(t); m != nil {
-			return p.value(d, m[1])
+			return p.value(d, m[1], source)
 		}
 		var err error
 		s := varRef.ReplaceAllStringFunc(t, func(ref string) string {
 			if err != nil {
 				return ""
 			}
-			val, e := p.value(d, varRef.FindStringSubmatch(ref)[1])
+			val, e := p.value(d, varRef.FindStringSubmatch(ref)[1], source)
 			if e != nil {
 				err = e
 				return ""
@@ -315,7 +353,7 @@ func (p *Policy) expandValue(d device.Device, v any) (any, error) {
 	case []any:
 		var out []any
 		for _, e := range t {
-			x, err := p.expandValue(d, e)
+			x, err := p.expandValue(d, e, source)
 			if err != nil {
 				return nil, err
 			}
@@ -332,7 +370,8 @@ func (p *Policy) expandValue(d device.Device, v any) (any, error) {
 
 // value resolves a device variable or lookup. An absent lookup key must
 // have an explicit fallback so an empty expectation cannot disable a check.
-func (p *Policy) value(d device.Device, name string) (any, error) {
+func (p *Policy) value(d device.Device, name string, source *expansion) (any, error) {
+	*source = max(*source, variable)
 	if f, ok := builtins[name]; ok {
 		v := f(d)
 		if strings.TrimSpace(v) == "" {
@@ -351,12 +390,14 @@ func (p *Policy) value(d device.Device, name string) (any, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: unknown variable %q", ErrInvalid, name)
 	}
-	key, err := p.value(d, l.By)
+	*source = max(*source, lookup)
+	key, err := p.value(d, l.By, source)
 	value, present := l.Values[foldKey(fmt.Sprint(key))]
 	if err != nil || !present {
 		if l.Default == nil {
 			return nil, fmt.Errorf("%w: variable %s: no matching value or default", ErrInvalid, name)
 		}
+		*source = fallback
 		value = l.Default
 	}
 	if list, ok := value.([]any); ok {

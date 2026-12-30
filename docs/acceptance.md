@@ -47,7 +47,7 @@
 
 ### 当前候选版本
 
-外层使用 `gatework.operation.v2`。报告 `result_version=1`，`result.schema_version=6`。在该外层中，版本 2、3、4、5 的历史报告和策略试算仅供解释。正式整改和复验要求版本 6。见[三轮审查和验收](atomic-review.md)。计划 `schema` 升至 3。旧计划限审阅和对已有执行的只读复验。`recheck` 只判断配置，退出码 0 表示全部配置已销项或没有待办，3 表示仍有未结项，1 包括证据不足、豁免或策略变化。`change --verify` 还核验业务与持久化。详见[操作手册](remediation.md)。
+外层使用 `gatework.operation.v2`。报告 `result_version=1`，`result.schema_version=6`。在该外层中，版本 2、3、4、5 的历史报告和策略试算仅供解释。正式整改和复验要求版本 6。见[三轮审查和验收](atomic-review.md)。计划 `schema` 升至 4，详见[证据资格与兼容性](evidence.md)。旧计划限审阅和对已有执行的只读复验。`recheck` 只判断配置，退出码 0 表示全部配置已销项或没有待办，3 表示仍有未结项，1 包括证据不足、豁免或策略变化。`change --verify` 还核验业务与持久化。详见[操作手册](remediation.md)。
 
 ## 跨仓验收
 

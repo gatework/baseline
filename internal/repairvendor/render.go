@@ -99,9 +99,6 @@ func renderScript(in remediate.RenderInput) remediate.RenderResult {
 	if dialect != in.Device.Vendor || dialect != in.Posture.Config.Dialect().Name {
 		return blocked("清单平台与配置方言不一致")
 	}
-	if !profileKnown(in, dialect) {
-		return blocked("软件版本缺少相应原生写入语法的证据")
-	}
 	status := scriptCapability(p, id)
 	switch status {
 	case remediate.Manual, remediate.Ready:
@@ -109,7 +106,10 @@ func renderScript(in remediate.RenderInput) remediate.RenderResult {
 	case remediate.NotApplicable:
 		return remediate.RenderResult{Status: status, Reason: "设备类型不适用"}
 	case remediate.Blocked:
-		return blocked("此平台和检查项尚无经过验证的原生命令")
+		return remediate.RenderResult{Status: remediate.Blocked, ManualDesign: true, Reason: "此平台和检查项尚无经过验证的原生命令"}
+	}
+	if !profileKnown(in, dialect) {
+		return blocked("软件版本缺少相应原生写入语法的证据")
 	}
 	switch id {
 	case "ntp.servers", "logging.hosts":
@@ -119,6 +119,10 @@ func renderScript(in remediate.RenderInput) remediate.RenderResult {
 	default:
 		return bindSourceACL(in, management(in, p))
 	}
+}
+
+func needInput(code, reason string) remediate.RenderResult {
+	return remediate.RenderResult{Status: remediate.Blocked, InputRequired: code, Reason: reason}
 }
 
 func blocked(reason string) remediate.RenderResult {

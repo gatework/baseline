@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/netip"
 
@@ -20,17 +21,10 @@ func (a *app) scopeSnapshots(group *cobra.Command) {
 	list, _, _ := group.Find([]string{"list"})
 	var kind string
 	list.Flags().StringVar(&kind, "kind", "configuration", "固定证据类型：configuration 或 runtime")
+	list.RunE = func(cmd *cobra.Command, _ []string) error { return a.snapshotList(cmd, kind) }
 	if a.env.OperatorEnvironment == "" {
-		native := list.RunE
-		list.RunE = func(cmd *cobra.Command, args []string) error {
-			if !cmd.Flags().Changed("kind") {
-				return native(cmd, args)
-			}
-			return a.snapshotList(cmd, kind)
-		}
 		return
 	}
-	list.RunE = func(cmd *cobra.Command, _ []string) error { return a.snapshotList(cmd, kind) }
 	show, _, _ := group.Find([]string{"show"})
 	show.RunE = func(cmd *cobra.Command, args []string) error { return a.snapshotShow(cmd, args[0]) }
 }
@@ -52,6 +46,9 @@ func (a *app) snapshotInventory(ctx context.Context) (string, string, *device.In
 }
 
 func (a *app) snapshotList(cmd *cobra.Command, kind string) error {
+	if a.read.Live || a.snapshotID != "" {
+		return usageError("快照列表与 --live 或 --snapshot 冲突")
+	}
 	if kind != "configuration" && kind != "runtime" {
 		return usageError("不支持的快照类型")
 	}
@@ -62,6 +59,9 @@ func (a *app) snapshotList(cmd *cobra.Command, kind string) error {
 	sel, err := ncli.DeviceSelector(cmd)
 	if err != nil {
 		return err
+	}
+	if inv == nil && a.env.OperatorEnvironment == "" {
+		return usageError("请使用 --environment 指定设备环境")
 	}
 	ids := []string{}
 	if inv != nil {
@@ -78,6 +78,14 @@ func (a *app) snapshotList(cmd *cobra.Command, kind string) error {
 				ids = append(ids, id)
 			}
 		}
+	}
+	if !a.json {
+		for _, id := range ids {
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), id); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return writeResult(cmd, ids)
 }

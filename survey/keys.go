@@ -50,10 +50,56 @@ func Keys() []Key {
 	}
 }
 
+func surveyKeys(exact bool) []Key {
+	keys := Keys()
+	if exact {
+		for i := range keys {
+			switch keys[i].facet {
+			case baseline.FacetNTP, baseline.FacetLogging:
+				keys[i].Param = "endpoints"
+			}
+		}
+	}
+	return keys
+}
+
+// Keep the complete ordered list together. Dropping one unrepresentable
+// endpoint could turn a partly observed device into a vote for a shorter list.
+func endpointValues(p *baseline.Posture, ntp bool) ([]string, bool) {
+	servers, source := p.Logging.Hosts, p.Logging.Source
+	if ntp {
+		servers, source = p.Time.NTP, p.Time.Source
+	}
+	if len(servers) == 0 {
+		return []string{}, true
+	}
+	values := make([]string, 0, len(servers))
+	seen := make(map[baseline.Endpoint]bool, len(servers))
+	for _, server := range baseline.Ordered(servers) {
+		e := baseline.EndpointOf(server, ntp, source)
+		if !e.PolicyCompatible(ntp) {
+			return nil, false
+		}
+		if !seen[e] {
+			values = append(values, e.String())
+			seen[e] = true
+		}
+	}
+	return []string{join(values)}, true
+}
+
 func (k Key) status(s Sample) evidence.Status {
 	status := s.Coverage.Status(k.facet)
 	var required evidence.Dimension
 	switch k.facet {
+	case baseline.FacetNTP:
+		if k.Param == "endpoints" {
+			required = baseline.FacetNTPSource
+		}
+	case baseline.FacetLogging:
+		if k.Param == "endpoints" {
+			required = baseline.FacetLoggingSource
+		}
 	case baseline.FacetAAA:
 		required = baseline.FacetManagementPaths
 	case baseline.FacetSNMPTrapHosts:
@@ -136,10 +182,21 @@ func (k Key) values(p *baseline.Posture) []string {
 // An empty list denotes absence.
 // Different values on the same device are preserved for offline explanations.
 func Observed(p *baseline.Posture, c evidence.Coverage) map[assess.RuleID][]string {
+	return observed(p, c, nil)
+}
+
+// ObservedRules computes settings only for checks that actually ran.
+func ObservedRules(p *baseline.Posture, c evidence.Coverage, rules []assess.RuleOutcome) map[assess.RuleID][]string {
+	return observed(p, c, func(id assess.RuleID) bool {
+		return slices.ContainsFunc(rules, func(r assess.RuleOutcome) bool { return r.Rule == id && r.State == assess.RuleRan })
+	})
+}
+
+func observed(p *baseline.Posture, c evidence.Coverage, include func(assess.RuleID) bool) map[assess.RuleID][]string {
 	s := Sample{Posture: p, Coverage: c}
 	values := make(map[assess.RuleID][]string)
 	for _, k := range Keys() {
-		if !k.status(s).Complete() || !k.applies(p) {
+		if include != nil && !include(assess.RuleID(k.Check)) || !k.status(s).Complete() || !k.applies(p) {
 			continue
 		}
 		values[assess.RuleID(k.Check)] = k.values(p)

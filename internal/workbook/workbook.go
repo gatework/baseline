@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -12,7 +13,12 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	"github.com/gatework/baseline/report"
+	"github.com/gatework/netops/v2/store/disk"
 )
+
+// ErrPublicationUncertain signals that a replacement may be visible despite
+// a rename or directory synchronization error. Keep its retention references.
+var ErrPublicationUncertain = errors.New("workbook publication durability uncertain")
 
 // Write atomically replaces path with a private Excel workbook for the supplied
 // report. A failure or cancellation before publication preserves the old file.
@@ -37,7 +43,16 @@ func WriteWithTempDir(ctx context.Context, path, tempDir string, rep report.Repo
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return out.CloseAtomicallyReplace()
+	if err := out.CloseAtomicallyReplace(); err != nil {
+		if _, statErr := os.Lstat(out.Name()); statErr != nil {
+			return errors.Join(ErrPublicationUncertain, err)
+		}
+		return err
+	}
+	if err := disk.SyncDir(filepath.Dir(path)); err != nil {
+		return errors.Join(ErrPublicationUncertain, err)
+	}
+	return nil
 }
 
 func encode(ctx context.Context, out io.Writer, tempDir string, rep report.Report) (err error) {

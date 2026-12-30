@@ -30,10 +30,14 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 	old.Rules = []assess.RuleOutcome{{Rule: id, State: assess.RuleRan}}
 	old.Results = []report.Result{{Finding: assess.Finding{Rule: id, Subject: assess.NewSubject("device", old.Device.Label()).Child("snmp-trap", "servers")}}}
 	tests := map[string]func(*report.Device){
-		"future":        func(d *report.Device) { d.Source.CapturedAt = time.Now().Add(time.Hour) },
-		"verified":      func(*report.Device) {},
-		"unbound_model": func(d *report.Device) { d.Source.Digest = evidence.DigestString("other configuration") },
-		"missing_time":  func(d *report.Device) { d.Source.CapturedAt = time.Time{} },
+		"future":             func(d *report.Device) { d.Source.CapturedAt = time.Now().Add(time.Hour) },
+		"verified":           func(*report.Device) {},
+		"file_time":          func(d *report.Device) { d.Source.TimeBasis = report.TimeFile },
+		"batch_time":         func(d *report.Device) { d.Source.TimeBasis = report.TimeBatch },
+		"unknown_time":       func(d *report.Device) { d.Source.TimeBasis = "opaque" },
+		"missing_time_basis": func(d *report.Device) { d.Source.TimeBasis = "" },
+		"unbound_model":      func(d *report.Device) { d.Source.Digest = evidence.DigestString("other configuration") },
+		"missing_time":       func(d *report.Device) { d.Source.CapturedAt = time.Time{} },
 		"same_snapshot": func(d *report.Device) {
 			d.Source.Snapshot = old.Source.Snapshot
 			d.Source.Identity = ""
@@ -66,6 +70,16 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 			now.Source.CapturedAt = old.Source.CapturedAt.Add(time.Hour)
 			now.Results = nil
 			update(&now)
+			if name == "verified" {
+				for _, basis := range []report.TimeBasis{"", report.TimeBatch, report.TimeFile} {
+					legacy := old
+					legacy.Source.TimeBasis = basis
+					rows := remediate.Recheck(legacy, now, model, checks, checks)
+					if len(rows) != 1 || rows[0].State != "insufficient_evidence" || rows[0].Reason != "observation_time_unverified" {
+						t.Fatalf("legacy %q: %+v", basis, rows)
+					}
+				}
+			}
 			rows := remediate.Recheck(old, now, model, checks, checks)
 			want := "insufficient_evidence"
 			if name == "verified" || name == "pinned" {
@@ -76,10 +90,10 @@ func TestRecheckRequiresNewVerifiedEvidenceForClosure(t *testing.T) {
 			}
 			row := rows[0]
 			before, after := row.BeforeEvidence, row.AfterEvidence
-			if row.ObjectKey == "" || before.Snapshot != old.Source.Snapshot || after.Snapshot != now.Source.Snapshot || before.CollectionID != "previous" || after.CollectionID != now.Source.BatchID || before.ObservedAt != old.Source.CapturedAt || after.ObservedAt != now.Source.CapturedAt || after.Identity != now.Source.Identity || after.Origin != now.Source.Origin || before.Environment != "lab" || after.Environment != now.Source.Environment || !before.PolicyDigest.Valid() || after.PolicyDigest != before.PolicyDigest {
+			if before.TimeBasis != old.Source.TimeBasis || after.TimeBasis != report.ParseTimeBasis(string(now.Source.TimeBasis)) || row.ObjectKey == "" || before.Snapshot != old.Source.Snapshot || after.Snapshot != now.Source.Snapshot || before.CollectionID != "previous" || after.CollectionID != now.Source.BatchID || before.ObservedAt != old.Source.CapturedAt || after.ObservedAt != now.Source.CapturedAt || after.Identity != now.Source.Identity || after.Origin != now.Source.Origin || before.Environment != "lab" || after.Environment != now.Source.Environment || !before.PolicyDigest.Valid() || after.PolicyDigest != before.PolicyDigest {
 				t.Fatalf("missing evidence: %+v", row)
 			}
-			reasons := map[string]string{"future": "future_evidence", "same_snapshot": "same_snapshot", "same_batch": "same_collection", "unbound_model": "source_model_mismatch", "same_time": "not_newer", "reused": "source_reused", "fallback": "source_fallback"}
+			reasons := map[string]string{"file_time": "observation_time_unverified", "batch_time": "observation_time_unverified", "missing_time_basis": "observation_time_unverified", "future": "future_evidence", "same_snapshot": "same_snapshot", "same_batch": "same_collection", "unbound_model": "source_model_mismatch", "same_time": "not_newer", "reused": "source_reused", "fallback": "source_fallback"}
 			if reason, ok := reasons[name]; ok && row.Reason != reason {
 				t.Errorf("reason: got %s, want %s", row.Reason, reason)
 			}

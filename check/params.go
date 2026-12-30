@@ -48,6 +48,28 @@ func ValidateParams(id string, params map[string]any) error {
 			return fmt.Errorf("%w: %s.%s: %s", ErrParam, id, name, message)
 		}
 	}
+	return validateServerFloor(id, params)
+}
+
+// The validated lists are unique in the same identity used during assessment.
+// Only a nonempty exclusive list is an upper bound. Other policies can meet
+// the minimum with additional hosts outside the required set.
+func validateServerFloor(id string, params map[string]any) error {
+	if params["exclusive"] != true {
+		return nil
+	}
+	n := listLen(params["servers"]) + listLen(params["endpoints"])
+	minimum := serverMinimum(id)
+	if raw, ok := params["min"]; ok {
+		v, err := strconv.ParseFloat(fmt.Sprint(raw), 64)
+		if err != nil {
+			return fmt.Errorf("%w: %s.min: %s", ErrParam, id, paramCount)
+		}
+		minimum = int(v)
+	}
+	if n > 0 && n < minimum {
+		return fmt.Errorf("%w: %s.min=%d, exclusive=true, count=%d", ErrServerMinimum, id, minimum, n)
+	}
 	return nil
 }
 

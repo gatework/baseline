@@ -69,7 +69,7 @@ type Vendors interface {
 // Options configure a Runner.
 type Options struct {
 	WiredAccess    func(*baseline.Posture, evidence.Coverage, assess.Policy, map[assess.RuleID]map[string]string) *baseline.PortAssessment
-	Observed       func(*baseline.Posture, evidence.Coverage) map[assess.RuleID][]string
+	ObservedRules  func(*baseline.Posture, evidence.Coverage, []assess.RuleOutcome) map[assess.RuleID][]string
 	Workers        int
 	Classify       func(device.Device) device.Device
 	Now            func() time.Time
@@ -126,6 +126,7 @@ func New(src Source, vendors Vendors, pol *policy.Policy, catalog *assess.Catalo
 
 // Extracted binds the model and coverage to the exact selected backup.
 type Extracted struct {
+	AssessedAt time.Time // clock sampled after a successful read
 	Device     device.Device
 	Vendor     string
 	Source     report.Source
@@ -145,6 +146,13 @@ func (x Extracted) DeviceResult() report.Device {
 
 // Extract loads each selected target once and retains unavailable rows with their coverage.
 func (r *Runner) Extract(ctx context.Context, sel device.Selector) ([]Extracted, error) {
+	return Project(ctx, r, sel, func(x Extracted) Extracted { return x })
+}
+
+// Project reduces each result within its worker, so a fleet survey or
+// coverage query need not retain every parsed device. The projection must
+// be pure and safe for concurrent use, including unavailable results.
+func Project[T any](ctx context.Context, r *Runner, sel device.Selector, project func(Extracted) T) ([]T, error) {
 	selection, err := r.Select(ctx, sel)
 	if err != nil {
 		return nil, err
@@ -157,9 +165,9 @@ func (r *Runner) Extract(ctx context.Context, sel device.Selector) ([]Extracted,
 	if err := r.ValidateDevices(ctx, devices); err != nil {
 		return nil, err
 	}
-	return withReadView(ctx, selection.scan.WithReadView, devices, func(ctx context.Context) ([]Extracted, error) {
-		return runTargets(ctx, ts, r.o, batch.Events[Extracted]{}, func(ctx context.Context, i int) Extracted { return r.extract(ctx, ts[i]) },
-			func(i int, code string) Extracted { return r.unavailable(ts[i], code) })
+	return withReadView(ctx, selection.scan.WithReadView, devices, func(ctx context.Context) ([]T, error) {
+		return runTargets(ctx, ts, r.o, batch.Events[T]{}, func(ctx context.Context, i int) T { return project(r.extract(ctx, ts[i])) },
+			func(i int, code string) T { return project(r.unavailable(ts[i], code)) })
 	})
 }
 
@@ -242,29 +250,14 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 		return report.Report{}, err
 	}
 	now := r.o.Now()
-	checks := slices.DeleteFunc(slices.Clone(r.checks), func(c report.Check) bool { return scope.excluded[c.ID] })
-	policies := make([]applied, len(ts))
-	profiles := make(profileCache)
-	for i, t := range ts {
-		if err := ctx.Err(); err != nil {
-			return report.Report{}, err
+	prepared, err := r.prepare(ctx, ts, scope, now)
+	if err != nil {
+		if prepared.invalid != nil {
+			return report.NewWithChecks(now, prepared.checks, []report.Device{*prepared.invalid}), err
 		}
-		resolved, err := r.policy.ResolveFor(t.Device, now, scope.known, scope.selected)
-		if err == nil {
-			// The engine validates all rule parameters, including those disabled by the filter.
-			for id := range scope.excluded {
-				rp := resolved.Policy.Rules[id]
-				rp.Enabled = new(false)
-				resolved.Policy.Rules[id] = rp
-			}
-			policies[i].resolved = resolved
-			policies[i].engine, err = r.engine(profiles, resolved.Policy)
-		}
-		if err != nil {
-			invalid := report.Device{Device: t.Device, Source: t.Source, Error: CodePolicy}
-			return report.NewWithChecks(now, checks, []report.Device{invalid}), fmt.Errorf("%w: %w", policy.ErrInvalid, err)
-		}
+		return report.Report{}, err
 	}
+	checks, policies := prepared.checks, prepared.policies
 	evaluate := func(ctx context.Context, i int, x Extracted) report.Device {
 		// A deadline can expire after the visitor ran but before batch.Run
 		// classified its result. Never visit the same device twice.
@@ -278,26 +271,80 @@ func (r *Runner) checkSelection(ctx context.Context, selection Selection, scope 
 		}
 		return d
 	}
-	results, err := withReadView(ctx, selection.scan.WithReadView, devices, func(ctx context.Context) ([]report.Device, error) {
-		if scope.topology() {
+	work := selectionBatch{selection: selection, devices: devices, events: events, topology: scope.topology()}
+	results, err := r.walkSelection(ctx, work, evaluate)
+	if err != nil && results == nil {
+		return report.Report{}, err
+	}
+	rep := report.NewWithChecks(now, checks, results)
+	rep.StandardDigest = r.policy.Digest()
+	return rep, err
+}
+
+type preparedChecks struct {
+	checks   []report.Check
+	policies []applied
+	invalid  *report.Device
+}
+
+// Resolve both policy and engine before opening any evidence.
+func (r *Runner) prepare(
+	ctx context.Context,
+	ts []Target,
+	scope ruleScope,
+	now time.Time,
+) (preparedChecks, error) {
+	checks := slices.DeleteFunc(slices.Clone(r.checks), func(c report.Check) bool { return scope.excluded[c.ID] })
+	policies := make([]applied, len(ts))
+	profiles := make(profileCache)
+	for i, t := range ts {
+		if err := ctx.Err(); err != nil {
+			return preparedChecks{}, err
+		}
+		resolved, err := r.policy.ResolveFor(t.Device, now, scope.known, scope.selected)
+		if err == nil {
+			policies[i].resolved = resolved
+			policies[i].engine, err = r.engine(profiles, resolved.Policy, scope.excluded)
+		}
+		if err != nil {
+			invalid := report.Device{Device: t.Device, Source: t.Source, Error: CodePolicy}
+			return preparedChecks{checks: checks, invalid: &invalid}, fmt.Errorf("%w: %w", policy.ErrInvalid, err)
+		}
+	}
+
+	return preparedChecks{checks: checks, policies: policies}, nil
+}
+
+type selectionBatch struct {
+	selection Selection
+	devices   []device.Device
+	events    batch.Events[report.Device]
+	topology  bool
+}
+
+func (r *Runner) walkSelection(
+	ctx context.Context,
+	b selectionBatch,
+	evaluate func(context.Context, int, Extracted) report.Device,
+) ([]report.Device, error) {
+	selection, events := b.selection, b.events
+	ts := selection.targets
+	return withReadView(ctx, selection.scan.WithReadView, b.devices, func(ctx context.Context) ([]report.Device, error) {
+		if b.topology {
 			return r.checkTargets(ctx, selection.scan.Targets, ts, events, evaluate)
 		}
 		return runTargets(ctx, ts, r.o, events, func(ctx context.Context, i int) report.Device {
 			return evaluate(ctx, i, r.extract(ctx, ts[i]))
 		}, func(i int, code string) report.Device { return evaluate(ctx, i, r.unavailable(ts[i], code)) })
 	})
-	if err != nil && results == nil {
-		return report.Report{}, err
-	}
-	return report.NewWithChecks(now, checks, results), err
 }
 
 // runTargets parallelizes readable devices. Invalid addresses and duplicate
 // inventory rows still receive individual results without becoming batch jobs.
 func runTargets[T any](ctx context.Context, ts []Target, o Options, events batch.Events[T], run func(context.Context, int) T, unavailable func(int, string) T) ([]T, error) {
 	out := make([]T, len(ts))
-	var devices []device.Device
-	indices := make(map[string]int)
+	devices := make([]device.Device, 0, len(ts))
+	indices := make(map[string]int, len(ts))
 	for i, t := range ts {
 		if t.Source.Status != backup.StatusAvailable {
 			if events.Started != nil {
@@ -393,6 +440,13 @@ func (r *Runner) extract(ctx context.Context, t Target) Extracted {
 		}
 		return r.unavailable(t, cmp.Or(string(capture.ParseFailure(err)), CodeRead))
 	}
+	// A live read can finish after the policy resolution clock.
+	at := r.o.Now()
+	t.Source = src.ForAssessment(at)
+	if registry, ok := r.vendors.(interface{ ConflictingDialect(d device.Device) bool }); ok && registry.ConflictingDialect(t.Device) {
+		t.Source.Reason = "conflicting_dialect"
+		return r.failed(t, CodeUnsupported, nil)
+	}
 	adapter, ok := r.vendors.For(t.Device, text)
 	if !ok {
 		return r.unavailable(t, CodeUnsupported)
@@ -418,23 +472,35 @@ func (r *Runner) extract(ctx context.Context, t Target) Extracted {
 			ex.Coverage = ex.Coverage.With(dim, evidence.StatusUnsupported)
 		}
 	}
-	return Extracted{Device: t.Device, Source: t.Source, Vendor: adapter.Vendor(), Extraction: ex}
+	return Extracted{Device: t.Device, Source: t.Source, Vendor: adapter.Vendor(), Extraction: ex, AssessedAt: at}
+}
+
+// Select from sparse overrides, leaving the full resolved policy available
+// for cross-rule dependencies. Only visible parameters need redaction.
+func selectedValues[T any](values map[assess.RuleID]T, scope ruleScope) map[assess.RuleID]T {
+	if len(scope.excluded) == 0 || len(values) == 0 {
+		return values
+	}
+	selected := make(map[assess.RuleID]T, min(len(scope.selected), len(values)))
+	for id, v := range values {
+		if !scope.excluded[id] {
+			selected[id] = v
+		}
+	}
+	return selected
 }
 
 func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []report.Check, scope ruleScope) report.Device {
 	d := x.DeviceResult()
-	d.EnabledBy = p.resolved.EnabledBy
-	d.SiteParameters = p.resolved.SiteParameters
-	d.Layers, d.ExpiredWaivers, d.Policy = p.resolved.Layers, p.resolved.Expired, report.SafePolicy(p.resolved.Policy, r.o.SensitiveParam)
-	if len(scope.excluded) > 0 {
-		d.EnabledBy = maps.Clone(d.EnabledBy)
-		d.SiteParameters = maps.Clone(d.SiteParameters)
-		for id := range scope.excluded {
-			delete(d.Policy, id)
-			delete(d.EnabledBy, id)
-			delete(d.SiteParameters, id)
-		}
-	}
+	d.EnabledBy = selectedValues(p.resolved.EnabledBy, scope)
+	d.SeverityBy = selectedValues(p.resolved.SeverityBy, scope)
+	d.ParamLayers = selectedValues(p.resolved.ParamLayers, scope)
+	d.ParamSources = selectedValues(p.resolved.ParamSources, scope)
+	d.SiteParameters = selectedValues(p.resolved.SiteParameters, scope)
+	d.Layers, d.ExpiredWaivers = p.resolved.Layers, p.resolved.Expired
+	visible := p.resolved.Policy
+	visible.Rules = selectedValues(visible.Rules, scope)
+	d.Policy = report.SafePolicy(visible, r.o.SensitiveParam)
 	if x.Error != "" {
 		for _, c := range checks {
 			o := assess.RuleOutcome{Rule: c.ID, State: assess.RuleSkipped, Reason: assess.ReasonInsufficientEvidence, Missing: d.Coverage.Missing(c.Requires...)}
@@ -449,13 +515,22 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 	d.Wired = model.NAC.Wired
 	d.PeerCollections = peerCollections(model.Interfaces)
 	if scope.wired() && r.o.WiredAccess != nil {
-		model.PortAccess = r.o.WiredAccess(&model, d.Coverage, p.resolved.Policy, p.resolved.ParamLayers)
+		// Keep the deployment parameters from nac.dot1x even if only
+		// nac.ports ran. Conversely, a deployment-only query does not
+		// enable port enforcement.
+		wired := p.resolved.Policy
+		if scope.excluded["nac.ports"] {
+			wired.Rules = maps.Clone(wired.Rules)
+			rp := wired.Rules["nac.ports"]
+			rp.Enabled = new(false)
+			wired.Rules["nac.ports"] = rp
+		}
+		model.PortAccess = r.o.WiredAccess(&model, d.Coverage, wired, p.resolved.ParamLayers)
 	}
 	if model.PortAccess != nil {
 		d.WiredDeployment = &model.PortAccess.Deployment
 	}
 	a, err := p.engine.Run(ctx, &model, x.Extraction.Coverage)
-	a.Rules = slices.DeleteFunc(a.Rules, func(o assess.RuleOutcome) bool { return scope.excluded[o.Rule] })
 	if slices.ContainsFunc(a.Rules, func(o assess.RuleOutcome) bool {
 		return o.Rule == "nac.ports" && o.State == assess.RuleRan
 	}) {
@@ -464,16 +539,8 @@ func (r *Runner) evaluate(ctx context.Context, x Extracted, p applied, checks []
 	if err != nil {
 		d.Error = cmp.Or(string(capture.ParseFailure(cmp.Or(ctx.Err(), err))), CodeCheck)
 	}
-	if r.o.Observed != nil {
-		d.Observed = r.o.Observed(x.Extraction.Posture, x.Extraction.Coverage)
-		for id := range scope.excluded {
-			delete(d.Observed, id)
-		}
-		for _, o := range a.Rules {
-			if o.State != assess.RuleRan {
-				delete(d.Observed, o.Rule)
-			}
-		}
+	if r.o.ObservedRules != nil {
+		d.Observed = r.o.ObservedRules(x.Extraction.Posture, x.Extraction.Coverage, a.Rules)
 	}
 	d.Rules = a.Rules
 	for _, f := range a.Findings {

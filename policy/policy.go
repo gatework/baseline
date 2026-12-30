@@ -14,6 +14,7 @@ import (
 	textrule "github.com/gatework/netops/v2/baseline"
 	"github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // ErrInvalid reports an invalid policy document.
@@ -25,10 +26,23 @@ const dateLayout = "2006-01-02"
 // Policy is a decoded, validated baseline policy. It is immutable after
 // Decode and safe for concurrent use.
 type Policy struct {
+	digest    evidence.Digest
 	vars      map[string]Lookup
 	layers    []Layer
 	waivers   []Waiver
 	textRules map[string][]textrule.Rule
+}
+
+// Digest identifies the bytes used to compile this version, including inline policies.
+func (p *Policy) Digest() evidence.Digest { return p.digest }
+
+// LayerNames lists the layers in application order, including unmatched layers.
+func (p *Policy) LayerNames() []string {
+	out := make([]string, len(p.layers))
+	for i, layer := range p.layers {
+		out[i] = layer.Name
+	}
+	return out
 }
 
 // Lookup is a policy variable whose value depends on a device variable,
@@ -97,7 +111,7 @@ func Decode(body []byte) (*Policy, error) {
 	if err := indexLookups(doc.Vars); err != nil {
 		return nil, err
 	}
-	p := &Policy{vars: doc.Vars, textRules: map[string][]textrule.Rule{}}
+	p := &Policy{digest: evidence.DigestOf(body), vars: doc.Vars, textRules: map[string][]textrule.Rule{}}
 	names := map[string]bool{}
 	for i, l := range doc.Layers {
 		if strings.TrimSpace(l.Name) == "" || names[l.Name] {

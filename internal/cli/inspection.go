@@ -25,6 +25,13 @@ import (
 )
 
 type explanation struct {
+	portEvidenceComplete bool
+
+	StandardDigest  evidence.Digest                        `json:"standard_sha256,omitempty"`
+	Requirement     report.Requirement                     `json:"requirement"`
+	SeverityBy      string                                 `json:"severity_by,omitempty"`
+	ParamLayers     map[string]string                      `json:"param_layers,omitempty"`
+	ParamSources    map[string]string                      `json:"param_sources,omitempty"`
 	PolicyBasis     string                                 `json:"policy_basis,omitempty"`
 	PolicyDigest    evidence.Digest                        `json:"policy_sha256,omitempty"`
 	Environment     string                                 `json:"environment,omitempty"`
@@ -60,7 +67,9 @@ func explainDevice(c report.Check, d report.Device, at time.Time) explanation {
 		Status: d.Status(c.ID), Coverage: map[evidence.Dimension]evidence.Status{}, Results: []report.Result{}}
 	x.Objects, _ = d.ObjectsFor(c.ID)
 	x.Enabled, x.Severity, x.Params = c.Effective(d)
-	x.EnabledBy = d.EnabledBy[c.ID]
+	x.EnabledBy, x.SeverityBy = d.EnabledBy[c.ID], d.SeverityBy[c.ID]
+	x.ParamLayers, x.ParamSources = d.ParamLayers[c.ID], d.ParamSources[c.ID]
+	x.Requirement = c.Requirement(d)
 	if actual, ok := d.Observed[c.ID]; ok {
 		x.Actual = &actual
 	}
@@ -132,7 +141,8 @@ func (x *explanation) applyCoverage(d report.Device) {
 			x.Complete, x.Reason = false, "port_detail_unavailable"
 			return
 		}
-		x.PortAccess, x.Reason, x.Complete = d.PortAccess, d.PortAccess.Reason, !d.PortAccess.Incomplete()
+		x.PortAccess, x.Reason = d.PortAccess, d.PortAccess.Reason
+		x.portEvidenceComplete = d.PortEvidenceComplete()
 		if !x.Complete && x.Reason == "" {
 			x.Reason = "partial_config"
 		}
@@ -215,8 +225,13 @@ func (a *app) inspectDevice(cmd *cobra.Command, id assess.RuleID, name, file, po
 	if err != nil {
 		return err
 	}
+	dev.Source = dev.Source.ForAssessment(a.env.Now())
 	x := explainDevice(rep.Checks[i], *dev, rep.GeneratedAt)
 	x.PolicyBasis, x.PolicyDigest, x.Environment = rep.PolicyBasis, rep.PolicyDigest, rep.Environment
+	x.StandardDigest = rep.StandardDigest
+	if file == "" && a.trialDigest.Valid() {
+		x.StandardDigest, x.PolicyBasis, x.PolicyDigest = "", policyTrial, a.trialDigest
+	}
 	if port != "" {
 		if err := x.selectPort(port); err != nil {
 			return err
@@ -306,13 +321,30 @@ func supportedReport(schema, operation string, resultVersion, version int) bool 
 func renderDeclaration(out io.Writer, c report.Check) {
 	fmt.Fprintf(out, textCheckMeta, term.SingleLine(string(c.ID)), term.SingleLine(c.Title), c.Severity, term.SingleLine(string(c.Category)), term.SingleLine(dimensions(c.Requires)))
 	for _, name := range slices.Sorted(maps.Keys(c.Params)) {
-		fmt.Fprintf(out, textParam, term.SingleLine(name), term.SingleLine(string(c.Params[name].Kind)))
+		p := c.Params[name]
+		fmt.Fprintf(out, textParam, term.SingleLine(name), term.SingleLine(string(p.Kind)))
+		if value, err := json.Marshal(p.Default); p.Default != nil && err == nil {
+			fmt.Fprintf(out, textControl, "内置默认值", term.SingleLine(string(value)))
+		}
 	}
 }
 
-func renderExplanation(out io.Writer, x explanation) {
+func renderRequirement(out io.Writer, x explanation) {
 	layer := cmp.Or(strings.Join(x.Layers, " > "), textBuiltinPolicy)
 	fmt.Fprintf(out, textInspectedPolicy, term.SingleLine(x.Device.Label()), x.Enabled, x.Severity, term.SingleLine(layer))
+	if x.PolicyBasis == policyTrial {
+		fmt.Fprintf(out, textControl, "候选策略试算 SHA256", x.PolicyDigest)
+	}
+	if x.StandardDigest.Valid() {
+		fmt.Fprintf(out, textControl, "正式策略摘要", x.StandardDigest)
+	}
+	if x.SeverityBy != "" {
+		fmt.Fprintf(out, textControl, "严重度来源", term.SingleLine(x.SeverityBy))
+	}
+	for _, p := range x.Requirement.Parameters {
+		from := term.SingleLine(x.ParamLayers[p.Name])
+		fmt.Fprintf(out, textControl, "参数来源 "+p.Name, strings.TrimSpace(p.Source+" "+from))
+	}
 	if len(x.Params) > 0 {
 		params, _ := json.Marshal(x.Params)
 		fmt.Fprintf(out, textControl, textParams, term.SingleLine(string(params)))
@@ -320,6 +352,10 @@ func renderExplanation(out io.Writer, x explanation) {
 	if x.EnabledBy != "" {
 		fmt.Fprintf(out, textControl, textEnableLayer, term.SingleLine(x.EnabledBy))
 	}
+}
+
+func renderExplanation(out io.Writer, x explanation) {
+	renderRequirement(out, x)
 	reason := string(x.Outcome.Reason)
 	if x.Reason != "" {
 		reason = portReason(x.Reason)

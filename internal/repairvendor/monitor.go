@@ -60,25 +60,30 @@ func monitoring(in remediate.RenderInput, p string) remediate.RenderResult {
 	id := in.Rules[0]
 	spec, ok := serverSpec(in.Params[id])
 	if !ok {
-		return blocked("需要明确且有效的目标服务器、顺序及数量")
+		return needInput("endpoint_targets_required", "需要明确且有效的目标服务器、顺序及数量")
 	}
 	isNTP := id == "ntp.servers"
 	actual, verify, sourceName := in.Posture.Logging.Hosts, "syslog_received", in.Posture.Logging.Source
 	if isNTP {
 		actual, verify, sourceName = in.Posture.Time.NTP, "ntp_sync", in.Posture.Time.Source
 		if in.Posture.Time.Auth {
-			return blocked("NTP 认证密钥和目标关联需单独确认")
+			return needInput("authenticated_endpoint_review", "NTP 认证密钥和目标关联需单独确认")
 		}
 	}
 	endpoints, err := check.EndpointItems(in.Params[id]["endpoints"], isNTP)
 	if err != nil {
 		return blocked("目标端点属性无效")
 	}
+	// IOS and NX-OS derive service enablement from the association list.
+	// The first association changes ntp.enabled even if a filter hid that check.
+	if isNTP && (p == "ios" || p == "nxos") && len(actual) == 0 && len(spec.Expected)+len(endpoints) > 0 {
+		return remediate.RenderResult{Status: remediate.Blocked, ManualDesign: true, Reason: remediate.NTPActivationReview}
+	}
 	if len(endpoints) > 0 {
 		return endpointChanges(in, p, spec, actual, endpoints, isNTP, verify)
 	}
 	if len(spec.Expected) == 0 {
-		return blocked("缺少明确目标地址")
+		return needInput("endpoint_targets_required", "缺少明确目标地址")
 	}
 	if len(baseline.Hosts(actual)) != len(actual) {
 		return blocked("存在同名服务器或多路由实例，需指定实例")
@@ -167,7 +172,7 @@ func reconcile(p string, spec check.ServerSpec, actual []baseline.Server, base, 
 				continue
 			}
 			if !approved {
-				return blocked("替换现有服务器须确认站点目标")
+				return needInput("site_target_unconfirmed", "替换现有服务器须确认站点目标")
 			}
 			if base != prefix+" {host}" || !ipv4(s.Host) {
 				return blocked("删除非默认关联须确认原生删除范围")

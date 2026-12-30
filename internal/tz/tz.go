@@ -41,9 +41,11 @@ func Hours(hours, minutes string) (time.Duration, bool) {
 	}
 	m := 0
 	if minutes != "" {
-		if m, err = strconv.Atoi(minutes); err != nil || m < 0 || m >= 60 {
+		n, err := strconv.ParseUint(minutes, 10, 8)
+		if err != nil || n >= 60 {
 			return 0, false
 		}
+		m = int(n)
 	}
 	d := time.Duration(h)*time.Hour + time.Duration(m)*time.Minute
 	if strings.HasPrefix(hours, "-") {
@@ -58,13 +60,17 @@ func Named(name string) (time.Duration, bool) {
 	return d, ok
 }
 
-// Format renders an offset as "+08:00".
+// Format renders a whole-second offset as "+08:00" or "-00:00:30".
 func Format(d time.Duration) string {
 	sign := "+"
 	if d < 0 {
 		sign, d = "-", -d
 	}
-	return sign + pad(int(d/time.Hour)) + ":" + pad(int(d%time.Hour/time.Minute))
+	text := sign + pad(int(d/time.Hour)) + ":" + pad(int(d%time.Hour/time.Minute))
+	if seconds := int(d % time.Minute / time.Second); seconds != 0 {
+		text += ":" + pad(seconds)
+	}
+	return text
 }
 
 // ParseFormat parses the Format form.
@@ -90,8 +96,8 @@ func clock(hms string) (time.Duration, bool) {
 	units := []time.Duration{time.Hour, time.Minute, time.Second}
 	var d time.Duration
 	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 || (i == 0 && n > 14) || (i > 0 && n >= 60) {
+		n, err := strconv.ParseUint(p, 10, 8)
+		if err != nil || (i == 0 && n > 14) || (i > 0 && n >= 60) {
 			return 0, false
 		}
 		d += time.Duration(n) * units[i]

@@ -240,6 +240,23 @@ func (c *Config) Compile(ctx context.Context) error {
 	return nil
 }
 
+// WithPolicy returns a copy bound to a replacement declaration. The compiled
+// catalog always belongs to the matching declaration, even for policy trials.
+func (c *Config) WithPolicy(p Policy) Config {
+	copyOf := *c
+	copyOf.compiled = nil
+	copyOf.Policy = p
+	return copyOf
+}
+
+// CompiledPolicy gives offline analyses the exact policy used by the catalog.
+func (c *Config) CompiledPolicy(ctx context.Context) (*policy.Policy, error) {
+	if err := c.Compile(ctx); err != nil {
+		return nil, err
+	}
+	return c.compiled.policy, nil
+}
+
 // CheckCatalog returns the compiled catalog without opening any evidence.
 func (c *Config) CheckCatalog(ctx context.Context) (*assess.Catalog[*baseline.Posture], error) {
 	if err := c.Compile(ctx); err != nil {
@@ -309,7 +326,7 @@ func buildSource(ctx context.Context, c Config, logger *slog.Logger, naming *inv
 	pol, catalog := c.compiled.policy, c.compiled.catalog
 	runner, err := workflow.New(src, vendors.New(c.Vendors), pol, catalog, workflow.Options{
 		Workers: c.Workers, Classify: naming.Classify, Logger: logger,
-		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, Observed: survey.Observed, WiredAccess: check.WiredAccess,
+		Now: now, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam, ObservedRules: survey.ObservedRules, WiredAccess: check.WiredAccess,
 	})
 	if err != nil {
 		return nil, err

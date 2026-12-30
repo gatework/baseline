@@ -29,9 +29,11 @@ type Publication struct {
 // for that digest. Neither an exported directory nor a caller-supplied plan is
 // sufficient to resume issuance.
 type Publisher struct {
-	State, Actor string
-	Protect      func(context.Context, remediate.Plan) error
-	Index        func(context.Context, remediate.Plan) error
+	State, Actor      string
+	Operator, Request string
+	Remote            bool
+	Protect           func(context.Context, remediate.Plan) error
+	Index             func(context.Context, remediate.Plan) error
 }
 
 type stagingRecord struct {
@@ -44,29 +46,24 @@ type stagingRecord struct {
 // Staged validates the private manifest and the identity which initiated it.
 // A missing record, historical schema or different environment requires a new plan.
 func (p Publisher) Staged(ctx context.Context, digest, environment string) (remediate.Plan, bool, error) {
-	var empty remediate.Plan
-	if p.Actor == "" || !evidence.Digest(digest).Valid() {
-		return empty, false, errors.New("repairfile: invalid publication identity")
+	plan, unbound, err := p.actorPlan(ctx, digest, environment)
+	if err == nil && plan.Schema != remediate.PlanSchema {
+		return remediate.Plan{}, false, errors.New("repairfile: publication scope mismatch")
 	}
-	s, err := store.OpenExisting(p.State)
-	if err != nil {
-		return empty, false, err
+	return plan, unbound, err
+}
+
+// ReviewIssued permits historical review only. Require both the private
+// issuance receipt and the matching local actor and environment record.
+func (p Publisher) ReviewIssued(ctx context.Context, digest, environment string) (remediate.Plan, error) {
+	if !evidence.Digest(digest).Valid() || environment == "" {
+		return remediate.Plan{}, errors.New("repairfile: invalid review identity")
 	}
-	var rec stagingRecord
-	if err := s.ReadJSON(ctx, p.recordPath(digest), 4096, &rec); err != nil {
-		return empty, false, err
+	if err := Issued(ctx, p.State, digest); err != nil {
+		return remediate.Plan{}, err
 	}
-	if rec.Actor != evidence.DigestString(p.Actor) || rec.Environment != environment || rec.Digest != digest {
-		return empty, false, errors.New("repairfile: publication identity mismatch")
-	}
-	plan, err := storedPlan(ctx, p.State, digest)
-	if err != nil {
-		return empty, false, err
-	}
-	if plan.Schema != remediate.PlanSchema || plan.Environment != environment {
-		return empty, false, errors.New("repairfile: publication scope mismatch")
-	}
-	return plan, rec.CredentialsUnbound, nil
+	plan, _, err := p.actorPlan(ctx, digest, environment)
+	return plan, err
 }
 
 // Publish stages the private plan first. Each subsequent step can be retried
@@ -96,6 +93,9 @@ func (p Publisher) Publish(ctx context.Context, plan remediate.Plan, dir string,
 		}
 		result.Resumable = true
 	}
+	if err := p.recordOrigin(ctx, trusted, plan, unbound); err != nil {
+		return result, err
+	}
 	if p.Protect != nil {
 		result.Stage = "protect"
 		if err := p.Protect(ctx, plan); err != nil {
@@ -122,6 +122,32 @@ func (p Publisher) Publish(ctx context.Context, plan remediate.Plan, dir string,
 	}
 	result.Stage, result.Completed, result.Resumable = "complete", true, false
 	return result, nil
+}
+
+func (p Publisher) actorPlan(ctx context.Context, digest, environment string) (remediate.Plan, bool, error) {
+	var empty remediate.Plan
+	if p.Actor == "" || !evidence.Digest(digest).Valid() {
+		return empty, false, errors.New("repairfile: invalid publication identity")
+	}
+	s, err := store.OpenExisting(p.State)
+	if err != nil {
+		return empty, false, err
+	}
+	var rec stagingRecord
+	if err := s.ReadJSON(ctx, p.recordPath(digest), 4096, &rec); err != nil {
+		return empty, false, err
+	}
+	if rec.Actor != evidence.DigestString(p.Actor) || rec.Environment != environment || rec.Digest != digest {
+		return empty, false, errors.New("repairfile: publication identity mismatch")
+	}
+	plan, err := storedPlan(ctx, p.State, digest)
+	if err != nil {
+		return empty, false, err
+	}
+	if plan.Environment != environment {
+		return empty, false, errors.New("repairfile: publication scope mismatch")
+	}
+	return plan, rec.CredentialsUnbound, nil
 }
 
 func (p Publisher) recordPath(digest string) string {

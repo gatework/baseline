@@ -29,7 +29,7 @@ func (r *Runner) ValidateDevices(ctx context.Context, targets []device.Device) e
 		}
 		resolved, err := r.policy.Resolve(d, now, known)
 		if err == nil {
-			_, err = r.engine(profiles, resolved.Policy)
+			_, err = r.engine(profiles, resolved.Policy, nil)
 		}
 		if err != nil {
 			return fmt.Errorf("%w: device %s: %w", policy.ErrInvalid, d.ID, err)
@@ -38,7 +38,7 @@ func (r *Runner) ValidateDevices(ctx context.Context, targets []device.Device) e
 	return nil
 }
 
-func (r *Runner) engine(profiles profileCache, p assess.Policy) (*assess.Engine[*baseline.Posture], error) {
+func (r *Runner) engine(profiles profileCache, p assess.Policy, excluded map[assess.RuleID]bool) (*assess.Engine[*baseline.Posture], error) {
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: policy key: %w", err)
@@ -60,6 +60,26 @@ func (r *Runner) engine(profiles profileCache, p assess.Policy) (*assess.Engine[
 			if err := r.o.ValidateParams(string(id), p.Rules[id].Params); err != nil {
 				return nil, err
 			}
+		}
+	}
+	// Each cache belongs to a single scope. Validate the entire resolved
+	// policy above, then compile the selected catalog once per profile.
+	// This avoids both filling each device policy with disabled rules and
+	// retaining a full slice of rule outcomes per device for small queries.
+	if len(excluded) > 0 {
+		var selected []assess.Rule[*baseline.Posture]
+		for rule := range catalog.Rules() {
+			if !excluded[rule.Meta().ID] {
+				selected = append(selected, rule)
+			}
+		}
+		scoped, err := assess.NewCatalog(selected...)
+		if err != nil {
+			return nil, err
+		}
+		engine, err = assess.NewEngine(scoped, p, assess.Options{Logger: r.o.Logger, Partial: true})
+		if err != nil {
+			return nil, err
 		}
 	}
 	profiles[key] = engine

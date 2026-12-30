@@ -2,11 +2,11 @@ package operator
 
 import (
 	"context"
-	"slices"
+
 	"strings"
 
-	"github.com/gatework/baseline"
 	app "github.com/gatework/baseline/internal/bootstrap"
+	"github.com/gatework/baseline/internal/issues"
 	"github.com/gatework/baseline/remediate"
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/v2/assess"
@@ -14,17 +14,10 @@ import (
 	op "github.com/gatework/netops/v2/operator"
 )
 
-const privatePrefix = "custom."
+const privatePrefix = app.PrivateRulePrefix
 
-// Only public, built-in IDs or stable opaque selectors cross the wire.
-// Rule identity survives definition changes. The definition digest does not.
-func exportedRule(id string) (string, error) {
-	name, err := PublicRule(id)
-	if err != nil || name != "custom" {
-		return name, err
-	}
-	return privatePrefix + string(evidence.NewHasher("baseline/rule/v1").String("id", id).Sum()), nil
-}
+func exportedRule(id string) (string, error) { return app.ExportedRule(id) }
+
 func validSelector(id string) bool {
 	if digest, ok := strings.CutPrefix(id, privatePrefix); ok {
 		return evidence.Digest(digest).Valid()
@@ -49,6 +42,9 @@ func (r *assessmentRun) resolveRule(ctx context.Context) (assess.RuleID, error) 
 		if name == r.Rule {
 			return id, nil
 		}
+	}
+	if r.AssessmentRef != "" {
+		return "", errRuleRemoved
 	}
 	return "", op.ErrArguments
 }
@@ -115,14 +111,6 @@ func (r *assessmentRun) rules(ctx context.Context) ([]ruleRow, error) {
 	return out, ctx.Err()
 }
 
-type ruleState struct {
-	Rule     string        `json:"rule"`
-	Severity string        `json:"severity"`
-	Status   report.Status `json:"status"`
-	Complete bool          `json:"complete"`
-	Objects  int           `json:"objects"`
-}
-
 type assessmentRow struct {
 	Rule       string          `json:"rule"`
 	Severity   string          `json:"severity"`
@@ -138,43 +126,12 @@ type assessmentRow struct {
 	Definition evidence.Digest `json:"definition_sha256,omitempty"`
 }
 
-func objectKind(subject string) string {
-	if subject == "device" {
-		return "device"
-	}
-	var subj assess.Subject
-	if subj.UnmarshalText([]byte(subject)) != nil {
-		return "other"
-	}
-	// Function, deviation, port and VRF may qualify an object. Prefer the
-	// most specific reviewed business entity, not an arbitrary suffix.
-	parts := subj.Parts()
-	for i, part := range slices.Backward(parts) {
-		switch part.Kind {
-		case "snmp":
-			if part.Key == "communities" {
-				return "snmp-community"
-			}
-			return "snmp"
-		case "feature", "snmp-trap", "snmp-community", "slot", "account", "interface", "binding", "line",
-			"aaa", "aaa-group", "peer", "server", "service", "ntp", "nac", "snmp-user", "clock", "logging",
-			"device", "block", "endpoint":
-			return part.Kind
-		case "vrf", "port":
-			if i == 0 {
-				return part.Kind
-			}
-		}
-	}
-	return "other"
-}
-
 func (r *assessmentRun) assessments(ctx context.Context, v *assessmentView) ([]assessmentRow, error) {
 	if len(r.current.Devices) != 1 {
 		return nil, op.ErrResult
 	}
 	d := &r.current.Devices[0]
-	ref := evidenceID(d.Source, r.Device)
+	ref := issues.EvidenceID(d.Source, r.Device)
 	checks, err := publicChecks(r.current.Checks)
 	if err != nil {
 		return nil, err
@@ -197,7 +154,7 @@ func (r *assessmentRun) assessments(ctx context.Context, v *assessmentView) ([]a
 			objects, _ := d.ObjectsFor(c.ID)
 			for _, o := range objects {
 				item := row
-				item.Scope, item.Object, item.Kind = "object", objectID(r.Environment, r.Device, o.Subject), objectKind(o.Subject)
+				item.Scope, item.Object, item.Kind = "object", issues.ObjectID(r.Environment, r.Device, o.Subject), issues.ObjectKind(o.Subject)
 				item.Status, item.Line = o.Status, o.Line
 				item.Complete = st.Complete && o.Status != report.StatusIncomplete && o.Status != report.StatusUnsupported && o.Status != report.StatusError
 				rows = append(rows, item)
@@ -207,23 +164,6 @@ func (r *assessmentRun) assessments(ctx context.Context, v *assessmentView) ([]a
 		}
 	}
 	return rows, nil
-}
-
-type gapRow struct {
-	Device      string               `json:"device_key"`
-	Rule        string               `json:"rule,omitempty"`
-	Object      string               `json:"object_key,omitempty"`
-	Code        string               `json:"reason_code"`
-	Next        string               `json:"next_step"`
-	Recoverable bool                 `json:"recoverable"`
-	Recovery    string               `json:"recovery"`
-	Dimensions  []evidence.Dimension `json:"dimensions"`
-	Evidence    string               `json:"evidence_ref,omitempty"`
-}
-
-func (v *assessmentView) gap(key, rule, obj, reason, next string) {
-	v.Gaps++
-	v.gaps = append(v.gaps, gapRow{Device: key, Rule: rule, Object: obj, Code: reason, Next: next})
 }
 
 func publicChecks(checks []report.Check) (map[string]report.Check, error) {
@@ -246,33 +186,6 @@ func describeGaps(rows []gapRow, d *report.Device, checks []report.Check) error 
 	if err != nil {
 		return err
 	}
-	facets := baseline.Facets()
-	for i := range rows {
-		row := &rows[i]
-		row.Evidence = evidenceID(d.Source, row.Device)
-		row.Recovery = "manual_review"
-		switch row.Code {
-		case "unsupported_rule":
-			row.Recovery = "platform_support_required"
-		case "evidence_incomplete", "stale_evidence":
-			row.Recovery = "new_evidence_required"
-			row.Recoverable = true
-		}
-		// Imported reports may contain free-form dimensions. Limit output to
-		// known facets. For object-level gaps identify the affected rule scope.
-		req := byName[row.Rule].Requires
-		missing := d.Coverage.Missing(req...)
-		if len(missing) == 0 {
-			missing = req
-		}
-		for _, dim := range missing {
-			if slices.Contains(facets, dim) && !slices.Contains(row.Dimensions, dim) {
-				row.Dimensions = append(row.Dimensions, dim)
-			}
-		}
-		if len(row.Dimensions) == 0 {
-			row.Dimensions = []evidence.Dimension{"configuration"}
-		}
-	}
+	issues.DescribeGaps(rows, d, byName)
 	return nil
 }

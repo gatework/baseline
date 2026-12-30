@@ -53,7 +53,7 @@ func wired(in remediate.RenderInput, p string) remediate.RenderResult {
 			target.Domain = observedDomain(in, entry)
 		}
 		if !identifier.MatchString(target.Domain) {
-			return blocked("需明确批准有线认证域")
+			return needInput("access_domain_required", "需明确批准有线认证域")
 		}
 		if !radiusBinding(in.Posture, p, target.Domain) {
 			return blocked("认证域缺少已定义、有密钥的接入 RADIUS 认证关联")

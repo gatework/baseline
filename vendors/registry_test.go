@@ -111,3 +111,18 @@ func TestDetectionIncludesFirstLine(t *testing.T) {
 		}
 	}
 }
+
+func TestConflictingDialect(t *testing.T) {
+	t.Parallel()
+	reg := vendors.New(map[string]string{"leaf": "nxos"})
+	for _, tc := range []struct {
+		vendor, platform string
+		conflict         bool
+	}{
+		{"h3c", "cisco_nxos", true}, {"leaf", "cisco_ios", true}, {"H3C", "comware", false}, {"leaf", "cisco_nxos", false}, {"unknown", "cisco_ios", false},
+	} {
+		if got := reg.ConflictingDialect(device.Device{Vendor: tc.vendor, Platform: tc.platform}); got != tc.conflict {
+			t.Errorf("%+v got %v", tc, got)
+		}
+	}
+}

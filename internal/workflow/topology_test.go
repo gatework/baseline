@@ -25,6 +25,7 @@ import (
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/policy"
 	"github.com/gatework/baseline/report"
+	"github.com/gatework/baseline/vendors"
 )
 
 // Each synthetic backup has its own digest. The fake adapter supplies the
@@ -34,6 +35,7 @@ type topologyDevice struct {
 	role           baseline.WiredRole
 	ports          []baseline.Interface
 	missing        bool
+	partial        bool
 	customize      func(*report.Source)
 	reads          atomic.Int32
 	live           atomic.Int32
@@ -49,7 +51,7 @@ func (s *topologySource) Scan(context.Context) (workflow.Scan, error) {
 	var targets []workflow.Target
 	for i, row := range s.rows {
 		d := device.Device{Mgmt: netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)}), Name: row.name}.Normalize()
-		src := report.Source{Status: backup.StatusAvailable, CapturedAt: time.Unix(1000, 0).UTC(), Origin: cache.SourceStored, Identity: cache.IdentityMatched}
+		src := report.Source{Status: backup.StatusAvailable, TimeBasis: report.TimeObservation, CapturedAt: time.Unix(1000, 0).UTC(), Origin: cache.SourceStored, Identity: cache.IdentityMatched}
 		if row.customize != nil {
 			row.customize(&src)
 		}
@@ -77,9 +79,17 @@ type topologyExtractor struct {
 	row *topologyDevice
 }
 
+func (e topologyExtractor) Facets() []evidence.Dimension {
+	return append(e.fakeExtractor.Facets(), baseline.FacetInterface)
+}
+
 func (e topologyExtractor) Extract(_ context.Context, d device.Device, doc *config.Document) (baseline.Extraction, error) {
 	p := &baseline.Posture{Device: d, Config: doc, Hostname: e.row.hostname, NAC: baseline.NAC{Wired: e.row.role}, Interfaces: slices.Clone(e.row.ports)}
-	return baseline.NewTally(d.ID, "fake", e.Facets()...).Result(p), nil
+	x := baseline.NewTally(d.ID, "fake", e.Facets()...).Result(p)
+	if e.row.partial {
+		x.Coverage = x.Coverage.With(baseline.FacetInterface, evidence.StatusPartial)
+	}
+	return x, nil
 }
 
 func TestGuardChecksFinalSelectionBeforeReading(t *testing.T) {
@@ -171,7 +181,7 @@ func TestCheckReciprocalSwitchLinks(t *testing.T) {
 	}
 	var observations map[string][]baseline.Interface
 	var mu sync.Mutex
-	r, err := workflow.New(st, st, pol, catalog, workflow.Options{Observed: func(p *baseline.Posture, _ evidence.Coverage) map[assess.RuleID][]string {
+	r, err := workflow.New(st, st, pol, catalog, workflow.Options{ObservedRules: func(p *baseline.Posture, _ evidence.Coverage, _ []assess.RuleOutcome) map[assess.RuleID][]string {
 		mu.Lock()
 		observations[p.Device.Name] = p.Interfaces
 		mu.Unlock()
@@ -258,12 +268,19 @@ func TestPeerEvidenceRequiresProvenanceAndCompatibleSamples(t *testing.T) {
 		change    func(*report.Source)
 		confirmed bool
 	}{
-		{"five minutes", func(s *report.Source) { s.CapturedAt = s.CapturedAt.Add(5 * time.Minute) }, true},
+		{"five minutes", func(s *report.Source) { s.CapturedAt = s.CapturedAt.Add(-5 * time.Minute) }, true},
 		{"older", func(s *report.Source) { s.CapturedAt = s.CapturedAt.Add(-5*time.Minute - time.Nanosecond) }, false},
+		{"cached", func(s *report.Source) { s.Cached = true }, false},
+		{"reused", func(s *report.Source) { s.Origin = cache.SourceReused }, false},
 		{"stale", func(s *report.Source) { s.Stale = true }, false},
+		{"future", func(s *report.Source) { s.CapturedAt = time.Unix(1300, 0) }, false},
+		{"legacy", func(s *report.Source) { s.TimeBasis = "" }, false},
+		{"file timestamp", func(s *report.Source) { s.TimeBasis = report.TimeFile }, false},
+		{"batch timestamp", func(s *report.Source) { s.TimeBasis = report.TimeBatch }, false},
 		{"undated", func(s *report.Source) { s.CapturedAt = time.Time{} }, false},
 		{"fallback", func(s *report.Source) { s.Origin = cache.SourceFallback }, false},
 		{"wrong device", func(s *report.Source) { s.Identity = cache.IdentityMismatch }, false},
+		{"other collection", func(s *report.Source) { s.BatchID = "other" }, false},
 		{"other snapshot", func(s *report.Source) { s.Snapshot = evidence.DigestString("prior") }, false},
 		{"other environment", func(s *report.Source) { s.Environment = "another" }, false},
 		{"failed latest attempt", func(s *report.Source) { s.Reason = "failed" }, false},
@@ -274,7 +291,7 @@ func TestPeerEvidenceRequiresProvenanceAndCompatibleSamples(t *testing.T) {
 				return []baseline.Interface{{Name: "Ethernet1/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Description: desc, DescriptionLine: 5}}
 			}
 			src := &topologySource{rows: []*topologyDevice{
-				{name: "A-SW01", role: baseline.WiredSwitch, ports: port("to A-SW02 Eth1/1")},
+				{name: "A-SW01", role: baseline.WiredSwitch, ports: port("to A-SW02 Eth1/1"), customize: func(s *report.Source) { s.BatchID = "peer" }},
 				{name: "A-SW02", role: baseline.WiredSwitch, ports: port("to A-SW01 Eth1/1"), customize: func(s *report.Source) { s.BatchID = "peer"; tc.change(s) }},
 			}}
 			cat, err := check.New()
@@ -286,7 +303,7 @@ func TestPeerEvidenceRequiresProvenanceAndCompatibleSamples(t *testing.T) {
 				t.Fatal(err)
 			}
 			var link baseline.PortLink
-			r, err := workflow.New(src, src, pol, cat, workflow.Options{Observed: func(p *baseline.Posture, _ evidence.Coverage) map[assess.RuleID][]string {
+			r, err := workflow.New(src, src, pol, cat, workflow.Options{Now: func() time.Time { return time.Unix(1001, 0) }, ObservedRules: func(p *baseline.Posture, _ evidence.Coverage, _ []assess.RuleOutcome) map[assess.RuleID][]string {
 				link = p.Interfaces[0].Link
 				return nil
 			}})
@@ -312,5 +329,139 @@ func TestPeerEvidenceRequiresProvenanceAndCompatibleSamples(t *testing.T) {
 				t.Fatalf("unrelated rule consulted peer %v", err)
 			}
 		})
+	}
+}
+
+func TestTopologyReleasesCompletedPairsDuringScan(t *testing.T) {
+	t.Parallel()
+	fleet := newOfflineFleet(130)
+	var reads, started, finished atomic.Int32
+	var firstFinished atomic.Int32
+	for i := range fleet {
+		read := fleet[i].Read
+		fleet[i].Read = func(ctx context.Context) (string, report.Source, error) { reads.Add(1); return read(ctx) }
+	}
+	r := lifecycleRunner(t, fleet, vendors.New(nil), workflow.Options{Workers: 1})
+	rep, err := r.CheckRules(t.Context(), device.Selector{}, []assess.RuleID{"iface.edge"}, batch.Events[report.Device]{
+		Started: func(device.Device) { started.Add(1) },
+		Finished: func(res batch.Result[report.Device]) {
+			if res.Value.Device.ID == fleet[0].Device.ID {
+				firstFinished.Store(reads.Load())
+			}
+			if res.State != batch.StateSucceeded || len(res.Value.PeerCollections) != 1 || res.Device.ID != res.Value.Device.ID {
+				t.Errorf("device %s missing peer or final result", res.Device.ID)
+			}
+			finished.Add(1)
+		},
+	})
+	n := int32(len(fleet))
+	if err != nil || len(rep.Devices) != len(fleet) || firstFinished.Load() < 2 || firstFinished.Load() >= n || started.Load() != n || finished.Load() != n || reads.Load() != n {
+		t.Fatalf("err %v reads %d started %d finished %d first pair ready after %d", err, reads.Load(), started.Load(), finished.Load(), firstFinished.Load())
+	}
+}
+
+func TestTopologyNeverRetriesFailedSelectedPeerAsArchive(t *testing.T) {
+	t.Parallel()
+	fleet := newOfflineFleet(2)
+	var archiveReads atomic.Int32
+	read := fleet[1].Read
+	fleet[1].Read = func(context.Context) (string, report.Source, error) { panic("failed selected read") }
+	fleet[1].ReadArchived = func(ctx context.Context) (string, report.Source, error) { archiveReads.Add(1); return read(ctx) }
+	r := lifecycleRunner(t, fleet, vendors.New(nil), workflow.Options{Workers: 1})
+	rep, err := r.CheckRules(t.Context(), device.Selector{}, []assess.RuleID{"iface.edge"}, batch.Events[report.Device]{})
+	if err != nil || archiveReads.Load() != 0 || len(rep.Devices) != 2 || len(rep.Devices[0].PeerCollections) > 0 || rep.Devices[1].Error != workflow.CodeInternal {
+		t.Fatalf("selected peer retried: %d reads, %v", archiveReads.Load(), err)
+	}
+}
+
+func TestTopologyRequiresCompleteInterfaceEvidenceOnBothEnds(t *testing.T) {
+	t.Parallel()
+	snapshot := func(s *report.Source) {
+		s.Identity = ""
+		s.Snapshot = evidence.DigestString("pinned")
+		s.BatchID = "peer"
+	}
+	for _, tc := range []struct {
+		name                      string
+		partialLocal, partialPeer bool
+	}{
+		{"complete snapshot", false, false}, {"local partial", true, false}, {"peer partial", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			port := func(desc string) []baseline.Interface {
+				return []baseline.Interface{{Name: "Ethernet1/1", Kind: baseline.InterfacePhysical, Mode: baseline.PortAccess, Description: desc, DescriptionLine: 5}}
+			}
+			src := &topologySource{rows: []*topologyDevice{
+				{name: "A-SW01", role: baseline.WiredSwitch, ports: port("to A-SW02 Eth1/1"), customize: snapshot, partial: tc.partialLocal},
+				{name: "A-SW02", role: baseline.WiredSwitch, ports: port("to A-SW01 Eth1/1"), customize: snapshot, partial: tc.partialPeer},
+			}}
+			var link baseline.PortLink
+			r := lifecycleRunner(t, src, src, workflow.Options{ObservedRules: func(p *baseline.Posture, _ evidence.Coverage, _ []assess.RuleOutcome) map[assess.RuleID][]string {
+				link = p.Interfaces[0].Link
+				return nil
+			}})
+			sel, err := device.ParseSelector("192.0.2.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.CheckRules(t.Context(), sel, []assess.RuleID{"iface.edge"}, batch.Events[report.Device]{})
+			want := baseline.LinkReciprocal
+			if tc.partialLocal || tc.partialPeer {
+				want = baseline.LinkHint
+			}
+			if err != nil || link.Kind != want || src.rows[1].live.Load() != 0 {
+				t.Fatalf("link %+v want %s, err %v", link, want, err)
+			}
+		})
+	}
+}
+
+func TestTopologyValidatesWholeFleetBeforeReading(t *testing.T) {
+	t.Parallel()
+	fleet := newOfflineFleet(66)
+	fleet[len(fleet)-1].Device.ID = fleet[0].Device.ID
+	var reads atomic.Int32
+	read := fleet[0].Read
+	fleet[0].Read = func(ctx context.Context) (string, report.Source, error) { reads.Add(1); return read(ctx) }
+	r := lifecycleRunner(t, fleet, vendors.New(nil), workflow.Options{Workers: 1})
+	_, err := r.CheckRules(t.Context(), device.Selector{}, []assess.RuleID{"iface.edge"}, batch.Events[report.Device]{})
+	if !errors.Is(err, batch.ErrInvalid) || reads.Load() != 0 {
+		t.Fatalf("duplicate identity accepted, reads=%d, err=%v", reads.Load(), err)
+	}
+}
+
+func TestTopologyCancellationDuringDeferredEvaluation(t *testing.T) {
+	t.Parallel()
+	fleet := newOfflineFleet(130)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var reads atomic.Int32
+	for i := range fleet {
+		read := fleet[i].Read
+		fleet[i].Read = func(ctx context.Context) (string, report.Source, error) { reads.Add(1); return read(ctx) }
+	}
+	r := lifecycleRunner(t, fleet, vendors.New(nil), workflow.Options{Workers: 1, ObservedRules: func(p *baseline.Posture, _ evidence.Coverage, _ []assess.RuleOutcome) map[assess.RuleID][]string {
+		if p.Device.ID == fleet[0].Device.ID {
+			cancel()
+		}
+		return nil
+	}})
+	finished := make(map[string]int)
+	rep, err := r.CheckRules(ctx, device.Selector{}, []assess.RuleID{"iface.edge"}, batch.Events[report.Device]{
+		Finished: func(res batch.Result[report.Device]) {
+			finished[res.Device.ID]++
+			if res.Device.ID != res.Value.Device.ID {
+				t.Errorf("unfinished result for %s", res.Device.ID)
+			}
+		},
+	})
+	if !errors.Is(err, context.Canceled) || len(rep.Devices) != len(fleet) || int(reads.Load()) >= len(fleet) {
+		t.Fatalf("cancel: err %v rows %d reads %d", err, len(rep.Devices), reads.Load())
+	}
+	for _, d := range rep.Devices {
+		if finished[d.Device.ID] != 1 {
+			t.Fatalf("%s finished %d times", d.Device.ID, finished[d.Device.ID])
+		}
 	}
 }

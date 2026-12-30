@@ -3,7 +3,6 @@ package check
 import (
 	"fmt"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,14 +28,8 @@ func (r endpointRule) AdditionalEvidence(policy assess.RulePolicy) []evidence.Di
 	return []evidence.Dimension{r.source}
 }
 
-// Endpoint describes a monitoring association. Empty VRF and source select
-// the default instance and the absence of an explicit or inherited source.
-type Endpoint struct {
-	Host, VRF, Source string
-	Port              int
-}
-
-var endpointName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$`)
+// Endpoint is the monitoring identity shared by checks and survey.
+type Endpoint = baseline.Endpoint
 
 // ParseEndpoints validates and normalizes endpoint expectations in policy order.
 func ParseEndpoints(items []string, ntp bool) ([]Endpoint, error) {
@@ -50,14 +43,11 @@ func ParseEndpoints(items []string, ntp bool) ([]Endpoint, error) {
 		if err != nil || !a.Is4() {
 			return nil, fmt.Errorf(errEndpointIPv4, ErrParam)
 		}
-		e := Endpoint{Host: a.String(), Port: 514}
-		if ntp {
-			e.Port = 123
-		}
+		e := EndpointOf(baseline.Server{Host: a.String()}, ntp, "")
 		seen := map[string]bool{}
 		for _, f := range fields[1:] {
 			k, v, ok := strings.Cut(f, "=")
-			if !ok || seen[k] || !endpointName.MatchString(v) {
+			if !ok || seen[k] || !baseline.ValidEndpointAttribute(v) {
 				return nil, fmt.Errorf(errEndpointAttribute, ErrParam)
 			}
 			seen[k] = true
@@ -86,30 +76,7 @@ func ParseEndpoints(items []string, ntp bool) ([]Endpoint, error) {
 
 // EndpointOf resolves protocol defaults and an inherited source.
 func EndpointOf(s baseline.Server, ntp bool, source string) Endpoint {
-	e := Endpoint{Host: s.Host, VRF: s.VRF, Port: s.Port, Source: s.Source}
-	if e.Source == "" {
-		e.Source = source
-	}
-	if e.Port == 0 {
-		if ntp {
-			e.Port = 123
-		} else {
-			e.Port = 514
-		}
-	}
-	return e
-}
-
-// String yields the stable identity used in findings and probe requests.
-func (e Endpoint) String() string {
-	s := fmt.Sprintf("%s port=%d", e.Host, e.Port)
-	if e.VRF != "" {
-		s += " vrf=" + e.VRF
-	}
-	if e.Source != "" {
-		s += " source=" + e.Source
-	}
-	return s
+	return baseline.EndpointOf(s, ntp, source)
 }
 
 func listLen(v any) int {

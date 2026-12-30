@@ -29,7 +29,7 @@ func inspectConfig(t *testing.T, config, rules string, ids ...assess.RuleID) rep
 		t.Fatal(err)
 	}
 	r, err := workflow.New(fakeSource{"sw": config}, vendors.New(nil), pol, cat, workflow.Options{
-		WiredAccess: check.WiredAccess, Observed: survey.Observed, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam,
+		WiredAccess: check.WiredAccess, ObservedRules: survey.ObservedRules, ValidateParams: check.ValidateParams, SensitiveParam: check.SensitiveParam,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -184,5 +184,22 @@ func TestPortWaiversApplyOnlyToNamedMembers(t *testing.T) {
 	ordered = inspectConfig(t, config, "waivers:\n"+all+member, "nac.ports")
 	if len(ordered.Results) != 1 || len(ordered.Open()) != 0 || ordered.Results[0].Waiver.ID != "all" {
 		t.Errorf("group waiver lost precedence: %+v", ordered.Results)
+	}
+}
+
+func TestScopedWiredAccessPreservesDeploymentPolicy(t *testing.T) {
+	t.Parallel()
+	const config = "hostname sw\ndot1x system-auth-control\ninterface GigabitEthernet1/0/1\n switchport mode access\n"
+	const rules = "    checks:\n      nac.dot1x: {params: {deployment: 'off'}}"
+	d := inspectConfig(t, config, rules, "nac.ports")
+	if len(d.Rules) != 1 || d.PortAccess == nil || d.PortAccess.Reason != "deployment_expected_off" || d.WiredDeployment == nil || d.WiredDeployment.Expectation != "off" || d.WiredDeployment.PolicyLayer != "site" {
+		t.Fatalf("deployment missing in selected check: %+v %+v", d.WiredDeployment, d.PortAccess)
+	}
+	if _, ok := d.Policy["nac.dot1x"]; ok {
+		t.Fatal("unrequested policy leaked into report")
+	}
+	d = inspectConfig(t, config, rules, "nac.dot1x")
+	if len(d.Rules) != 1 || d.PortAccess != nil || d.WiredDeployment == nil || d.WiredDeployment.Expectation != "off" {
+		t.Fatalf("deployment-only query ran port rules: %+v %+v", d.WiredDeployment, d.PortAccess)
 	}
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/check"
+	"github.com/gatework/baseline/internal/issues"
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/policy"
 	"github.com/gatework/baseline/report"
@@ -30,7 +31,7 @@ type observationSource struct {
 
 func (s observationSource) Scan(context.Context) (workflow.Scan, error) {
 	d := device.Device{ID: "sw", Name: "sw", Mgmt: netip.MustParseAddr("192.0.2.1"), Platform: "cisco_ios", Vendor: "ios"}
-	src := report.Source{
+	src := report.Source{TimeBasis: report.TimeObservation,
 		Status: backup.StatusAvailable, Origin: cache.SourceStored, Environment: "lab",
 		Snapshot: evidence.DigestString(s.text), Digest: evidence.DigestString(s.text), CapturedAt: time.Unix(s.sec, 0),
 	}
@@ -207,7 +208,7 @@ func TestAtomicFactsCoverCatalogWithoutFreeText(t *testing.T) {
 			evidence.Field{Key: "observed_count", Value: marker},
 			evidence.Field{Key: "deviation", Value: "local_fallback"},
 		)
-		fact := measurement(f)
+		fact := issues.Measurement(f)
 		if fact == nil || fact.Property == "" || fact.Expected == "" || fact.Observed == "" ||
 			strings.Contains(fact.Property+fact.Observed+fact.Expected, marker) {
 			t.Errorf("%s has an incomplete or unsafe fact", id)
@@ -219,18 +220,18 @@ func TestAtomicFactMeasurements(t *testing.T) {
 	t.Parallel()
 	const config = "line vty 0 4\n exec-timeout 20 0\n transport input ssh\n"
 	rep, _ := inspectIOS(t, config, 10, "line.idle_timeout", "ntp.servers", "ntp.source", "clock.timezone")
-	want := map[assess.RuleID]ruleFact{
-		"line.idle_timeout": {"max_idle_seconds", "900", "1200"},
-		"ntp.servers":       {"minimum_endpoints", "1", "0"},
-		"ntp.source":        {"source_interface", "configured_as_required", "missing"},
-		"clock.timezone":    {"utc_offset", "+08:00", "missing"},
+	want := map[assess.RuleID]issues.Fact{
+		"line.idle_timeout": {Property: "max_idle_seconds", Expected: "900", Observed: "1200"},
+		"ntp.servers":       {Property: "minimum_endpoints", Expected: "1", Observed: "0"},
+		"ntp.source":        {Property: "source_interface", Expected: "configured_as_required", Observed: "missing"},
+		"clock.timezone":    {Property: "utc_offset", Expected: "+08:00", Observed: "missing"},
 	}
 	for _, res := range rep.Devices[0].Results {
 		f := res.Finding
-		if f.Rule == "ntp.servers" && fieldValue(f, "problem") != "too_few" {
+		if f.Rule == "ntp.servers" && !slices.Contains(f.Fields, evidence.Field{Key: "problem", Value: "too_few"}) {
 			continue
 		}
-		x := measurement(f)
+		x := issues.Measurement(f)
 		if x == nil || *x != want[f.Rule] {
 			t.Errorf("%s: got %+v want %+v", f.Rule, x, want[f.Rule])
 		}
@@ -248,9 +249,14 @@ func TestAtomicGroupPrefersOpenEvidence(t *testing.T) {
 	d := &rep.Devices[0]
 	for i := range d.Results {
 		d.Results[i].Waiver = &report.Waiver{ID: "lab"}
-		groups := groupedFindings(d.Results)
-		if len(groups) != 1 || !groups[0].open || groups[0].count != 1 || len(groups[0].refs) != 1 || groups[0].refs[0].Line != 3-i {
-			t.Fatalf("waiver %d: expected a single open declaration with its own source", i)
+		r := assessmentRun{current: rep, Environment: "lab"}
+		v, err := r.project(t.Context(), "diagnose")
+		if err != nil || len(v.detail) != 1 || v.Open != 1 || v.Waived != 0 {
+			t.Fatalf("waiver %d: expected one open issue, got %+v, %v", i, v, err)
+		}
+		detail := v.detail[0]
+		if detail.Fact == nil || detail.Fact.Observed != "1" || !slices.Equal(detail.Lines, []int{3 - i}) {
+			t.Fatalf("waiver %d: expected only open evidence, got %+v", i, detail)
 		}
 		d.Results[i].Waiver = nil
 	}
@@ -266,7 +272,7 @@ func TestAtomicDiagnosisObjectKinds(t *testing.T) {
 		"snmp:communities": "snmp-community", "snmp-trap:servers": "snmp-trap",
 		"unreviewed:arbitrary": "other",
 	} {
-		if got := objectKind(key); got != kind {
+		if got := issues.ObjectKind(key); got != kind {
 			t.Errorf("kind of %q: got %q want %q", key, got, kind)
 		}
 	}

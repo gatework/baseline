@@ -43,7 +43,7 @@ layers:
 
   # Document approved exceptions with an identifying layer and a narrow scope.
   - name: lab-printer-ports
-    scope: ["LAB1-10-SW01"]
+    scope: ["hostname=LAB1-10-SW01"]
     checks:
       nac.ports: {params: {exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]}}
 

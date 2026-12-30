@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/gatework/baseline/internal/cli"
 	"github.com/gatework/netops/v2/bootstrap"
 	ncli "github.com/gatework/netops/v2/cli"
+	"github.com/gatework/netops/v2/evidence"
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/store/artifact"
 	"github.com/gatework/netops/v2/term"
@@ -27,6 +29,7 @@ import (
 type invocation struct {
 	scope
 	publication                   cli.ExportPublication
+	published                     bool
 	files                         *artifact.Workspace
 	id, format, out, policyDigest string
 	flags, operands               []string
@@ -39,10 +42,24 @@ func (c *invocation) prepare(ctx context.Context, args fields) error {
 	if err := c.reportOptions(args); err != nil {
 		return err
 	}
+	if c.id == "status" && args["group_ref"] != nil {
+		ref, _ := args["group_ref"].(string)
+		if !evidence.Digest(ref).Valid() {
+			return op.ErrArguments
+		}
+		c.flags = append(c.flags, "--group-ref="+ref)
+		delete(args, "group_ref")
+	}
+	if err := c.findingScope(ctx, args); err != nil {
+		return err
+	}
 	if err := c.inputs(ctx, args); err != nil {
 		return err
 	}
-	if strings.HasPrefix(c.id, "survey") {
+	if err := c.standardOptions(args); err != nil {
+		return err
+	}
+	if surveyOptions(c.id) {
 		if value, ok := args["quorum"]; ok {
 			n, err := strconv.ParseFloat(fmt.Sprint(value), 64)
 			if err != nil || !(n > 0 && n <= 1) || math.IsNaN(n) {
@@ -66,6 +83,32 @@ func (c *invocation) prepare(ctx context.Context, args fields) error {
 		return err
 	}
 	return c.exports(args)
+}
+
+func (c *invocation) standardOptions(args fields) error {
+	if c.id == "standard.save" {
+		args["confirm"] = args["confirmed_preview_sha256"]
+		delete(args, "confirmed_preview_sha256")
+	}
+	if c.id == "standard.preview" || c.id == "standard.save" {
+		raw, params := args["params"]
+		_, ref := args["recommendation"]
+		if params == ref {
+			return errors.New("choose parameters or a recommendation")
+		}
+		if params {
+			m, ok := raw.(map[string]any)
+			if !ok || len(m) == 0 {
+				return errors.New("expected a parameter object")
+			}
+			body, err := json.Marshal(m)
+			if err != nil {
+				return err
+			}
+			args["params"] = string(body)
+		}
+	}
+	return nil
 }
 
 func (c *invocation) selectEnvironment(ctx context.Context, args fields) error {
@@ -92,7 +135,8 @@ func (c *invocation) selectEnvironment(ctx context.Context, args fields) error {
 			return err
 		}
 	}
-	c.files = artifact.New(filepath.Join(layout.EnvironmentDir(name), "artifacts"), "baseline", artifact.Options{PreserveTimes: true})
+	c.artifacts = filepath.Join(layout.EnvironmentDir(name), "artifacts")
+	c.files = artifact.New(c.artifacts, "baseline", artifact.Options{PreserveTimes: true})
 	c.environment = name
 	if request == "" {
 		c.flags = append(c.flags, "--environment="+name)
@@ -101,7 +145,7 @@ func (c *invocation) selectEnvironment(ctx context.Context, args fields) error {
 }
 
 func (c *invocation) usesArtifacts(args fields) bool {
-	return args["file"] != nil || args["policy"] != nil || args["report"] != nil || args["targets"] != nil || args["export"] != nil || strings.HasSuffix(c.id, ".export") || c.id == "survey.draft"
+	return args["report_ref"] != nil || args["file"] != nil || args["policy"] != nil || args["report"] != nil || args["targets"] != nil || args["export"] != nil || strings.HasSuffix(c.id, ".export") || c.id == "survey.draft"
 }
 
 func (c *invocation) reportOptions(args fields) error {

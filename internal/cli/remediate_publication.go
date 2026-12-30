@@ -22,7 +22,7 @@ func validateResume(cmd *cobra.Command, digest string) error {
 	if !evidence.Digest(digest).Valid() {
 		return usageError("--resume 需要完整的计划摘要")
 	}
-	for name := range strings.FieldsSeq("report targets topic check select exclude live snapshot inventory env-file parallel policy") {
+	for name := range strings.FieldsSeq("report from finding-id scope-sha256 targets topic check select exclude live snapshot inventory env-file parallel policy") {
 		if cmd.Flags().Changed(name) {
 			return usageError("--resume 不能同时使用 --%s", name)
 		}
@@ -42,7 +42,7 @@ func (a *app) planPublisher(ctx context.Context) (repairfile.Publisher, error) {
 	}
 	// Remote callers may plan, but only an identified local publisher can
 	// create the record used to resume a private publication.
-	if a.env.OperatorEnvironment == "" && operator.ManagedActor(ctx) == "" {
+	if a.localStandards() && operator.ManagedActor(ctx) == "" {
 		u, err := user.Current()
 		if err != nil {
 			return p, err

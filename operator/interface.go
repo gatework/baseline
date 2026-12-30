@@ -80,3 +80,42 @@ func inspectPort(ctx context.Context, req replay.Request, port string, facets ..
 	}
 	return portInspection{configurationInspection: cfg, port: match}, "", nil
 }
+
+// ResolvePort resolves only ObjectKey on a previously authorized, pinned
+// configuration. The returned local join key must never be sent to the client.
+// Check all aliases even after an exact object match. The runtime provider
+// indexes normalized names, so two declarations can still be ambiguous.
+func (o InterfaceObservation) ResolvePort(ctx context.Context, req replay.Request) (string, string, error) {
+	if !evidence.Digest(o.ObjectKey).Valid() {
+		return "", "", op.ErrArguments
+	}
+	cfg, gap, err := inspectConfiguration(ctx, req, baseline.FacetInterface)
+	if gap != "" || err != nil {
+		return "", gap, err
+	}
+	ports := cfg.posture.Interfaces
+	names := profiles.Interfaces()
+	for i := range ports {
+		if err := ctx.Err(); err != nil {
+			return "", "", err
+		}
+		p := &ports[i]
+		if interfaceObject(&req, p.Name) != o.ObjectKey {
+			continue
+		}
+		if p.Kind != baseline.InterfacePhysical || !iface.Safe(p.Name) || len(p.Name) > 64 {
+			return "", "unsupported_interface_kind", nil
+		}
+		key := names.Key(p.Name)
+		index := map[string]*baseline.Interface{key: nil}
+		indexInterfaces(index, ports)
+		if index[key] != p {
+			return "", "ambiguous_interface", nil
+		}
+		if err := ctx.Err(); err != nil {
+			return "", "", err
+		}
+		return p.Name, "", nil
+	}
+	return "", "interface_not_found", nil
+}

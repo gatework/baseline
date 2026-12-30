@@ -112,9 +112,9 @@ func (a *app) explainCmd() *cobra.Command {
 				return writeResult(cmd, ruleExplanation{bootstrap.DescribeCheck(m), e})
 			}
 			w := bufio.NewWriter(cmd.OutOrStdout())
-			fmt.Fprintf(w, textCheckMeta, m.ID, sanitize(m.Title), m.Severity, m.Category, dimensions(m.Requires))
-			for _, p := range m.Params {
-				fmt.Fprintf(w, textParam, p.Name(), p.Kind())
+			renderDeclaration(w, bootstrap.DescribeCheck(m).Check)
+			if a.trialDigest.Valid() {
+				fmt.Fprintf(w, textControl, "候选策略试算 SHA256", a.trialDigest)
 			}
 			if e != nil {
 				params, err := json.Marshal(e.Params)
