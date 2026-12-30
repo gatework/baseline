@@ -99,7 +99,7 @@ func operations(s scope) []op.Operation {
 		configure(s, &items[i])
 	}
 	items = append(items, replay.Operations(items, "baseline", s.environment, s.bound)...)
-	items = append(items, modelOperation(s, baselineModel))
+	items = withPatrol(s, append(items, modelOperation(s, baselineModel)))
 	for i := range items {
 		items[i] = items[i].WithResultVersions(1)
 	}

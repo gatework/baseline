@@ -8,6 +8,8 @@ import (
 	"io"
 	"time"
 
+	"github.com/gatework/netops/v2/patrol"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -111,6 +113,9 @@ func Run(ctx context.Context, args []string, env Env) (exitCode int) {
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
 	cmd, err := ncli.Execute(ctx, root)
+	if code, ok := patrol.ExitCode(err); ok {
+		return code
+	}
 	err = ClassifyError(err)
 	ncli.ConfigureFailure(output, cmd, args, err)
 	switch {
@@ -162,6 +167,13 @@ func ClassifyError(err error) error {
 }
 
 func (a *app) validateFlags(cmd *cobra.Command, _ []string) error {
+	if cmd.Name() == "patrol" {
+		for _, name := range []string{"settings", "no-settings", "env-file", "snapshot", "policy", "select", "parallel", "live"} {
+			if cmd.Flags().Changed(name) {
+				return usageError("patrol 不支持 --%s", name)
+			}
+		}
+	}
 	collect, _ := cmd.Flags().GetBool("collect")
 	if bound := a.env.OperatorEnvironment; bound != "" {
 		if a.read.Environment != "" && a.read.Environment != bound {
@@ -212,11 +224,11 @@ func (a *app) root() *cobra.Command {
 	f.BoolVar(&a.json, "json", false, flagJSON)
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("snapshot", "live")
-	root.AddCommand(a.settingsCommand())
+	root.AddCommand(a.settingsCommand(), patrol.Command("baseline", ReadPatrol, a.runtimeEnv()))
 	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	(ncli.Workflows{
 		Query:    []string{"checks", "coverage", "explain", "capabilities"},
-		Inspect:  []string{"check", "survey", "report"},
+		Inspect:  []string{"patrol", "check", "survey", "report"},
 		Collect:  []string{"collect"},
 		Evidence: []string{"cache", "snapshot"},
 		Change:   []string{"change", "recheck"},
