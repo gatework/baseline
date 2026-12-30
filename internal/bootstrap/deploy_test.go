@@ -23,6 +23,7 @@ import (
 	"github.com/gatework/baseline/internal/deploy"
 	"github.com/gatework/baseline/internal/repairvendor"
 	"github.com/gatework/baseline/remediate"
+	"github.com/gatework/baseline/report"
 )
 
 // Exercise the ordinary plan builder, policy evaluator, native terminal,
@@ -50,6 +51,7 @@ func TestRemediationNativeComware(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh.Devices[0].Source.Origin, fresh.Devices[0].Source.Identity = cache.SourceCollected, cache.IdentityMatched
+	fresh.Devices[0].Source.TimeBasis = report.TimeObservation
 	fresh.Devices[0].Source.CapturedAt = time.Now().UTC()
 	// Exercise the full wire dialogue with a synthetic session. No real
 	// hardware qualification is added to the release registry.

@@ -13,19 +13,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gatework/baseline/internal/issues"
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	op "github.com/gatework/netops/v2/operator"
+	"github.com/gatework/netops/v2/patrol"
 	"github.com/gatework/netops/v2/store/backup"
 )
 
 func TestAtomicCatalog(t *testing.T) {
 	t.Parallel()
 	for _, catalog := range [][]op.Operation{AtomicOperations(), AtomicOperationsForEnvironment("lab", t.TempDir())} {
-		if len(catalog) != 13 {
+		if len(catalog) != 19 {
 			t.Fatalf("tools %d", len(catalog))
 		}
 		reg, err := op.NewRegistry(catalog)
@@ -60,18 +62,24 @@ func TestAtomicCatalog(t *testing.T) {
 
 func TestAtomicBatchAndContinuation(t *testing.T) {
 	req := configRequest(t, "backup/LAB1-10-SW01-192.0.2.11.txt")
+	req.Member.Device.Name = "switch"
+	req.Member.Receipt.Device = req.Member.Device
 	req.Member.Receipt.Identity = cache.IdentityMatched
 	req.Member.Receipt.Dimensions[0].Identity = cache.IdentityMatched
 	req.Member.Receipt.Dimensions[0].Commands[0].Identity = cache.IdentityMatched
 	req.Member.Capture.Outputs[0].Identity = cache.IdentityMatched
 	req.Member.Receipt.Dimensions[0].Commands[0].CollectionID = "synthetic-session"
 	req.Member.Capture.Outputs[0].CollectionID = "synthetic-session"
+	at := time.Now().UTC().Add(-time.Minute)
+	req.Member.Capture.Outputs[0].RecordedAt = at
+	req.Member.Receipt.Dimensions[0].ObservedAt = at
+	req.Member.Receipt.Dimensions[0].Commands[0].ObservedAt = at
 	saveConfig(t, &req)
 	dir := filepath.Join(os.Getenv("GATEWORK_CONFIG_HOME"), "environments")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for file, text := range map[string]string{"lab.yml": "inventory: devices.yml\n", "devices.yml": "devices:\n - {id: switch, name: switch, mgmt: 192.0.2.11, platform: h3c}\n"} {
+	for file, text := range map[string]string{"lab.yml": "inventory: devices.yml\n", "devices.yml": "devices:\n - {id: switch, name: switch, mgmt: 192.0.2.11, platform: h3c, labels: {account: fixture-account}}\n"} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -101,6 +109,7 @@ func TestAtomicBatchAndContinuation(t *testing.T) {
 	if !ok || len(p.Rows) != 1 || p.Next != 1 || p.Summary.Open == 0 {
 		t.Fatalf("unexpected projection: %v", doc)
 	}
+	checkPatrolDrill(t, reg, req.Path, req.Ref.ID, req.DeviceKey)
 	next := maps.Clone(args)
 	next["offset"], next["revision"] = p.Next, p.Revision
 	if _, err := reg.Call(t.Context(), "baseline.findings", next, nil); err != nil {
@@ -138,7 +147,7 @@ func TestAtomicBatchAndContinuation(t *testing.T) {
 func TestAtomicRankingProjection(t *testing.T) {
 	t.Parallel()
 	const private = "private-configuration-marker"
-	src := report.Source{Origin: cache.SourceStored, Snapshot: evidence.DigestString("s"), Status: backup.StatusAvailable, Digest: evidence.DigestString("config"), CapturedAt: time.Unix(42, 0), File: private}
+	src := report.Source{TimeBasis: report.TimeObservation, Origin: cache.SourceStored, Snapshot: evidence.DigestString("s"), Status: backup.StatusAvailable, Digest: evidence.DigestString("config"), CapturedAt: time.Unix(42, 0), File: private}
 	d := report.Device{Device: device.Device{ID: private}, Source: src}
 	r := assessmentRun{Environment: "lab"}
 	for i, id := range []assess.RuleID{"clock.timezone", "service.telnet", private} {
@@ -205,16 +214,16 @@ func TestAtomicBudgetAndRevision(t *testing.T) {
 func TestAtomicMeasurementsOnlyAcceptCanonicalData(t *testing.T) {
 	t.Parallel()
 	f := assess.Finding{Rule: "clock.timezone", Actual: "+07:00", Expected: "+08:00"}
-	got := measurement(f)
+	got := issues.Measurement(f)
 	if got == nil || got.Expected != f.Expected || got.Observed != f.Actual {
 		t.Fatal(got)
 	}
 	f.Actual = "private raw line"
-	if got := measurement(f); got != nil {
+	if got := issues.Measurement(f); got != nil {
 		t.Fatal("raw measurement admitted")
 	}
 	f.Rule = "custom.service"
-	if got := measurement(f); got != nil {
+	if got := issues.Measurement(f); got != nil {
 		t.Fatal("unreviewed rule")
 	}
 }
@@ -228,4 +237,64 @@ func TestRecheckSummaryUsesOnlyReceipts(t *testing.T) {
 	if got := receiptSummary(rows); got != (totals{Devices: 1, Open: 1, Waived: 1, Gaps: 2}) {
 		t.Fatalf("summary includes unrelated devices or outcomes: %+v", got)
 	}
+}
+
+func TestReportLinksDistinguishRecordedFromVerified(t *testing.T) {
+	t.Parallel()
+	d := report.Device{Source: report.Source{TimeBasis: report.TimeObservation, Origin: cache.SourceStored, Snapshot: evidence.DigestString("s"), Status: backup.StatusAvailable, Digest: evidence.DigestString("c"), CapturedAt: time.Unix(42, 0)}}
+	r := assessmentRun{Report: "audit", current: report.Report{Devices: []report.Device{d}}, at: time.Unix(43, 0)}
+	if link := r.refs()[0]; !link.ReportOnly || link.Verified || link.TimeBasis != report.TimeObservation {
+		t.Fatal(link)
+	}
+	r.Report = ""
+	r.Snapshot = string(d.Source.Snapshot)
+	if link := r.refs()[0]; link.ReportOnly || !link.Verified {
+		t.Fatal(link)
+	}
+}
+
+func TestMissingPrimaryReasonIsRuleSpecific(t *testing.T) {
+	t.Parallel()
+	for _, fn := range []string{"shared", "authentication", "authorization", "accounting"} {
+		part := report.Deviation{Deviation: "function=" + fn}
+		if got := issues.ReasonCode("aaa.server_rank", part); got != "primary_missing" {
+			t.Fatalf("%s: %s", fn, got)
+		}
+		if got := issues.ReasonCode("aaa.login_fallback", part); got == "primary_missing" {
+			t.Fatalf("rank reason leaked: %s", fn)
+		}
+	}
+}
+
+func checkPatrolDrill(t *testing.T, reg *op.Registry, path, batch, key string) {
+	t.Helper()
+	r, err := ReadPatrol(t.Context(), patrol.Query{Environment: "lab", Path: path, After: batch, Now: time.Now(), Assistant: true})
+	if err != nil || r.After != batch {
+		t.Fatalf("patrol assessment %v gaps %v", err, r.Gaps)
+	}
+	for _, i := range r.Items {
+		if i.PatrolRef == "" {
+			continue
+		}
+		if i.Subject != i.ObjectKey || i.DeviceKey != key {
+			t.Fatal("unmasked or mismatched object")
+		}
+		input := fields{"device_key": key, "rule": i.Rule, "collection_id": batch, "patrol_ref": i.PatrolRef}
+		doc, err := reg.Call(t.Context(), i.Next, input, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", i.Rule, err)
+		}
+		p, ok := doc["result"].(page[riskRow])
+		if !ok || len(p.Rows) == 0 || p.Rows[0].Object != i.ObjectKey {
+			t.Fatalf("drill %s did not reach patrol object: %v", i.Rule, doc)
+		}
+		input["patrol_ref"] = strings.Repeat("b", 64)
+		doc, err = reg.Call(t.Context(), i.Next, input, nil)
+		p, ok = doc["result"].(page[riskRow])
+		if err != nil || !ok || p.Total != 0 || doc["status"] != "partial" {
+			t.Fatalf("unmatched patrol: %v %v", err, doc)
+		}
+		return
+	}
+	t.Fatalf("no actionable fail among %v, gaps %v", r.CheckCounts, r.Gaps)
 }

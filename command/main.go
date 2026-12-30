@@ -29,6 +29,5 @@ func run(ctx context.Context, args []string) int {
 
 // Commands exposes a fresh tree for offline discovery without starting the application.
 func Commands() *cobra.Command {
-	root := cli.OperatorCommands()
-	return root
+	return cli.NativeCommands()
 }

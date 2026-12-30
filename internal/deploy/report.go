@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"github.com/gatework/netops/v2/apply"
 	"github.com/gatework/netops/v2/evidence"
@@ -18,6 +19,8 @@ import (
 
 // Report preserves netops wave and per-device receipts, plus native stage acknowledgements.
 type Report struct {
+	RecordedAt time.Time                 `json:"recorded_at,omitzero"`
+	Source     *ManualSource             `json:"publication_origin,omitempty"`
 	Ticket     string                    `json:"ticket,omitempty"`
 	Actor      string                    `json:"actor,omitempty"`
 	Actions    map[remediate.Status]int  `json:"action_counts"`
@@ -121,7 +124,11 @@ func deviceReceiptPath(root, id, device string) string {
 }
 
 func finishReport(ctx context.Context, path string, r Report, runErr error, write func(ctx context.Context, path string, value any) (store.Receipt, error)) (Report, error) {
+	r.RecordedAt = time.Now().UTC()
 	r.Status = "complete"
+	if r.Operation == ManualRegistration {
+		r.Status = Registered
+	}
 	if runErr != nil {
 		r.Status, r.Failure = "incomplete", failure.Primary(runErr)
 	}

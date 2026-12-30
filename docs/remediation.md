@@ -6,6 +6,17 @@
 
 **当前发布候选的自动写入清单为空。** 六种配置方言均可参与巡检。原生命令经过语法与证据校验后可供人工审阅，显示 `manual / write_not_qualified`。无法确认命令或必要证据时显示 `blocked`。库存别名、能识别配置和支持回读均不能授予写入权限。放行条件和实验记录要求见[投产验收记录](acceptance.md)。
 
+## 先看一条偏差会影响谁
+
+先从已保存的正式报告选择问题。以下命令全程离线。预览接受在整份报告中唯一的 12–64 位十六进制问题 ID，自动还原完整 ID。出现重名时须输入更长的前缀。
+
+```sh
+baseline issues list --environment lab --from morning
+baseline issues repair-preview "$FINDING" --environment lab --from morning
+```
+
+`independent` 可以单项审阅，`coupled` 要逐项核对并明确选择关联问题。签发仍须使用全部选中问题的完整 ID。若 `source_partial=true`，整份报告仍不完整。多设备报告中，证据完整的设备可只读预览，返回码为 1，且不给出签发范围摘要。所选设备自身缺证、关联规则缺失或身份无法核验时仍会阻断。要签发，请固定原快照与正式策略，保留所有相关规则，为目标设备另存一份完整报告，重新预览并核对范围。不要将原报告改写成完整状态。
+
 ## 生成与审阅
 
 若生成计划后保护证据、建索引或导出中断，用原用户在同一环境运行 `baseline change --plan --resume "$DIGEST" --output "$OUT" --json`。没有导出目标时省略 `--output`。使用完整计划摘要，检查返回的 `publication` 各步骤。此操作仅在本机恢复原计划的发布步骤，不能修改输入、替换计划、重放设备执行或补签审批。
@@ -19,9 +30,24 @@ baseline change --show work/ntp --environment lab --export work/scripts
 
 计划按完整摘要保存在本机私有数据目录。可用 `--output DIR`（`-o`）另存审阅副本。`--export` 将脚本写入新目录。每台有待处理事项的设备都有一份 `review.txt`。有原生命令的阶段另存为独立的 `.cli` 文件，先进入说明中的配置视图，完成本阶段验证，再执行下一份。计划正文和 JSON 输出保留原始规则 ID、资源和回退条件。状态 `ready` 表示已达到生成和排期条件，`manual` 表示可审阅原生脚本，`blocked` 的原因说明待补采、待确认或待适配的内容。
 
-若计划只有人工阶段，已确认的 `change --apply` 仅登记执行 ID，不打开设备会话，状态为 `incomplete`，退出码为 1。人工执行后，用 `change --verify <attempt>` 回读该次执行的设备和业务证据。混合计划只排期 `ready` 动作，未完成的人工项和阻塞项会令整次执行保持未完成。即便某个动作已经通过也要查看同设备的其他动作。
+## 登记纯人工整改
 
-计划 schema 3 在实机验收记录摘要之外，绑定观测时间、证据来源、身份回执和快照 ID。执行时再次按当前放行清单核验。历史 schema 1、2 计划可供审阅，已有执行记录可只读复验，重新下发需生成新计划。试算报告仅供历史审阅。审批前应由第二位运维人员核实变更单、设备范围、冗余组、失联应急入口和回退条件。`--confirm` 校验所审阅的计划摘要，双人审批由外部流程实施。
+计划中所有动作均为 `manual` 且已有可复验阶段时，原签发用户在本机完成审阅与外部审批，再登记工单。请使用审阅时的完整摘要与实际获批的工单号。登记会核对本机签发记录、环境、清单身份及 SSH 端口，只写本地回执，不连接设备。空计划、自动或混合动作、阻塞项、未绑定凭据和未确定的目标均不能登记。
+
+```sh
+baseline change --register-manual "$REVIEWED_DIGEST" --confirm "$REVIEWED_DIGEST" \
+  --ticket "$APPROVED_TICKET" --environment lab --offline --json > registered.json
+execution=$(jq -er '.result | select(.status == "registered") | .execution_id' registered.json)
+baseline change --show "$execution" --environment lab
+```
+
+退出码 0 和 `result.status=registered` 表示已登记，仍待人工执行和独立复验。保存原登记 ID。人工整改完成并获准在线核验后，运行 `baseline change --verify "$execution" --environment lab`。新回执的 `source_execution_id` 指向原登记 ID。复验时核对配置、业务探测和持久化结果。不要用复验回执替代原登记 ID 发起下一次复验。
+
+原有 `change --apply` 保留历史行为。纯人工计划经确认后产生 `incomplete` 记录，退出码为 1，已有记录仍可按原 ID 复验。混合计划只排期 `ready` 动作，未完成的人工项和阻塞项会令整次执行保持未完成。即便某个动作已经通过也要查看同设备的其他动作。
+
+计划 schema 5 为逐项整改绑定原报告摘要、所选问题及动作，同时保留实机验收记录摘要、观测时间、时间依据 `source_time_basis`、证据来源、身份回执和快照 ID。执行时再次按当前放行清单核验。历史 schema 1、2、3、4 计划可供审阅，已有执行记录可只读复验，登记或下发需生成新计划。试算报告仅供历史审阅。审批前应由第二位运维人员核实变更单、设备范围、冗余组、失联应急入口和回退条件。`--confirm` 校验所审阅的计划摘要，双人审批由外部流程实施。
+
+## 补充获批目标
 
 通过 `--targets targets.json` 指定备份之外的运维决策。第一层键为清单中的准确设备 ID，第二层为检查项。以下示例确认站点时间源，并为某一条团体声明指定已经批准的监控源、ACL 和凭据版本。
 
@@ -63,7 +89,7 @@ baseline change --show work/ntp --environment lab --export work/scripts
 
 ## 执行、复验与恢复
 
-每次调用选择一个操作。`--show` 接受计划摘要、导出目录或执行 ID，`--apply` 接受保存在当前环境的完整计划摘要，`--verify` 接受原下发产生的执行 ID。
+每次调用选择一个操作。`--show` 接受计划摘要、导出目录或执行 ID，`--apply` 接受保存在当前环境的完整计划摘要，`--verify` 接受原下发或人工登记产生的执行 ID。
 
 ```sh
 baseline change --apply "$REVIEWED_DIGEST" --confirm "$REVIEWED_DIGEST" --ticket "$APPROVED_TICKET" \
@@ -96,6 +122,15 @@ baseline change --verify "$execution" --environment lab --inventory devices.yml 
 
 ## 人工整改后的配置复验
 
+单项配置复验通过后，查看 `verification.runtime_review`。快照只支持配置复验。需要联查时，明确提供同一设备的配置采集批次与独立的 SWTele 运行批次。
+
+```sh
+baseline issues recheck "$FINDING" --environment lab --from morning \
+  --collection-id "$CONFIG_BATCH" --runtime-id "$RUNTIME_BATCH"
+```
+
+`ready` 表示两份证据可配对，本机终端会给出离线联查命令。执行联查仍需用户选择。`needs_evidence` 提示需补充的输入，`blocked` 给出证据限制，`manual` 说明需人工核实的业务事实。联查提示不改变本次配置复验结论及退出码。单项回执始终保留 `service_recovery=not_verified`，业务验收需单独记录。
+
 基于原报告中的未结问题，用相同策略和较新的备份逐对象复查。即使该平台尚无修复脚本，也可以运行以下命令。
 
 ```sh
@@ -105,7 +140,7 @@ baseline recheck --report before.json \
 
 在线复验可将 `--environment lab --snapshot "$AFTER_SNAPSHOT"` 换为 `--collect --inventory inventory.yml`，用原报告范围与授权清单的交集采集运行配置。每条回执记录设备、规则、对象及前后备份摘要。端口聚合问题拆成逐接口回执。`config_resolved` 表示配置复验通过，`still_open` 表示偏离仍在，`waived` 表示当前违规已获豁免。策略改变返回 `policy_changed`。对象清单完整但原对象已消失时返回 `object_missing`。对象还在但已不适用时返回 `not_applicable`。备份缺失、维度不完整或无法确认原对象时返回 `insufficient_evidence`。自动销项要求原设备、管理地址、环境、视图、策略和对象仍可对齐，且本次模型与回读摘要匹配。前后必须有观测时间，后者须更晚。须有通过验证的独立配置快照，或设备身份匹配的新采集。刷新失败、复用、回退、同时间或同一快照均不能用于销项。同一对象有多项偏离时，按问题和端点分别销项。旧报告无法区分成员时，用 prior_count、open_count 和 waived_count 显示原始、当前未结和已豁免数量。已退役规则返回 policy_changed，并注明 rule_retired，其余规则继续复验。选择器没有匹配设备时报错，选中设备但没有待办时返回空列表，退出码为 0。业务探测及持久化结果见执行计划回执。
 
-同一份可信备份能说明偏离仍在，无法证明问题已解决。任一侧设备身份明确冲突、任一观测时间在未来、当前解析模型与设备或备份摘要不符时，不能确认当前违规或豁免。检查回执的 `insufficient_evidence` 及 `identity_unverified`、`future_evidence`、`source_model_mismatch`，先核对设备、时钟和备份来源。
+同一份可信备份能说明偏离仍在，无法证明问题已解决。销项要求两侧均有可核验的逐设备时间。遇到 `observation_time_unverified` 时按[证据资格与兼容性](evidence.md)复查原件。任一侧设备身份明确冲突、任一观测时间在未来、当前解析模型与设备或备份摘要不符时，不能确认当前违规或豁免。检查回执的 `insufficient_evidence` 及 `identity_unverified`、`future_evidence`、`source_model_mismatch`，先核对设备、时钟和备份来源。
 
 原报告支持单文件 JSON 或分片报告目录。若关联 CLI 或 MCP 复验回执超过输出上限，`limit_exceeded` 的 `narrow_check_or_use_local_bundle` 提示可按 `--check` 或 `check` 缩小范围。完整结果可用独立 CLI 的 `baseline recheck --offline --report "$REPORT" --snapshot "$SNAPSHOT" --json --bundle "$NEW_DIR"` 保存，再用 `--receipts` 分页，见[分片复验说明](atomic-review.md)。
 

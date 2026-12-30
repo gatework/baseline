@@ -29,6 +29,7 @@ declared:
   - ./internal/workflow
   - ./internal/bootstrap
   - ./internal/cli
+  - ./internal/issues
   - ./cmd/baseline
 
 rules:
@@ -38,7 +39,7 @@ rules:
            github.com/gatework/netops/v2/inventory/..., github.com/gatework/netops/v2/bootstrap/...]
 
   - name: domain packages do no I/O
-    packages: [., ./remediate/..., ./internal/repairvendor/..., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/..., ./internal/token/...,
+    packages: [., ./internal/issues/..., ./remediate/..., ./internal/repairvendor/..., ./check/..., ./policy/..., ./survey/..., ./report/..., ./vendors/..., ./internal/token/...,
                ./internal/tz/..., ./internal/mgmt/..., ./internal/inventory/..., ./internal/workflow/...]
     deny: [os, os/exec, io/fs, net, net/http/..., database/sql/..., path/filepath, syscall]
 
@@ -69,6 +70,10 @@ rules:
   - name: report uses the vendor-neutral model only
     packages: [./report/...]
     only_local: [.]
+
+  - name: issue projections share the formal report and remediation definitions
+    packages: [./internal/issues/...]
+    only_local: [., ./report, ./remediate, ./internal/tz]
 
   - name: Excel export reads the report only
     packages: [./internal/workbook/...]

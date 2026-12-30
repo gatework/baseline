@@ -46,6 +46,7 @@ func (b *groupBuilder) collect(r report.Result) {
 		kind = "snmp_migration"
 	}
 	status, reason := b.disposition(r, c, lines, sub.Key())
+	bindings := bindingsFor(b.device, r)
 	add := func(port *baseline.PortDecision) {
 		key := groupKey{kind: kind, subject: sub.String()}
 		portLines := lines
@@ -68,6 +69,7 @@ func (b *groupBuilder) collect(r report.Result) {
 		g.open = g.open || r.Open()
 		g.waived = g.waived || !r.Open()
 		a := &g.action
+		bindFindings(a, bindings, port)
 		a.Rules = append(a.Rules, f.Rule)
 		a.Requires = append(a.Requires, c.Requires...)
 		a.Lines = append(a.Lines, portLines...)
@@ -80,6 +82,16 @@ func (b *groupBuilder) collect(r report.Result) {
 	}
 	for _, port := range affectedPorts(f, b.device.PortAccess) {
 		add(port)
+	}
+}
+
+func bindFindings(a *Action, bindings map[string][]FindingBinding, port *baseline.PortDecision) {
+	if port != nil {
+		a.Findings = append(a.Findings, bindings[port.Name]...)
+		return
+	}
+	for _, set := range bindings {
+		a.Findings = append(a.Findings, set...)
 	}
 }
 
@@ -117,6 +129,8 @@ func (b *groupBuilder) disposition(r report.Result, c report.Check, lines []int,
 		return Blocked, "incomplete_evidence"
 	case b.targets[id].Hold || b.targets[id].Subjects[subject].Hold:
 		return Blocked, "operator_hold"
+	case communityRule(id) && !b.communityEvidenceComplete():
+		return Blocked, "incomplete_evidence"
 	case communityRule(id) && len(lines) == 0:
 		return Blocked, "community_identity_missing"
 	case id == "ntp.servers" && (slices.Contains(b.device.SiteParameters[id], "servers") || slices.Contains(b.device.SiteParameters[id], "endpoints")) && !targetFor(b.targets[id], subject).Approved:
@@ -142,6 +156,7 @@ func (b *groupBuilder) actions(render Renderer) []Action {
 		if g.open && g.waived {
 			a.Status, a.Reason = Blocked, "related_finding_waived"
 		}
+		a.Findings = normalizedBindings(a.Findings)
 		slices.Sort(a.Lines)
 		a.Lines = slices.Compact(a.Lines)
 		slices.Sort(a.Rules)
@@ -163,6 +178,7 @@ func (b *groupBuilder) actions(render Renderer) []Action {
 					a.Targets["nac.ports"] = t
 				}
 			}
+			a.InputRequired, a.ManualDesign = result.InputRequired, result.ManualDesign
 			a.Qualification = result.Qualification
 			a.SourceACL = result.SourceACL
 			a.Status, a.Reason, a.Stages, a.Resources = result.Status, result.Reason, result.Stages, result.Resources
@@ -253,8 +269,28 @@ func blockConflicts(actions []Action) {
 	}
 }
 
+// CommunityChecks lists the checks sharing one native community declaration.
+// Migrating a declaration can change all of them, even if only one failed.
+func CommunityChecks() []assess.RuleID {
+	return []assess.RuleID{"snmp.community_acl", "snmp.default_community", "snmp.write_community"}
+}
+
 func communityRule(id assess.RuleID) bool {
-	return id == "snmp.default_community" || id == "snmp.community_acl" || id == "snmp.write_community"
+	return slices.Contains(CommunityChecks(), id)
+}
+
+func (b *groupBuilder) communityEvidenceComplete() bool {
+	for _, id := range CommunityChecks() {
+		c, ok := b.checks[id]
+		if !ok || b.device.RuleIncomplete(id) || !b.device.Coverage.Complete(c.Requires...) {
+			return false
+		}
+		status := b.device.Status(id)
+		if status != report.StatusPass && status != report.StatusFail && status != report.StatusWaived {
+			return false
+		}
+	}
+	return true
 }
 
 func localLines(refs []evidence.SourceRef, d report.Device) []int {

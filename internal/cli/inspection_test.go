@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
@@ -59,9 +57,8 @@ func TestSelectedReceiptAndUsage(t *testing.T) {
 		t.Fatalf("human policy diagnostic: %s", errs)
 	}
 	code, out, errs = runStreams(t, "survey", fixtureBackup, fixtures, "--draft", "-", "--select", "region=lab")
-	var draft struct{ Layers []any }
-	if err := yaml.Unmarshal([]byte(out), &draft); code != cli.ExitIncomplete || err != nil || len(draft.Layers) == 0 {
-		t.Fatalf("draft stdout: %d %v %s", code, err, errs)
+	if code != cli.ExitIncomplete || out != "" || !strings.Contains(errs, "跳过策略草案") {
+		t.Fatalf("reference-only draft stdout: %d %q %q", code, out, errs)
 	}
 }
 
@@ -396,5 +393,52 @@ func TestSNMPVersionsWithDisabledRule(t *testing.T) {
 				t.Fatal("unrecognized version must leave SNMP evidence partial")
 			}
 		})
+	}
+}
+
+func TestExplainNACPreservesIncompleteSource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		source report.Source
+		reason string
+	}{
+		{"stale", report.Source{Stale: true}, ""},
+		{"partial", report.Source{Reason: "partial_config"}, ""},
+		{"future", report.Source{CapturedAt: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}, ""},
+		{"incomplete_ports", report.Source{}, "partial_config"},
+		{"partial_deployment", report.Source{}, ""},
+	} {
+		d := report.Device{
+			Device:     device.Device{ID: "192.0.2.10", Name: "lab-sw"},
+			Source:     tc.source,
+			Rules:      []assess.RuleOutcome{{Rule: "nac.ports", State: assess.RuleRan}},
+			PortAccess: &baseline.PortAssessment{Status: baseline.PortsEvaluated, Reason: tc.reason, Ports: []baseline.PortDecision{{Name: "GigabitEthernet1/0/1", State: baseline.PortPass}}},
+		}
+		if tc.name == "partial_deployment" {
+			d.WiredDeployment = &baseline.WiredDeployment{Partial: true}
+		}
+		rep := report.NewWithChecks(time.Now(), []report.Check{{ID: "nac.ports", Severity: assess.SeverityMedium}}, []report.Device{d})
+		path := filepath.Join(t.TempDir(), "saved.json")
+		body, err := json.Marshal(map[string]any{"schema": "gatework.operation.v2", "operation": "baseline.report", "result_version": 1, "status": "partial", "result": rep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, filter := range [][]string{nil, {"--interface", "Gi1/0/1"}} {
+			args := append([]string{"explain", "nac.ports", "--device", "lab-sw", "--report", path, "--json"}, filter...)
+			code, out, _ := runStreams(t, args...)
+			var doc struct {
+				Result struct {
+					Complete bool
+					Status   report.Status
+				}
+			}
+			if err := json.Unmarshal([]byte(out), &doc); err != nil || code != cli.ExitIncomplete || doc.Result.Complete || doc.Result.Status != report.StatusIncomplete {
+				t.Errorf("%s %v status %s, complete %t, code %d, error %v", tc.name, filter, doc.Result.Status, doc.Result.Complete, code, err)
+			}
+		}
 	}
 }

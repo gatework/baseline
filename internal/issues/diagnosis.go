@@ -1,4 +1,4 @@
-package operator
+package issues
 
 import (
 	"slices"
@@ -23,14 +23,14 @@ type findingGroup struct {
 // groupedFindings applies the same one-row-per-key rule as RecheckContext.
 // A waived declaration cannot hide another open one. Keep only evidence
 // supporting the selected status and leave the source report untouched.
-func groupedFindings(results []report.Result) []findingGroup {
+func groupedFindings(results []*report.Result) []findingGroup {
 	if len(results) == 0 {
 		return nil
 	}
 	var groups []findingGroup
 	var index map[report.Deviation]int
 	for i := range results {
-		r := &results[i]
+		r := results[i]
 		parts := r.Deviations()
 		if groups == nil {
 			size := max(len(parts), len(results))
@@ -75,8 +75,8 @@ func memberRefs(f *assess.Finding, part report.Deviation, i, n int) []evidence.S
 	return slices.Clip(refs)
 }
 
-func (g findingGroup) detail(row riskRow, d report.Device, c report.Check, complete bool) diagnosis {
-	fact := measurement(*g.f)
+func (g findingGroup) detail(row Risk, d report.Device, c report.Check, complete bool) Diagnosis {
+	fact := memberMeasurement(*g.f, g.part.Endpoint)
 	if fact != nil && g.part.ObjectKey == "snmp:communities" {
 		fact.Observed = strconv.Itoa(g.count)
 	}
@@ -87,7 +87,7 @@ func (g findingGroup) detail(row riskRow, d report.Device, c report.Check, compl
 			}
 			switch port.Reason {
 			case "global_disabled", "aggregate_unsupported", "aggregate_unconfigured", "force_authorized", "force_unauthorized", "mac_only", "dot1x_missing":
-				fact = &ruleFact{"port_authentication", "dot1x_enabled", port.Reason}
+				fact = newFact("port_authentication", "dot1x_enabled", port.Reason)
 			}
 			g.refs = append(g.refs, port.Evidence...)
 		}
@@ -108,9 +108,41 @@ func (g findingGroup) detail(row riskRow, d report.Device, c report.Check, compl
 		policy = ""
 		complete = false
 	}
-	return diagnosis{
-		Fact: fact, Risk: row, Policy: string(policy), Observed: d.Source.CapturedAt,
+	return Diagnosis{
+		Requirement: c.Requirement(d), Fact: fact, Risk: row, Policy: string(policy), Observed: d.Source.CapturedAt,
 		EvidenceComplete: complete, Lines: lines[:min(16, len(lines))], AdditionalLines: max(0, len(lines)-16),
-		ObjectKind: objectKind(g.part.ObjectKey),
+		ObjectKind: ObjectKind(g.part.ObjectKey),
 	}
+}
+
+// ObjectKind returns a reviewed category for a subject, never the raw key.
+func ObjectKind(subject string) string {
+	if subject == "device" {
+		return "device"
+	}
+	var subj assess.Subject
+	if subj.UnmarshalText([]byte(subject)) != nil {
+		return "other"
+	}
+	// Function, deviation, port and VRF may qualify an object. Prefer the
+	// most specific reviewed business entity, not an arbitrary suffix.
+	parts := subj.Parts()
+	for i, part := range slices.Backward(parts) {
+		switch part.Kind {
+		case "snmp":
+			if part.Key == "communities" {
+				return "snmp-community"
+			}
+			return "snmp"
+		case "feature", "snmp-trap", "snmp-community", "slot", "account", "interface", "binding", "line",
+			"aaa", "aaa-group", "peer", "server", "service", "ntp", "nac", "snmp-user", "clock", "logging",
+			"device", "block", "endpoint":
+			return part.Kind
+		case "vrf", "port":
+			if i == 0 {
+				return part.Kind
+			}
+		}
+	}
+	return "other"
 }

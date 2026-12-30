@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gatework/baseline/internal/issues"
 	"github.com/gatework/baseline/report"
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/evidence"
@@ -17,20 +19,20 @@ import (
 func TestFleetRiskWindows(t *testing.T) {
 	t.Parallel()
 	byDevice := map[string][]riskRow{}
-	var spans []riskSpan
+	var spans []issues.RiskSpan
 	var all []riskRow
 	for _, key := range []string{"c", "a", "z", "b"} {
 		var rows []riskRow
 		for index := range 19 {
 			rank := assess.SeverityLow + assess.Severity(index%3)
-			rows = append(rows, riskRow{Device: key, rank: rank, Open: index%5 != 0, Rule: fmt.Sprint(index % 4), Object: fmt.Sprint(index)})
+			rows = append(rows, riskRow{Device: key, Rank: rank, Open: index%5 != 0, Rule: fmt.Sprint(index % 4), Object: fmt.Sprint(index)})
 		}
-		slices.SortFunc(rows, compareRisk)
+		slices.SortFunc(rows, issues.CompareRisk)
 		byDevice[key] = rows
 		all = append(all, rows...)
-		spans = riskSpans(spans, rows)
+		spans = issues.RiskSpans(spans, rows)
 	}
-	slices.SortFunc(all, compareRisk)
+	slices.SortFunc(all, issues.CompareRisk)
 	for _, limit := range []int{1, 3, 20, 100} {
 		page := fleetPage{links: map[string]evidenceLink{}}
 		for _, rows := range byDevice {
@@ -41,12 +43,12 @@ func TestFleetRiskWindows(t *testing.T) {
 		}
 		for off := 0; off <= len(all); off++ {
 			var got []riskRow
-			for key, ranges := range selectSpans(spans, off, limit) {
+			for key, ranges := range issues.SelectSpans(spans, off, limit) {
 				for _, span := range ranges {
-					got = append(got, byDevice[key][span.begin:span.end]...)
+					got = append(got, byDevice[key][span.Begin:span.End]...)
 				}
 			}
-			slices.SortFunc(got, compareRisk)
+			slices.SortFunc(got, issues.CompareRisk)
 			if !slices.Equal(got, all[off:min(off+limit, len(all))]) {
 				t.Fatal("wrong page", off, limit)
 			}
@@ -71,7 +73,7 @@ func TestAtomicPrivateSelectorsAndEvidenceAllowlist(t *testing.T) {
 		}
 	}
 	d := report.Device{Source: report.Source{Origin: marker, Identity: marker, File: marker, BatchID: marker, Digest: evidence.DigestString("config")}}
-	link := configurationLink("configuration", &d)
+	link := configurationLink("configuration", &d, time.Now())
 	gaps := []gapRow{{Rule: a, Code: "unsupported_rule"}, {Code: "stale_evidence"}}
 	if err := describeGaps(gaps, &d, []report.Check{{ID: marker, Requires: []evidence.Dimension{marker, "clock"}}}); err != nil {
 		t.Fatal(err)

@@ -46,23 +46,53 @@ func openReportContext(ctx context.Context, path string, b *reportBinding) (repo
 		return report.Report{}, runError(err)
 	}
 	defer f.Close()
-	return decodeReport(f, b)
+	return decodeReport(ctx, f, b)
 }
 
-func decodeReport(input io.Reader, b *reportBinding, opts ...jsonv2.Options) (report.Report, error) {
-	return decodeLimited(input, reportLimit(input), b, opts...)
+func decodeReport(ctx context.Context, input io.Reader, b *reportBinding) (report.Report, error) {
+	r, err := decodeInto(ctx, input, reportLimit(input), b, new(report.Report))
+	if err != nil {
+		return report.Report{}, err
+	}
+	refs := newReportReferences()
+	for _, d := range r.Devices {
+		if err := ctx.Err(); err != nil {
+			return report.Report{}, err
+		}
+		if err := refs.device(d.Device.ID, d.Rules); err != nil {
+			return report.Report{}, err
+		}
+		for _, result := range d.Results {
+			refs.rules[result.Finding.Rule] = true
+		}
+	}
+	if err := refs.verify(r.Checks); err != nil {
+		return report.Report{}, err
+	}
+	return r, nil
 }
+
 func reportLimit(input io.Reader) int64 {
 	if _, ok := input.(*bundleReader); ok {
 		return bundleLimit
 	}
 	return maxReportBytes
 }
-func decodeLimited(input io.Reader, limit int64, b *reportBinding, opts ...jsonv2.Options) (report.Report, error) {
-	return decodeInto(input, limit, b, new(report.Report), opts...)
+
+// Ordinary files and bundle parts use the same cancellation boundary.
+type reportReader struct {
+	io.LimitedReader
+	check func() error
 }
 
-func decodeInto(input io.Reader, limit int64, b *reportBinding, result *report.Report, opts ...jsonv2.Options) (report.Report, error) {
+func (r *reportReader) Read(p []byte) (int, error) {
+	if err := r.check(); err != nil {
+		return 0, err
+	}
+	return r.LimitedReader.Read(p)
+}
+
+func decodeInto(ctx context.Context, input io.Reader, limit int64, b *reportBinding, result *report.Report, opts ...jsonv2.Options) (report.Report, error) {
 	var doc struct {
 		Schema        string         `json:"schema"`
 		Operation     string         `json:"operation"`
@@ -71,7 +101,7 @@ func decodeInto(input io.Reader, limit int64, b *reportBinding, result *report.R
 		Result        *report.Report `json:"result"`
 	}
 	doc.Result = result
-	limited := &io.LimitedReader{R: input, N: limit + 1}
+	limited := &reportReader{io.LimitedReader{R: input, N: limit + 1}, ctx.Err}
 	if err := jsonv2.UnmarshalRead(limited, &doc, opts...); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return report.Report{}, err
@@ -80,6 +110,9 @@ func decodeInto(input io.Reader, limit int64, b *reportBinding, result *report.R
 			return report.Report{}, err
 		}
 		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
+	}
+	if err := ctx.Err(); err != nil {
+		return report.Report{}, err
 	}
 	if doc.Result == nil || limited.N == 0 || !supportedReport(doc.Schema, doc.Operation, doc.ResultVersion, doc.Result.SchemaVersion) || len(doc.Result.Checks) == 0 || (!b.historical && doc.Result.SchemaVersion != report.SchemaVersion) {
 		return report.Report{}, rejectedReport("invalid_report_schema", errReport)
@@ -98,37 +131,39 @@ func decodeInto(input io.Reader, limit int64, b *reportBinding, result *report.R
 		}
 		known[c.ID] = true
 	}
-	seen := make(map[string]bool, len(doc.Result.Devices))
-	for _, d := range doc.Result.Devices {
-		if d.Device.ID == "" || seen[d.Device.ID] {
-			return report.Report{}, rejectedReport("invalid_report_device", errReport)
-		}
-		seen[d.Device.ID] = true
-		for _, r := range d.Results {
-			if !known[r.Finding.Rule] {
-				return report.Report{}, rejectedReport("report_check_missing", errRecheckScope)
-			}
-		}
-	}
 	return *doc.Result, nil
 }
 
 // All rows contribute to validation, even when the caller selects a rule,
 // excludes a device or discards a waived deviation. Checks may follow devices.
 type reportReferences struct {
-	devices map[string]bool
-	rules   map[assess.RuleID]bool
+	devices  map[string]bool
+	rules    map[assess.RuleID]bool
+	outcomes map[assess.RuleID]bool
 }
 
 func newReportReferences() reportReferences {
-	return reportReferences{devices: make(map[string]bool), rules: make(map[assess.RuleID]bool)}
+	return reportReferences{
+		devices:  make(map[string]bool),
+		rules:    make(map[assess.RuleID]bool),
+		outcomes: make(map[assess.RuleID]bool),
+	}
 }
 
-func (r reportReferences) device(id string) error {
+func (r reportReferences) device(id string, outcomes []assess.RuleOutcome) error {
 	if id == "" || r.devices[id] {
 		return rejectedReport("invalid_report_device", errReport)
 	}
 	r.devices[id] = true
+	// A report may display a subset of the executed checks. Extra outcomes
+	// are valid, but a rule can have only one execution state per device.
+	clear(r.outcomes)
+	for _, o := range outcomes {
+		if o.Rule == "" || r.outcomes[o.Rule] {
+			return rejectedReport("invalid_report_rules", errReport)
+		}
+		r.outcomes[o.Rule] = true
+	}
 	return nil
 }
 
@@ -177,7 +212,7 @@ func decodeRecheckReport(ctx context.Context, input io.Reader, sel device.Select
 		if err := jsonv2.UnmarshalDecode(dec, &row); err != nil {
 			return err
 		}
-		if err := refs.device(row.Device.ID); err != nil {
+		if err := refs.device(row.Device.ID, row.Rules); err != nil {
 			return err
 		}
 		for _, res := range row.Results {
@@ -192,7 +227,7 @@ func decodeRecheckReport(ctx context.Context, input io.Reader, sel device.Select
 		}
 		return nil
 	})
-	out, err := decodeReport(input, scope, jsonv2.WithUnmarshalers(rows))
+	out, err := decodeInto(ctx, input, reportLimit(input), scope, new(report.Report), jsonv2.WithUnmarshalers(rows))
 	if err != nil {
 		return report.Report{}, err
 	}
@@ -220,6 +255,7 @@ type archivedReviewDevice struct {
 	Layers    []string                            `json:"layers"`
 	Policy    map[assess.RuleID]assess.RulePolicy `json:"policy"`
 	EnabledBy map[assess.RuleID]string            `json:"enabled_by"`
+	Rules     []assess.RuleOutcome                `json:"rules"`
 	Results   []archivedReviewResult              `json:"results"`
 }
 

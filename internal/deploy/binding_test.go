@@ -71,6 +71,9 @@ func TestManualCommunityVerificationUsesBoundVersions(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := CheckCredentialBindings(ctx, p, opt.StateDir, dir); (err == nil) != (tc.problem == "") {
+				t.Fatalf("unexpected registration binding check: %v", err)
+			}
 			id := p.Devices[0].Device.ID
 			d := ds[id]
 			d.config, d.saved = "after", true

@@ -21,6 +21,7 @@ import (
 // EvidenceRef retains the inputs to a closure decision without any raw
 // configuration, local pathname or command receipt.
 type EvidenceRef struct {
+	TimeBasis    report.TimeBasis     `json:"time_basis,omitempty"`
 	CollectionID string               `json:"collection_id,omitempty"`
 	Snapshot     evidence.Digest      `json:"snapshot_id,omitempty"`
 	ObservedAt   time.Time            `json:"observed_at,omitzero"`
@@ -31,7 +32,7 @@ type EvidenceRef struct {
 }
 
 func evidenceRef(src report.Source, policy evidence.Digest) EvidenceRef {
-	return EvidenceRef{CollectionID: src.BatchID, Snapshot: src.Snapshot, ObservedAt: src.CapturedAt, Origin: src.Origin,
+	return EvidenceRef{TimeBasis: report.ParseTimeBasis(string(src.TimeBasis)), CollectionID: src.BatchID, Snapshot: src.Snapshot, ObservedAt: src.CapturedAt, Origin: src.Origin,
 		Identity: src.Identity, Environment: src.Environment, PolicyDigest: policy}
 }
 
@@ -66,6 +67,14 @@ func Recheck(old, now report.Device, p *baseline.Posture, before, after []report
 
 // RecheckContext checks each distinct previously open deviation in report order.
 func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Posture, before, after []report.Check) ([]RecheckReceipt, error) {
+	return RecheckAt(ctx, old, now, p, before, after, time.Now())
+}
+
+// RecheckAt binds the decision to the same instant used by the evidence links.
+func RecheckAt(ctx context.Context, old, now report.Device, p *baseline.Posture, before, after []report.Check, at time.Time) ([]RecheckReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	current := make(map[assess.RuleID]report.Check, len(after))
 	for _, c := range after {
 		current[c.ID] = c
@@ -75,8 +84,8 @@ func RecheckContext(ctx context.Context, old, now report.Device, p *baseline.Pos
 	if err != nil {
 		return nil, err
 	}
-	conflict := evidenceConflict(old.Source, now, p)
-	gap := closureGap(old.Source, now, p)
+	conflict := evidenceConflict(old.Source, now, p, at)
+	gap := closureGap(old.Source, now, p, at)
 	var rows []RecheckReceipt
 	for _, c := range before {
 		if len(index.keys[c.ID]) == 0 {
@@ -269,9 +278,9 @@ func usableSource(src report.Source) bool {
 
 // A contradictory source cannot establish even a continuing deviation or
 // waiver. Missing proof, by contrast, can preclude just the closure.
-func evidenceConflict(before report.Source, now report.Device, p *baseline.Posture) string {
+func evidenceConflict(before report.Source, now report.Device, p *baseline.Posture, observed time.Time) string {
 	after := now.Source
-	observed := time.Now()
+
 	switch {
 	case before.Identity == cache.IdentityMismatch || after.Identity == cache.IdentityMismatch:
 		return "identity_unverified"
@@ -285,7 +294,7 @@ func evidenceConflict(before report.Source, now report.Device, p *baseline.Postu
 
 // An earlier observation may confirm an open deviation. Only independent,
 // strictly newer evidence can confirm its resolution.
-func closureGap(before report.Source, now report.Device, p *baseline.Posture) string {
+func closureGap(before report.Source, now report.Device, p *baseline.Posture, observed time.Time) string {
 	after := now.Source
 	switch {
 	case after.Origin == cache.SourceFallback:
@@ -302,7 +311,9 @@ func closureGap(before report.Source, now report.Device, p *baseline.Posture) st
 		return "missing_time"
 	case !after.CapturedAt.After(before.CapturedAt):
 		return "not_newer"
-	case !after.VerifiedForClosure():
+	case before.TimeBasis != report.TimeObservation || after.TimeBasis != report.TimeObservation:
+		return "observation_time_unverified"
+	case !before.VerifiedForClosureAt(observed) || !after.VerifiedForClosureAt(observed):
 		return "source_unverified"
 	case p == nil || p.Config == nil:
 		return "source_model_mismatch"
@@ -310,10 +321,26 @@ func closureGap(before report.Source, now report.Device, p *baseline.Posture) st
 	return ""
 }
 
+// Policy selectors may change even when the selected rule happens to
+// retain the same parameters. Distinguish this from a replaced device.
+func policyScopeChanged(old, now report.Device) bool {
+	a, b := old.Device, now.Device
+	if a.Site == b.Site && a.Role == b.Role && maps.Equal(a.Labels, b.Labels) {
+		return false
+	}
+	return old.Source.Environment == now.Source.Environment && a.ID == b.ID && a.Mgmt == b.Mgmt &&
+		a.Platform == b.Platform && a.Vendor == b.Vendor && a.Model == b.Model && a.Name == b.Name &&
+		a.Labels["view"] == b.Labels["view"]
+}
+
 func compareRule(old, now report.Device, c, current report.Check, status report.Status, retired bool, conflict, gap string) RecheckReceipt {
 	before, err := PolicyFingerprint(old, []report.Check{c})
 	r := RecheckReceipt{CollectionID: now.Source.BatchID, Device: old.Device.ID, Rule: c.ID, Before: old.Source.Digest, After: now.Source.Digest,
 		BeforeEvidence: evidenceRef(old.Source, before), AfterEvidence: evidenceRef(now.Source, ""), State: "insufficient_evidence"}
+	if old.Source.Reason == "scope_changed" || now.Source.Reason == "scope_changed" {
+		r.State, r.Reason = "policy_changed", "scope_changed"
+		return r
+	}
 	if retired {
 		r.State, r.Reason = "policy_changed", "rule_retired"
 		return r
@@ -329,6 +356,8 @@ func compareRule(old, now report.Device, c, current report.Check, status report.
 		r.Reason = "policy_unverified"
 	case now.Error != "" || !old.Source.Digest.Valid() || now.Source.Status != backup.StatusAvailable || !now.Source.Digest.Valid():
 		r.Reason = "source_unavailable"
+	case policyScopeChanged(old, now):
+		r.State, r.Reason = "policy_changed", "scope_changed"
 	case !sameDevice(old.Device, now.Device) || old.Source.Environment != now.Source.Environment || now.Vendor != old.Vendor:
 		r.Reason = "device_mismatch"
 	case conflict != "":

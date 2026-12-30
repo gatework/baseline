@@ -47,6 +47,7 @@ func (d Device) ObjectsFor(id assess.RuleID) ([]Object, bool) {
 		}
 	}
 	ports := d.PortAccess
+	complete := ports.Status == baseline.PortsEvaluated && d.PortEvidenceComplete()
 	out := make([]Object, 0, len(ports.Ports))
 	for _, port := range ports.Ports {
 		o := Object{Subject: ObjectKey("interface", port.Name), Status: StatusIncomplete, Reason: port.Reason}
@@ -55,7 +56,7 @@ func (d Device) ObjectsFor(id assess.RuleID) ([]Object, bool) {
 		}
 		switch port.State {
 		case baseline.PortPass:
-			if ports.Status == baseline.PortsEvaluated && !ports.Deployment.Partial {
+			if complete {
 				o.Status = StatusPass
 			}
 		case baseline.PortFail:
@@ -74,4 +75,11 @@ func (d Device) ObjectsFor(id assess.RuleID) ([]Object, bool) {
 func (d Device) outsideScope(id assess.RuleID) bool {
 	objects, ok := d.Objects[id]
 	return ok && !slices.ContainsFunc(objects, func(o Object) bool { return o.Status != StatusNotApplicable })
+}
+
+// PortEvidenceComplete checks the shared prerequisites for per-port decisions.
+// The public report retains the deployment separately from the in-memory model.
+func (d Device) PortEvidenceComplete() bool {
+	p := d.PortAccess
+	return p != nil && d.Error == "" && !d.Source.Incomplete() && p.Status != baseline.PortsUnknown && p.Reason != "partial_config" && !p.Deployment.Partial && (d.WiredDeployment == nil || !d.WiredDeployment.Partial)
 }

@@ -1,10 +1,18 @@
 # baseline
 
+从 `baseline status` 查看当前范围的优先问题。修改要求用 `baseline standard preview`，修复设备用 `baseline issues repair-preview`。详见[调整标准与整改设备](docs/standard-workflow.md)。
+
+[从基线偏差到标准化配置](docs/configuration-governance.md)介绍如何核对生效标准、预览关联整改、按问题签发计划和试算候选策略。
+
 `baseline patrol --change persistent --failures-only` 查看仍未通过的整改项。用 `--detail` 核对规则和来源。缺少可比常规回执时用 `--before`、`--after` 指定两个采集批次。离线复核不修改原评估，MCP 的 `baseline_patrol` 需要敏感读取权限。
+
+[值班排查与复验](docs/issues.md)介绍如何固定本班报告、按风险筛选、单列缺证并验证配置修复。
 
 [从配置发现到运行验证](docs/runtime-methodology.md)给出按对象核对配置和实测状态的开发方法、证据边界、MCP 契约和持续集成步骤。另附[新增检查的 PR 检查表](docs/runtime-review-template.md)。
 
 [AI 原子巡检与三轮审查](docs/atomic-review.md)说明如何用固定配置逐项定位偏差、区分缺证、复验整改，并给出千台离线验收数据。另见[领域规则迁移](docs/domain-review.md)。
+
+接班时用 `baseline issues reports` 找到报告，再用 `baseline issues handoff --before morning --after evening` 核对新增、持续、缺证和待复验项。追加 `--json` 获取结构化结果。后次通过仍需独立配置证据复验。 详见[值班交接指南](docs/issues.md#交接两个班次)。
 
 ## Gatework 目录布局 v4
 
@@ -42,7 +50,7 @@ baseline_lab() {
 baseline_lab cache import ./testdata/backup --environment lab --exclude 192.0.2.99 --json > "$demo/import.json"
 snapshot=$(jq -er .result.snapshot "$demo/import.json")
 baseline_lab coverage --environment lab --snapshot "$snapshot" --offline
-baseline_lab survey --environment lab --snapshot "$snapshot" --offline --draft "$demo/draft.yml"
+baseline_lab survey --environment lab --snapshot "$snapshot" --offline --json
 baseline_lab check --environment lab --snapshot "$snapshot" --offline
 baseline_lab explain ntp.servers --environment lab --snapshot "$snapshot" --offline --select 192.0.2.11
 ```
@@ -107,7 +115,7 @@ baseline cache import ./snapshots --environment lab
 baseline coverage --environment lab --snapshot "$SNAPSHOT" --select 192.0.2.10
 ```
 
-`check`、`coverage`、`survey` 和按设备执行的 `explain` 将配置证据写入 JSON 的 `.evidence[]`。每行包含设备和来源，可用配置另含观测时间和 SHA-256。身份回执见 `identity`，固定快照见 `snapshot_id`。遇到回退证据时，`source` 为 `fallback`，`reason` 给出失败原因。缺失设备仍计入选中范围，检查不完整时退出码为 `1`。
+`check`、`coverage`、`survey` 和按设备执行的 `explain` 将配置证据写入 JSON 的 `.evidence[]`。每行包含设备和来源，可用配置另含时间和 SHA-256。用 `time_basis` 区分逐设备观测、文件时间和批次时间，详见[证据资格与兼容性](docs/evidence.md)。身份回执见 `identity`，固定快照见 `snapshot_id`。遇到回退证据时，`source` 为 `fallback`，`reason` 给出失败原因。缺失设备仍计入选中范围，检查不完整时退出码为 `1`。
 
 ### 有线端口准入
 
@@ -123,11 +131,11 @@ baseline coverage --environment lab --snapshot "$SNAPSHOT" --select 192.0.2.10
 
 IRF 绑定、vPC peer-link、以及同批两份备份中互相写明设备和端口的描述可以证明互联用途。单向描述保留为提示。查询单台交换机会按需读取对端的归档配置以核实证据。即使指定 `--live`，也只连接选中的设备。缺少对端归档时，单向描述只作为提示。覆盖范围限于备份可见的接口。
 
-在设备策略层用 `disable: [nac.dot1x, nac.ports]` 排除整机的两项有线检查，也可以单独关闭其中一项。用 `exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]` 排除指定接口，接口缩写和全名等价，通配符在单段编号内匹配。排除聚合口会涵盖其成员。即使唯一配置了认证的接口被排除，同机其他端口仍须检查。报告的 `.result.devices[].wired_deployment` 保存触发接口及行号，`port_access` 保存逐口判定和命中的策略条件。新报告使用 schema 5，按对象保留判定。v2 外层中的历史 schema 2、3、4 报告只支持离线解释。[策略示例](examples/policy.yml)
+在设备策略层用 `disable: [nac.dot1x, nac.ports]` 排除整机的两项有线检查，也可以单独关闭其中一项。用 `exempt_interfaces: ["Gi1/0/24", "Gi2/0/*"]` 排除指定接口，接口缩写和全名等价，通配符在单段编号内匹配。排除聚合口会涵盖其成员。即使唯一配置了认证的接口被排除，同机其他端口仍须检查。报告的 `.result.devices[].wired_deployment` 保存触发接口及行号，`port_access` 保存逐口判定和命中的策略条件。新报告使用 schema 6，按对象保留判定。v2 外层中的历史 schema 2、3、4、5 报告只支持离线解释。[策略示例](examples/policy.yml)
 
 `check`、`coverage` 和 `survey` 先在清单中选择设备，随后检查每台的备份来源。提供 `plan.json` 和 schema 2 的 `summary.json` 时，成功回执须与清单、文件长度及 SHA-256 相符。早期备份支持只有清单或只有 `<名称>-<IP>.txt` 的目录。`--select` 接受与策略相同的选择器，例如 `region=lab`、`site=LAB1` 和 `vendor=h3c`。没有匹配目标会报告原因并返回 1。
 
-`survey` 默认只展示分布。`--draft FILE` 写出草案，`--draft -` 在标准输出只写 YAML。每个设置以选中且适用的设备为分母，未采到、证据不全、未配置的设备都留在分母。同一设备存在多个不同有效值时单独计数。仅在票数唯一领先且达到 `--quorum` 时起草该期望。部署前应审阅草案和站点例外。
+`survey` 默认只展示分布。只有完整且独立的逐设备观测能投票。仅供参考的单值分布见 `reference_values`，这些设备计入 `unknown`，不能将其加到 `values`。`--draft FILE` 写出草案，`--draft -` 在标准输出只写 YAML。每个设置以选中且适用的设备为分母，未采到、证据不全、未配置的设备都留在分母。同一设备存在多个不同有效值时单独计数。仅在票数唯一领先、达到 `--quorum` 且有至少 `--min-samples` 台支持时起草该期望。默认要求 3 台。无推荐项不写文件，已有文件不覆盖。详见[调查与草案](docs/survey.md)。部署前应审阅草案和站点例外。
 
 使用 `--json` 时，`coverage` 的覆盖度行位于 `.result.rows`，所选设备和备份回执位于 `.result.targets` 和 `.evidence`。`survey` 的调查结果位于 `.result.survey`，同一对象中的 `source` 和 `targets` 记录选择范围。配合 `--draft -` 时，JSON 的 `.result.draft` 保存 YAML 草案。
 

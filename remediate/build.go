@@ -191,22 +191,8 @@ func newPlanIndex(saved *report.Report, checks []report.Check) (planIndex, error
 }
 
 func (x planIndex) device(ctx context.Context, d report.Device, p *baseline.Posture, targets map[assess.RuleID]Target, render Renderer) (DevicePlan, error) {
-	dp := DevicePlan{Device: d.Device.Clone(), Vendor: d.Vendor, SourceDigest: d.Source.Digest,
-		SourceOrigin: d.Source.Origin, SourceIdentity: d.Source.Identity, CapturedAt: d.Source.CapturedAt, Snapshot: d.Source.Snapshot}
-	if p != nil {
-		dp.Version = p.Version
-		if p.Config != nil && p.Config.RawDigest() == d.Source.Digest {
-			digest, err := StateFingerprint(ctx, d.Device, p.Config)
-			if err != nil {
-				if ctx.Err() != nil {
-					return dp, ctx.Err()
-				}
-				dp.Actions = []Action{{Subject: d.Device.ID, Status: Blocked, Reason: "unusable_configuration"}}
-				return dp, nil
-			}
-			dp.StateDigest = digest
-		}
-	}
+	dp := DevicePlan{Device: d.Device.Clone(), Vendor: d.Vendor, SourceDigest: d.Source.Digest, SourceEnvironment: d.Source.Environment,
+		SourceTimeBasis: report.ParseTimeBasis(string(d.Source.TimeBasis)), SourceOrigin: d.Source.Origin, SourceIdentity: d.Source.Identity, CapturedAt: d.Source.CapturedAt, Snapshot: d.Source.Snapshot}
 	for _, c := range x.checks {
 		dp.Checks = append(dp.Checks, c.ID)
 	}
@@ -223,6 +209,18 @@ func (x planIndex) device(ctx context.Context, d report.Device, p *baseline.Post
 		dp.Actions = []Action{{Subject: d.Device.ID, Status: Blocked, Reason: reason}}
 		return dp, nil
 	}
+	// Only a bound model can supply the version and configuration state
+	// used during review and readback.
+	dp.Version = p.Version
+	dp.StateDigest, err = StateFingerprint(ctx, d.Device, p.Config)
+	if err != nil {
+		if ctx.Err() != nil {
+			return dp, ctx.Err()
+		}
+		dp.Actions = []Action{{Subject: d.Device.ID, Status: Blocked, Reason: "unusable_configuration"}}
+		return dp, nil
+	}
+
 	dp.Targets = map[assess.RuleID]Target{}
 	for id, t := range targets {
 		if _, ok := x.decl[id]; ok {
@@ -277,7 +275,7 @@ func (x planIndex) unavailable(d report.Device, p *baseline.Posture, digest evid
 	if d.Error != "" || !usableSource(d.Source) {
 		return "backup_unavailable", nil
 	}
-	if p == nil || p.Config == nil || p.Device.ID != d.Device.ID || p.Config.RawDigest() != d.Source.Digest {
+	if p == nil || p.Config == nil || !sameDevice(p.Device, d.Device) || p.Config.RawDigest() != d.Source.Digest {
 		return "source_model_mismatch", nil
 	}
 	if x.original == nil {

@@ -113,7 +113,10 @@ func TestPendingTopologyCancellationFinishesOnce(t *testing.T) {
 	}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	r := lifecycleRunner(t, src, src, workflow.Options{Workers: 1, Observed: func(*baseline.Posture, evidence.Coverage) map[assess.RuleID][]string { cancel(); return nil }})
+	r := lifecycleRunner(t, src, src, workflow.Options{Workers: 1, ObservedRules: func(*baseline.Posture, evidence.Coverage, []assess.RuleOutcome) map[assess.RuleID][]string {
+		cancel()
+		return nil
+	}})
 	sel, err := device.ParseSelector("192.0.2.1")
 	if err != nil {
 		t.Fatal(err)
@@ -155,5 +158,26 @@ func TestParseFailure(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].Error != string(tc.want) {
 			t.Errorf("%v: got %+v, %v, want %s", tc.cause, rows, err, tc.want)
 		}
+	}
+}
+
+func TestAssessmentTimeFollowsCollection(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(990, 0)
+	src := newOfflineFleet(2)
+	read := src[0].Read
+	src[0].Read = func(ctx context.Context) (string, report.Source, error) {
+		now = time.Unix(1000, 0)
+		return read(ctx)
+	}
+	src[1].Read = func(ctx context.Context) (string, report.Source, error) {
+		text, s, err := read(ctx)
+		s.CapturedAt = now.Add(time.Second)
+		return text, s, err
+	}
+	r := lifecycleRunner(t, src, fakeVendors{}, workflow.Options{Workers: 1, Now: func() time.Time { return now }})
+	rows, err := workflow.Project(t.Context(), r, device.Selector{}, func(x workflow.Extracted) report.Source { return x.Source })
+	if err != nil || len(rows) != 2 || rows[0].Reason != "" || rows[1].Reason != "future_evidence" {
+		t.Fatalf("projected sources: %+v %v", rows, err)
 	}
 }

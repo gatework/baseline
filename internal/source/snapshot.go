@@ -41,14 +41,36 @@ func NewPinnedSet(set *snapshot.Set, clean CleanConfig) *Dir {
 	return &Dir{pinned: set, root: root, clean: clean}
 }
 
+// PinnedTarget resolves one member of a previously bound manifest. It retains
+// the original identity, read-time integrity checks and missing-member status.
+func (d *Dir) PinnedTarget(ctx context.Context, addr netip.Addr) (workflow.Target, error) {
+	if d.pinned == nil || !addr.IsValid() {
+		return workflow.Target{}, workflow.ErrNoTargets
+	}
+	addr = addr.Unmap()
+	for i := range d.pinned.Manifest.Members {
+		if err := ctx.Err(); err != nil {
+			return workflow.Target{}, err
+		}
+		m := &d.pinned.Manifest.Members[i]
+		if m.Device.Mgmt.Unmap() == addr {
+			return d.pinnedTarget(*m), nil
+		}
+	}
+	return workflow.Target{}, workflow.ErrNoTargets
+}
+
 func (d *Dir) pinnedTarget(m snapshot.Member) workflow.Target {
-	t := workflow.Target{Device: m.Device, Source: report.Source{Environment: d.pinned.Manifest.Environment, Reason: m.Reason, Identity: m.Identity}}
+	t := workflow.Target{Device: m.Device, Source: report.Source{
+		Environment: d.pinned.Manifest.Environment, Snapshot: evidence.Digest(d.pinned.ID),
+		Reason: m.Reason, Identity: m.Identity,
+	}}
 	switch m.Status {
 	case "available", "partial":
 		t.Source.Status = backup.StatusAvailable
 		t.Read = func(ctx context.Context) (string, report.Source, error) {
 			if d.pinned.Manifest.Kind == "configuration" {
-				body, _, err := d.pinned.ReadConfig(ctx, m.Device.Mgmt)
+				body, member, err := d.pinned.ReadConfig(ctx, m.Device.Mgmt)
 				src := t.Source
 				src.File = backup.Target(m.Device).File
 				if err != nil {
@@ -58,11 +80,10 @@ func (d *Dir) pinnedTarget(m snapshot.Member) workflow.Target {
 					}
 					return "", src, err
 				}
-				src.Snapshot, src.Origin = evidence.Digest(d.pinned.ID), cache.SourceStored
-				if m.Source == cache.SourceReused || m.Source == cache.SourceFallback {
-					src.Origin, src.Cached = m.Source, true
-				}
-				src.CapturedAt, src.Digest, src.Bytes = m.ObservedAt, m.Digest, int64(len(body))
+				src.TimeBasis = report.ParseTimeBasis(member.TimeBasis)
+				src.Origin = report.SnapshotOrigin(member.Source)
+				src.Cached = src.Origin != cache.SourceStored
+				src.CapturedAt, src.Digest, src.Bytes = member.ObservedAt, member.Digest, int64(len(body))
 				return body, src, nil
 			}
 			return d.readRuntimeMember(ctx, m)
@@ -79,7 +100,10 @@ func (d *Dir) pinnedTarget(m snapshot.Member) workflow.Target {
 }
 
 func (d *Dir) readRuntimeMember(ctx context.Context, m snapshot.Member) (string, report.Source, error) {
-	src := report.Source{Environment: d.pinned.Manifest.Environment, Status: backup.StatusInvalid, Reason: "integrity_mismatch"}
+	src := report.Source{
+		Environment: d.pinned.Manifest.Environment, Snapshot: evidence.Digest(d.pinned.ID),
+		Status: backup.StatusInvalid, Reason: "integrity_mismatch",
+	}
 	host := m.Device.Mgmt.String()
 	// Shared replay verifies all sidecar receipts against the manifest and opens only configuration bodies.
 	var position, number int
@@ -125,7 +149,8 @@ func (d *Dir) readRuntimeMember(ctx context.Context, m snapshot.Member) (string,
 	}
 	src.File = filepath.Join(host, filepath.Base(snapshot.BodyPath(filepath.Join(d.pinned.RuntimeDir(), host, fmt.Sprintf("%02d-%s.json", position, strings.ReplaceAll(config.Command, " ", "-"))))))
 	src.Status, src.Reason = backup.StatusAvailable, ""
-	src.Origin, src.Snapshot = cache.SourceStored, evidence.Digest(d.pinned.ID)
+	src.Origin = cache.SourceStored
+	src.TimeBasis = report.TimeObservation
 	src.CapturedAt, src.Bytes, src.Digest = config.RecordedAt, int64(len(text)), evidence.DigestString(text)
 	return text, src, nil
 }
@@ -200,7 +225,7 @@ func (d *Dir) snapshotTarget(ctx context.Context, dir string) workflow.Target {
 		t.Device.Name = cmp.Or(name, t.Device.Name)
 		t.Source = report.Source{
 			File:       filepath.Join(filepath.Base(dir), filepath.Base(snapshot.BodyPath(filepath.Join(dir, entry.Name())))),
-			CapturedAt: sc.RecordedAt, Status: backup.StatusAvailable,
+			CapturedAt: sc.RecordedAt, TimeBasis: report.TimeObservation, Status: backup.StatusAvailable,
 		}
 	}
 	if selected.Command == "" {

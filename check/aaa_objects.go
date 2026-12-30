@@ -84,24 +84,37 @@ func groupPath(g baseline.ServerGroup) assess.Subject {
 	return path
 }
 
-// A role exists only while a primary or secondary for that function is
-// declared. An empty group cannot prove a previously missing primary.
+// A shared role set has a single identity. When functions declare their own
+// roles, check each declared function together with its shared endpoints.
 func visitRanks(p *baseline.Posture, visit func(baseline.ServerGroup, string, assess.Subject, bool, bool)) {
 	for _, g := range p.AAA.Groups {
+		named := false
 		for _, fn := range []string{"authentication", "authorization", "accounting"} {
-			var primary, secondary bool
-			for _, s := range g.Servers {
-				if s.Function != fn {
-					continue
-				}
-				primary = primary || s.Rank == baseline.RankPrimary
-				secondary = secondary || s.Rank == baseline.RankSecondary
-			}
-			if primary || secondary {
+			primary, secondary, specific := serverRoles(g, fn)
+			if specific {
+				named = true
 				visit(g, fn, groupPath(g).Child("function", fn), primary, secondary)
 			}
 		}
+		if !named {
+			if primary, secondary, _ := serverRoles(g, ""); primary || secondary {
+				visit(g, "shared", groupPath(g).Child("function", "shared"), primary, secondary)
+			}
+		}
 	}
+}
+
+// Configuration order alone never proves either role.
+func serverRoles(g baseline.ServerGroup, fn string) (primary, secondary, specific bool) {
+	for _, s := range g.Servers {
+		if !s.Serves(fn) || s.Rank != baseline.RankPrimary && s.Rank != baseline.RankSecondary {
+			continue
+		}
+		primary = primary || s.Rank == baseline.RankPrimary
+		secondary = secondary || s.Rank == baseline.RankSecondary
+		specific = specific || s.Function != ""
+	}
+	return primary, secondary, specific
 }
 
 // Preserve the group and transport, both of which are lost after flattening

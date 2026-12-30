@@ -39,6 +39,7 @@ type configurationEvidence struct {
 	Device      device.Device        `json:"device"`
 	Environment string               `json:"environment,omitempty"`
 	Source      cache.Source         `json:"source"`
+	TimeBasis   report.TimeBasis     `json:"time_basis,omitempty"`
 	ObservedAt  time.Time            `json:"observed_at,omitzero"`
 	Digest      evidence.Digest      `json:"sha256,omitempty"`
 	Status      backup.Status        `json:"status"`
@@ -49,7 +50,7 @@ func (r receipt) evidence() configurationEvidence {
 	src := r.Source
 	f := configurationEvidence{Identity: src.Identity, Snapshot: src.Snapshot, Device: r.Device, Attempt: src.Attempt, Environment: src.Environment, Source: cache.SourceUnavailable, Status: src.Status, Reason: src.Reason}
 	if src.Status == backup.StatusAvailable && src.Digest != "" {
-		f.ObservedAt, f.Digest, f.Source = src.CapturedAt, src.Digest, src.Origin
+		f.ObservedAt, f.TimeBasis, f.Digest, f.Source = src.CapturedAt, src.TimeBasis, src.Digest, src.Origin
 		if f.Source == "" {
 			f.Source = cache.SourceStored
 		}
@@ -86,7 +87,7 @@ func (a *app) writeObserved(cmd *cobra.Command, value any, targets []receipt) er
 	return nil
 }
 
-func (a *app) extract(cmd *cobra.Command) ([]workflow.Extracted, selectedInventory, error) {
+func extractRows[T any](cmd *cobra.Command, a *app, project func(workflow.Extracted) T) ([]T, selectedInventory, error) {
 	app, err := a.build(cmd.Context())
 	if err != nil {
 		return nil, selectedInventory{}, err
@@ -95,22 +96,32 @@ func (a *app) extract(cmd *cobra.Command) ([]workflow.Extracted, selectedInvento
 	if err != nil {
 		return nil, selectedInventory{}, err
 	}
-	xs, err := app.Runner.Extract(cmd.Context(), sel)
-	var selected selectedInventory
-	for _, x := range xs {
-		selected.Source.Add(x.Source.Status)
-		selected.Targets = append(selected.Targets, receipt{x.Device, x.Vendor, x.Source, x.Error})
+	type row struct {
+		receipt receipt
+		value   T
 	}
-	return xs, selected, runError(err)
+	rows, err := workflow.Project(cmd.Context(), app.Runner, sel, func(x workflow.Extracted) row {
+		return row{receipt{x.Device, x.Vendor, x.Source, x.Error}, project(x)}
+	})
+	if err != nil {
+		return nil, selectedInventory{}, runError(err)
+	}
+	selected := selectedInventory{Targets: make([]receipt, len(rows))}
+	values := make([]T, len(rows))
+	for i, r := range rows {
+		selected.Source.Add(r.receipt.Source.Status)
+		selected.Targets[i], values[i] = r.receipt, r.value
+	}
+	return values, selected, nil
 }
 
-func incompleteExtraction(xs []workflow.Extracted) error {
+func incompleteExtraction(xs []report.Device) error {
 	for _, x := range xs {
-		if x.Error != "" {
+		if x.Error != "" || x.Source.Incomplete() {
 			return errIncomplete
 		}
-		for _, dim := range x.Extraction.Coverage.Dimensions() {
-			switch x.Extraction.Coverage.Status(dim) {
+		for _, dim := range x.Coverage.Dimensions() {
+			switch x.Coverage.Status(dim) {
 			case evidence.StatusPartial, evidence.StatusFailed, evidence.StatusNotRequested, evidence.StatusUnset:
 				return errIncomplete
 			case evidence.StatusComplete, evidence.StatusUnsupported:

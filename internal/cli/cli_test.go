@@ -62,7 +62,6 @@ func runStreams(t *testing.T, args ...string) (int, string, string) {
 	var out, errOut bytes.Buffer
 	code := runFixtureCLI(t, args, cli.Env{
 		Stdout: &out, Stderr: &errOut, Now: func() time.Time { return time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC) },
-		WriteFile: func(path string, data []byte) error { return os.WriteFile(path, data, 0o600) },
 	})
 	return code, out.String(), errOut.String()
 }
@@ -124,8 +123,8 @@ func TestRun_surveyAndCoverage(t *testing.T) {
 	if code, out := run(t, "survey", "--settings", "", fixtureBackup, fixtures, "--draft", draft); code != cli.ExitIncomplete {
 		t.Fatalf("survey exit %d\n%s", code, out)
 	}
-	if code, out := run(t, "check", "--settings", "", fixtureBackup, fixtures, "-p", draft); code != cli.ExitIncomplete {
-		t.Fatalf("draft policy rejected: %d\n%s", code, out)
+	if _, err := os.Stat(draft); !os.IsNotExist(err) {
+		t.Fatalf("reference-only backups created a policy: %v", err)
 	}
 	code, out := run(t, "coverage", "--settings", "", fixtureBackup, fixtures)
 	if code != cli.ExitIncomplete || !strings.Contains(out, "panos") {

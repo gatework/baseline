@@ -34,3 +34,32 @@ func TestOffsets(t *testing.T) {
 		})
 	}
 }
+
+func TestOffsetPrecisionAndSyntax(t *testing.T) {
+	t.Parallel()
+	for text, d := range map[string]time.Duration{
+		"+00:00":    0,
+		"+08:00":    8 * time.Hour,
+		"-00:00:30": -30 * time.Second,
+		"+05:32:07": 5*time.Hour + 32*time.Minute + 7*time.Second,
+		"-03:30":    -3*time.Hour - 30*time.Minute,
+	} {
+		got, ok := tz.ParseFormat(tz.Format(d))
+		if !ok || got != d || tz.Format(d) != text {
+			t.Errorf("round trip %q: %v, %q", text, got, tz.Format(d))
+		}
+	}
+	for _, s := range []string{"++08:00", "+-00:30", "--00:30", "-+00:30", "+08:+7", "+08:-0", "+08:11:+5", "+08:11:-0", "+08:0x02", "+08:", "+08:60", "+01:02:60"} {
+		if _, ok := tz.ParseFormat(s); ok {
+			t.Errorf("accepted invalid offset %q", s)
+		}
+	}
+	if d, ok := tz.Hours("-0", "30"); !ok || d != -30*time.Minute {
+		t.Fatalf("negative zero hours: %v", d)
+	}
+	for _, m := range []string{"-0", "+5", "+0", "0x01"} {
+		if _, ok := tz.Hours("1", m); ok {
+			t.Errorf("accepted invalid minute %q", m)
+		}
+	}
+}

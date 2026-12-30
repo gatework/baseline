@@ -13,6 +13,7 @@ import (
 	app "github.com/gatework/baseline/internal/bootstrap"
 
 	domain "github.com/gatework/baseline/internal/cli"
+	"github.com/gatework/baseline/survey"
 	"github.com/gatework/netops/v2/bootstrap"
 	op "github.com/gatework/netops/v2/operator"
 	"github.com/gatework/netops/v2/operator/replay"
@@ -44,7 +45,15 @@ const filePattern = "^[^./\\\\\\x00\\r\\n][^/\\\\\\x00\\r\\n]*(/[^./\\\\\\x00\\r
 
 func routes() []op.Route {
 	const common = "check topic fail-on details limit parallel quiet"
+	const standard = "snapshot check min-samples exact-endpoints"
+	const edit = standard + " select params recommendation"
 	routes := []op.Route{
+		{Path: "status", Effect: "read", Flags: "snapshot offset limit pending since until"},
+		{Path: "waivers", Effect: "read", Flags: "days state limit offset"},
+		{Path: "standard.show", Effect: "read", Flags: "snapshot check"},
+		{Path: "standard.suggest", Effect: "read", Flags: standard, Required: "snapshot"},
+		{Path: "standard.preview", Effect: "read", Flags: edit + " offset layer-offset revision limit", Required: "snapshot check select"},
+		{Path: "standard.save", Effect: "plan", Flags: edit + " confirm name", Required: "snapshot check select confirm name", Fixed: []string{"--offline"}},
 		{Path: "cache.status", Effect: "read", Flags: "snapshot collection"},
 		{Path: "cache.import", Effect: "collect"},
 		{Path: "cache.import", Action: "preview", Effect: "read", Fixed: []string{"--dry-run"}},
@@ -59,7 +68,8 @@ func routes() []op.Route {
 		{Path: "change", Action: "show_file", Effect: "read"},
 		{Path: "change", Action: "export", Effect: "plan", Fixed: []string{"--offline"}},
 		{Path: "change", Action: "apply", Effect: "operator_cli"}, {Path: "change", Action: "verify", Effect: "verify"},
-		{Path: "survey", Action: "draft", Effect: "plan", Flags: "snapshot parallel", Fixed: []string{"--offline"}},
+		{Path: "survey", Action: "draft", Effect: "plan", Flags: "snapshot parallel min-samples exact-endpoints", Fixed: []string{"--offline"}},
+		{Path: "check", Action: "impact", Effect: "read", Flags: "snapshot check topic limit offset layer-offset revision", Required: "snapshot", Fixed: []string{"--impact"}},
 		{Path: "check", Action: "trial", Effect: "read", Flags: common + " snapshot"},
 		{Path: "check", Action: "trial.export", Effect: "plan", Flags: common + " snapshot", Fixed: []string{"--offline"}},
 		{Path: "settings.show", Effect: "read"}, {Path: "settings.validate", Effect: "read"},
@@ -73,7 +83,7 @@ func routes() []op.Route {
 			op.Route{Path: path, Action: "export", Effect: "plan", Flags: common + " snapshot", Fixed: []string{"--offline"}})
 	}
 	for _, q := range []op.Route{
-		{Path: "survey", Flags: "parallel"}, {Path: "coverage", Flags: "parallel"}, {Path: "explain", Flags: "device interface", Operands: "target"},
+		{Path: "survey", Flags: "parallel min-samples exact-endpoints"}, {Path: "coverage", Flags: "parallel"}, {Path: "explain", Flags: "device interface", Operands: "target"},
 	} {
 		live := q
 		live.Action, live.Effect, live.Fixed = "live", "collect", []string{"--live"}
@@ -207,6 +217,9 @@ func (s scope) bindMetadata(item *op.Operation, id string) {
 }
 
 func configure(s scope, item *op.Operation) {
+	if item.ID == "baseline.check.impact" {
+		item.ID = "baseline.policy.impact"
+	}
 	id := strings.TrimPrefix(item.ID, "baseline.")
 	item.OutputSchema = domain.OperationSchema(id, item.Effect)
 	props, _ := item.InputSchema["properties"].(fields)
@@ -233,14 +246,22 @@ func configure(s scope, item *op.Operation) {
 		s.bindMetadata(item, id)
 		return
 	}
-	invoke := item.Invoke
-	item.Invoke = func(ctx context.Context, in fields) (fields, error) {
+	bindInvocation(s, item, id, props)
+}
+
+func bindInvocation(s scope, item *op.Operation, id string, props fields) {
+	// Catalogs may compact their operation slice in place. Bind the route's
+	// own schema and ID before returning its handler to another package.
+	invoke, operationID := item.Invoke, item.ID
+	required, _ := item.InputSchema["required"].([]string)
+	required = slices.Clone(required)
+	props = maps.Clone(props)
+	item.Invoke = func(ctx context.Context, in fields) (result fields, err error) {
 		for key := range in {
 			if props[key] == nil {
 				return invalid(id), nil
 			}
 		}
-		required, _ := item.InputSchema["required"].([]string)
 		for _, k := range required {
 			if in[k] == nil {
 				return invalid(id), nil
@@ -248,7 +269,12 @@ func configure(s scope, item *op.Operation) {
 		}
 		args := maps.Clone(in)
 		c := invocation{scope: s, id: id}
-		defer func() { c.files.Close() }()
+		defer func() {
+			c.files.Close()
+			if finishErr := c.publication.Finish(ctx, c.published); finishErr != nil {
+				err = errors.Join(err, finishErr)
+			}
+		}()
 		if err := c.prepare(ctx, args); err != nil {
 			doc := invalid(id)
 			if field, ok := errors.AsType[bootstrap.FieldError](err); ok {
@@ -259,6 +285,12 @@ func configure(s scope, item *op.Operation) {
 		doc, err := invoke(context.WithValue(ctx, invocationKey{}, &c), args)
 		if err != nil {
 			return nil, err
+		}
+		if id == "status" {
+			c.statusActions(doc, in)
+		}
+		if id == "policy.impact" {
+			doc["operation"] = operationID
 		}
 		return c.finish(ctx, doc)
 	}
@@ -280,6 +312,7 @@ func declare(item *op.Operation, id string, props fields) {
 	case "change.plan":
 		addFile("report", false)
 		addFile("targets", false)
+		declareFindingScope(item, props)
 	case "explain":
 		addFile("report", false)
 	case "recheck", "recheck.live", "recheck.collect":
@@ -292,34 +325,23 @@ func declare(item *op.Operation, id string, props fields) {
 	case "change.verify":
 		props["reference"] = fields{"type": "string", "pattern": "^[a-f0-9]{32}$"}
 	}
-	if strings.HasPrefix(id, "survey") {
-		props["quorum"] = fields{"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.6}
-		if id != "survey.draft" {
-			props["draft"] = fields{"type": "boolean", "description": "内联返回 YAML 草案"}
-		}
-	}
+	declareSurvey(id, props)
+	declareGovernance(item, id, props)
 	if dim, ok := props["dimension"].(fields); ok {
 		dim["items"] = fields{"type": "string", "enum": []string{"configuration"}}
 	}
 	switch id {
 	case "change.plan", "collect":
 		props["export"] = fields{"type": "boolean", "description": "导出原生工件并返回相对路径"}
+	case "policy.impact":
+		item.Description = "在指定固定快照比较正式标准和候选策略工件，给出范围、放宽项和逐对象变化。仅试算，不销项。"
+		props["limit"] = fields{"type": "integer", "minimum": 1, "maximum": 100, "default": 50}
+		props["revision"] = fields{"type": "string", "pattern": "^[0-9a-f]{64}$"}
+		addFile("policy", true)
 	case "check.trial", "check.trial.export":
 		addFile("policy", true)
 	}
-	if id == "check.collect" || id == "report.collect" || id == "check.live" || id == "report.live" {
-		props["export"] = fields{"type": "string", "enum": []string{"json", "xlsx", "matrix", "text", "table"}, "description": "以指定格式导出同次观测的结果"}
-		item.InputSchema["not"] = fields{"required": []string{"export", "report-format"}}
-	}
-	if strings.HasPrefix(id, "check.") || strings.HasPrefix(id, "report.") || id == "check" || id == "report" {
-		formats := []string{"json", "matrix", "text", "table"}
-		key := "report-format"
-		if strings.HasSuffix(id, ".export") {
-			key = "format"
-			formats = append(formats, "xlsx")
-		}
-		props[key] = fields{"type": "string", "enum": formats, "default": "json"}
-	}
+	declareFormats(item, id, props)
 	if f, ok := props["kind"].(fields); ok {
 		f["enum"] = []string{"configuration", "runtime"}
 	}
@@ -332,7 +354,7 @@ func describe(item *op.Operation, id string) {
 		"check.trial.export": "导出含试算用途和策略摘要的离线报告。",
 		"change.export":      "导出已审阅计划的逐设备、逐阶段原生脚本。",
 		"change.show_file":   "离线审阅工件目录中的原生计划。",
-		"survey.draft":       "从所选配置生成可审阅的策略 YAML 工件。",
+		"survey.draft":       "从所选配置生成策略 YAML 草案，未达到推荐条件时返回分布，不发布工件。",
 	}
 	switch {
 	case descriptions[id] != "":
@@ -348,4 +370,68 @@ func describe(item *op.Operation, id string) {
 
 func invalid(id string) fields {
 	return term.OperationDocument("baseline."+id, "", fields{"schema": term.OperationSchema, "result_version": 1, "status": "invalid", "result": nil, "evidence": []any{}, "issues": []any{fields{"code": "invalid_arguments"}}, "next_actions": []any{}})
+}
+
+func surveyOptions(id string) bool {
+	return strings.HasPrefix(id, "survey") || id == "standard.suggest" || id == "standard.preview" || id == "standard.save"
+}
+
+func declareGovernance(item *op.Operation, id string, props fields) {
+	switch id {
+	case "status":
+		props["group_ref"] = fields{"type": "string", "pattern": "^[a-f0-9]{64}$"}
+		props["limit"] = fields{"type": "integer", "minimum": 1, "maximum": 100}
+		props["offset"] = fields{"type": "integer", "minimum": 0}
+		item.InputSchema["dependentRequired"] = fields{"offset": []string{"group_ref"}, "since": []string{"pending"}, "until": []string{"pending"}}
+	case "waivers":
+		props["state"] = fields{"type": "string", "enum": []string{"all", "active", "expiring", "expired", "unmatched"}}
+		props["days"] = fields{"type": "integer", "minimum": 0, "maximum": 365, "default": 7}
+		props["limit"] = fields{"type": "integer", "minimum": 1, "maximum": 100, "default": 50}
+		props["offset"] = fields{"type": "integer", "minimum": 0}
+	case "standard.preview", "standard.save":
+		delete(props, "exclude")
+		props["select"] = fields{"type": "array", "minItems": 1, "maxItems": 1, "items": fields{"type": "string", "pattern": "^(site|id)=[^ ,*?]+$"}}
+		props["params"] = fields{"type": "object", "minProperties": 1, "description": "显式指定的非敏感参数，如 servers 字符串数组。与 recommendation 二选一。"}
+		props["recommendation"] = fields{"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "同一快照、范围和样本条件下的建议摘要"}
+		item.InputSchema["oneOf"] = []any{fields{"required": []string{"params"}}, fields{"required": []string{"recommendation"}}}
+		if id == "standard.preview" {
+			props["limit"] = fields{"type": "integer", "minimum": 1, "maximum": 100, "default": 20}
+			props["revision"] = fields{"type": "string", "pattern": "^[0-9a-f]{64}$"}
+		}
+		if id == "standard.save" {
+			props["name"] = fields{"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"}
+			// A draft acknowledgement is never a device execution credential.
+			delete(props, "confirm")
+			item.InputSchema["required"] = []string{"snapshot", "check", "select", "confirmed_preview_sha256", "name"}
+			props["confirmed_preview_sha256"] = fields{"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "客户端沿用本轮试算的完整 preview_sha256。摘要仅绑定范围，保存须由用户另行明确确认"}
+		}
+	}
+}
+
+func declareSurvey(id string, props fields) {
+	if surveyOptions(id) {
+		props["quorum"] = fields{"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.6}
+		if samples, ok := props["min-samples"].(fields); ok {
+			samples["minimum"], samples["default"] = 1, survey.DefaultMinSamples
+		}
+		if strings.HasPrefix(id, "survey") && id != "survey.draft" {
+			props["draft"] = fields{"type": "boolean", "description": "内联返回 YAML 草案"}
+		}
+	}
+}
+
+func declareFormats(item *op.Operation, id string, props fields) {
+	if id == "check.collect" || id == "report.collect" || id == "check.live" || id == "report.live" {
+		props["export"] = fields{"type": "string", "enum": []string{"json", "xlsx", "matrix", "text", "table"}, "description": "以指定格式导出同次观测的结果"}
+		item.InputSchema["not"] = fields{"required": []string{"export", "report-format"}}
+	}
+	if strings.HasPrefix(id, "check.") || strings.HasPrefix(id, "report.") || id == "check" || id == "report" {
+		formats := []string{"json", "matrix", "text", "table"}
+		key := "report-format"
+		if strings.HasSuffix(id, ".export") {
+			key = "format"
+			formats = append(formats, "xlsx")
+		}
+		props[key] = fields{"type": "string", "enum": formats, "default": "json"}
+	}
 }

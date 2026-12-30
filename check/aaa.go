@@ -23,7 +23,7 @@ func aaaRules() []Rule {
 			facets(baseline.FacetAAA, baseline.FacetAAAAccounting)),
 			accounting),
 		assess.NewRule(meta("aaa.servers", titleAAAServers, assess.SeverityMedium, assess.CategoryConfiguration, aaa,
-			serverParams(2)...), aaaServers),
+			serverParams("aaa.servers")...), aaaServers),
 		assess.Check(meta("aaa.server_rank", titleAAAServerRank, assess.SeverityMedium, assess.CategoryConfiguration,
 			facets(baseline.FacetAAA)), serverRank),
 		assess.Check(meta("aaa.server_key", titleAAAServerKey, assess.SeverityHigh, assess.CategorySecurity, aaa),

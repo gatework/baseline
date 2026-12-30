@@ -163,6 +163,8 @@ func publishBundle(ctx context.Context, dir string, r report.Report, status stri
 	return receipt, err
 }
 
+var errBundleUncertain = errors.New("bundle publication durability uncertain")
+
 // Publish only completed, privately staged bundles. All writes have been
 // synchronized before the final directory rename.
 func publishDirectory(ctx context.Context, dir string, stage func(string) error) error {
@@ -189,9 +191,15 @@ func publishDirectory(ctx context.Context, dir string, stage func(string) error)
 		return err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
+		if _, statErr := os.Lstat(tmp); statErr != nil {
+			return errors.Join(errBundleUncertain, err)
+		}
 		return err
 	}
-	return disk.SyncDir(parent)
+	if err := disk.SyncDir(parent); err != nil {
+		return errors.Join(errBundleUncertain, err)
+	}
+	return nil
 }
 
 type bundleReader struct {
@@ -199,7 +207,8 @@ type bundleReader struct {
 	root    *os.Root
 	parts   []bundlePart
 	next    int
-	current *bytes.Reader
+	current bytes.Reader
+	block   []byte
 }
 
 func (r *bundleReader) Close() error { return r.root.Close() }
@@ -207,27 +216,50 @@ func (r *bundleReader) Read(p []byte) (int, error) {
 	if err := r.check(); err != nil {
 		return 0, err
 	}
-	if r.current == nil || r.current.Len() == 0 {
+	if r.current.Len() == 0 {
 		if r.next == len(r.parts) {
 			return 0, io.EOF
 		}
-		part := r.parts[r.next]
-		data, err := r.readFile(partName(r.next), part.Bytes)
-		if err != nil || len(data) != part.Bytes || evidence.DigestOf(data) != part.Digest {
-			return 0, rejectedReport("invalid_report_part", errReport)
+		if err := r.loadPart(); err != nil {
+			return 0, err
 		}
-		r.next++
-		r.current = bytes.NewReader(data)
 	}
 	return r.current.Read(p)
 }
 
-func (r *bundleReader) readFile(name string, limit int) ([]byte, error) {
+// Reuse one bounded buffer per open report. Authenticate the whole part
+// before exposing even its first byte. Read one byte beyond the declared
+// size so growth between Lstat and Read cannot go unnoticed.
+func (r *bundleReader) loadPart() error {
+	part := r.parts[r.next]
+	f, err := r.openFile(partName(r.next), part.Bytes)
+	if err != nil {
+		return rejectedReport("invalid_report_part", errReport)
+	}
+	defer f.Close()
+	r.current.Reset(nil)
+	if cap(r.block) < part.Bytes+1 {
+		r.block = make([]byte, part.Bytes+1)
+	}
+	n, err := io.ReadFull(f, r.block[:part.Bytes+1])
+	if n != part.Bytes || !errors.Is(err, io.ErrUnexpectedEOF) || evidence.DigestOf(r.block[:n]) != part.Digest {
+		return rejectedReport("invalid_report_part", errReport)
+	}
+	r.current.Reset(r.block[:n])
+	r.next++
+	return nil
+}
+
+func (r *bundleReader) openFile(name string, limit int) (*os.File, error) {
 	info, err := r.root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(limit) {
 		return nil, term.ErrResultEncoding
 	}
-	f, err := r.root.Open(name)
+	return r.root.Open(name)
+}
+
+func (r *bundleReader) readFile(name string, limit int) ([]byte, error) {
+	f, err := r.openFile(name, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +268,9 @@ func (r *bundleReader) readFile(name string, limit int) ([]byte, error) {
 }
 
 func reportInput(ctx context.Context, path string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -254,6 +289,15 @@ func reportInput(ctx context.Context, path string) (io.ReadCloser, error) {
 }
 
 func openBundle(ctx context.Context, root *os.Root) (io.ReadCloser, error) {
+	r, err := openBundleRef(ctx, root, "")
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// Bind the manifest to the stream used to verify part lengths and digests.
+func openBundleRef(ctx context.Context, root *os.Root, ref evidence.Digest) (*bundleReader, error) {
 	r := &bundleReader{check: ctx.Err, root: root}
 	defer func() {
 		if r.parts == nil {
@@ -262,7 +306,7 @@ func openBundle(ctx context.Context, root *os.Root) (io.ReadCloser, error) {
 	}()
 	raw, err := r.readFile("manifest.json", indexLimit)
 	var index bundleIndex
-	if err != nil || len(raw) > indexLimit || jsonv2.Unmarshal(raw, &index, jsonv2.RejectUnknownMembers(true)) != nil || index.Schema != bundleSchema || len(index.Parts) == 0 {
+	if err != nil || len(raw) > indexLimit || ref != "" && evidence.DigestOf(raw) != ref || jsonv2.Unmarshal(raw, &index, jsonv2.RejectUnknownMembers(true)) != nil || index.Schema != bundleSchema || len(index.Parts) == 0 {
 		return nil, rejectedReport("invalid_bundle", errReport)
 	}
 	total := 0

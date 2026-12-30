@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/operator/replay"
 	"github.com/gatework/netops/v2/store/environment"
 
 	"github.com/gatework/baseline/internal/bootstrap"
-	"github.com/gatework/baseline/policy"
 	"github.com/gatework/baseline/report"
 )
 
@@ -24,29 +22,8 @@ type complianceFact struct {
 	Objects  int           `json:"objects"`
 }
 
-var publicRules = sync.OnceValues(func() (map[string]bool, error) {
-	catalog, err := bootstrap.Catalog(&policy.Policy{})
-	if err != nil {
-		return nil, err
-	}
-	ids := map[string]bool{}
-	for _, id := range catalog.IDs() {
-		ids[string(id)] = true
-	}
-	return ids, nil
-})
-
-// PublicRule preserves built-in rule identities without disclosing user-defined names.
-func PublicRule(id string) (string, error) {
-	public, err := publicRules()
-	if err != nil {
-		return "", err
-	}
-	if id != "" && !public[id] {
-		return "custom", nil
-	}
-	return id, nil
-}
+// PublicRule hides user-defined rule names in public compliance reports.
+func PublicRule(id string) (string, error) { return bootstrap.PublicRule(id) }
 
 func savedCompliance(ctx context.Context, req replay.Request, base baselineRow, name func(string) (string, error)) (replay.Page[baselineRow], error) {
 	page := replay.Page[baselineRow]{Evidence: []string{base.ObservationID}}

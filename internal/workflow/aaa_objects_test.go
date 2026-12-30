@@ -62,7 +62,7 @@ func aaaObservation(t *testing.T, at int64, servers ...baseline.Server) (report.
 		t.Fatal(err)
 	}
 	src := &rep.Devices[0].Source
-	src.Origin, src.Identity, src.CapturedAt = cache.SourceCollected, cache.IdentityMatched, time.Unix(at, 0)
+	src.TimeBasis, src.Origin, src.Identity, src.CapturedAt = report.TimeObservation, cache.SourceCollected, cache.IdentityMatched, time.Unix(at, 0)
 	return rep, models["sw"]
 }
 

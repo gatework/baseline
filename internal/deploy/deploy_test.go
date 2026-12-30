@@ -23,6 +23,7 @@ import (
 
 	"github.com/gatework/baseline"
 	"github.com/gatework/baseline/remediate"
+	"github.com/gatework/baseline/report"
 )
 
 type testDevice struct {
@@ -81,7 +82,7 @@ func testPlan() remediate.Plan {
 	for _, ip := range []string{"192.0.2.11", "192.0.2.12"} {
 		d := device.Device{ID: ip, Name: "switch", Mgmt: netip.MustParseAddr(ip), Vendor: "h3c"}
 		a := remediate.Action{Qualification: "synthetic", Rules: []assess.RuleID{"ntp.servers"}, Status: remediate.Ready, Subject: "device:switch", Stages: []remediate.Stage{{Name: "add_targets", ConfigTargets: []string{"192.0.2.200 port=123"}, Commands: change.Commands("ntp-service unicast-server 192.0.2.200"), Verify: "ntp_sync", Rollback: change.Commands("undo ntp-service unicast-server 192.0.2.200")}}}
-		p.Devices = append(p.Devices, remediate.DevicePlan{Device: d, Vendor: "comware", SourceOrigin: cache.SourceCollected, SourceIdentity: cache.IdentityMatched, CapturedAt: time.Unix(100, 0), SaveProcedure: fakeProcedure(), SourceDigest: evidence.DigestString("before"), PolicyDigest: evidence.DigestString("policy"), Actions: []remediate.Action{a}})
+		p.Devices = append(p.Devices, remediate.DevicePlan{Device: d, Vendor: "comware", SourceTimeBasis: report.TimeObservation, SourceOrigin: cache.SourceCollected, SourceIdentity: cache.IdentityMatched, CapturedAt: time.Unix(100, 0), SaveProcedure: fakeProcedure(), SourceDigest: evidence.DigestString("before"), PolicyDigest: evidence.DigestString("policy"), Actions: []remediate.Action{a}})
 		p.Waves = append(p.Waves, []string{ip})
 	}
 	return seal(p)
@@ -490,5 +491,32 @@ func TestRestartBindsPendingToExactReadAndNativeCommit(t *testing.T) {
 		if _, err := Run(t.Context(), p, opt); err != nil || d.writes != 1 || d.saves != 0 {
 			t.Fatal("verified native commit did not reconcile", err)
 		}
+	}
+}
+
+func TestHistoricalTimeBinding(t *testing.T) {
+	t.Parallel()
+	p := testPlan()
+	p.Devices[0].SourceTimeBasis = report.TimeFile
+	if seal(p).Validate() == nil {
+		t.Fatal("accepted file time for ready action")
+	}
+	p.Devices[0].SourceTimeBasis = report.TimeObservation
+	p.Devices[0].CapturedAt = time.Now().Add(time.Hour)
+	if seal(p).Validate() == nil {
+		t.Fatal("accepted future observation")
+	}
+	p = testPlan()
+	p.Schema = 3
+	for i := range p.Devices {
+		p.Devices[i].SourceTimeBasis = ""
+	}
+	p = seal(p)
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	opt, ds := harness(t, p)
+	if _, err := Run(t.Context(), p, opt); err == nil || ds[p.Devices[0].Device.ID].writes != 0 {
+		t.Fatal("historical plan became executable")
 	}
 }

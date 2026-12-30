@@ -83,11 +83,22 @@ func sourceRef(p *baseline.Posture, line int) evidence.SourceRef {
 }
 
 // serverParams are the parameters of a server-list check.
-func serverParams(minimum int) []assess.Param {
+func serverParams(id string) []assess.Param {
 	return []assess.Param{
 		assess.List("servers"), assess.Text("order", string(OrderStrict)),
-		assess.Bool("exclusive", false), assess.Integer("min", minimum),
+		assess.Bool("exclusive", false), assess.Integer("min", serverMinimum(id)),
 	}
+}
+
+// Keep the validation floor and catalog default identical.
+func serverMinimum(id string) int {
+	switch id {
+	case "ntp.servers", "aaa.servers":
+		return 2
+	case "logging.hosts", "snmp.trap_hosts":
+		return 1
+	}
+	return 0
 }
 
 func serverSpec(in Input) (ServerSpec, error) {

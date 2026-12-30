@@ -25,6 +25,9 @@ type Assessment struct {
 }
 
 func artifactReport(ctx context.Context, dir, ref string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !artifact.ValidRef(ref) {
 		return nil, rejectedReport("invalid_report", errReport)
 	}
@@ -68,18 +71,38 @@ func ReadAssessment(ctx context.Context, dir, ref, env, key string, members *dev
 // document, inventory bindings and every referenced rule have been validated.
 // The returned report contains metadata and checks but no devices.
 func VisitAssessment(ctx context.Context, dir, ref, env string, members *device.Inventory, visit func(report.Device, []report.Check) error) (Assessment, error) {
+	return visitReport(visit, func(p *reportProjection) (Assessment, error) {
+		return readAssessment(ctx, dir, ref, env, members, p)
+	})
+}
+
+// Path-based reads stay local to the native CLI. The operator always uses
+// artifactReport and its environment-bound root, including on the second pass.
+func visitLocalReport(ctx context.Context, path string, binding reportBinding, visit issueVisitor) (Assessment, error) {
+	return visitReport(visit, func(p *reportProjection) (Assessment, error) {
+		f, err := reportInput(ctx, path)
+		if err != nil {
+			return Assessment{}, err
+		}
+		defer f.Close()
+		b := binding
+		return decodeAssessment(ctx, f, &b, p)
+	})
+}
+
+func visitReport(visit issueVisitor, read func(*reportProjection) (Assessment, error)) (Assessment, error) {
 	if visit == nil {
 		return Assessment{}, rejectedReport("invalid_report", errReport)
 	}
 	p := reportProjection{visit: visit}
-	out, err := readAssessment(ctx, dir, ref, env, members, &p)
+	out, err := read(&p)
 	if err != nil || !p.deferred {
 		return out, err
 	}
 	// JSON does not require checks to precede devices. Only this uncommon
 	// order needs a second streaming pass. Bind both passes to identical bytes.
 	p = reportProjection{visit: visit, checks: out.Report.Checks}
-	replay, err := readAssessment(ctx, dir, ref, env, members, &p)
+	replay, err := read(&p)
 	if err != nil {
 		return Assessment{}, err
 	}
@@ -99,13 +122,21 @@ func readAssessment(ctx context.Context, dir, ref, env string, members *device.I
 	}
 	defer f.Close()
 	b := reportBinding{environment: env, members: members}
-	digest := sha256.New()
-	r, err := p.decode(ctx, io.TeeReader(f, digest), reportLimit(f), &b)
+	out, err := decodeAssessment(ctx, f, &b, p)
 	if err != nil {
 		return Assessment{}, err
 	}
-	if r.PolicyBasis != policyFormal || r.Environment != env || p.count == 0 {
+	if out.Report.PolicyBasis != policyFormal || out.Report.Environment != env || p.count == 0 {
 		return Assessment{}, rejectedReport("formal_report_required", errReport)
+	}
+	return out, nil
+}
+
+func decodeAssessment(ctx context.Context, f io.Reader, b *reportBinding, p *reportProjection) (Assessment, error) {
+	digest := sha256.New()
+	r, err := p.decode(ctx, io.TeeReader(f, digest), reportLimit(f), b)
+	if err != nil {
+		return Assessment{}, err
 	}
 	return Assessment{Report: r, Partial: b.partial, Digest: evidence.Digest(hex.EncodeToString(digest.Sum(nil)))}, nil
 }
@@ -134,7 +165,7 @@ func (p *reportProjection) decode(ctx context.Context, input io.Reader, limit in
 		if err := jsonv2.UnmarshalDecode(dec, &d); err != nil {
 			return err
 		}
-		if err := refs.device(d.Device.ID); err != nil {
+		if err := refs.device(d.Device.ID, d.Rules); err != nil {
 			return err
 		}
 		if err := b.check(d.Device, d.Source.Environment); err != nil {
@@ -153,7 +184,7 @@ func (p *reportProjection) decode(ctx context.Context, input io.Reader, limit in
 		}
 		return nil
 	})
-	r, err := decodeInto(input, limit, b, &meta, jsonv2.WithUnmarshalers(selectRows))
+	r, err := decodeInto(ctx, input, limit, b, &meta, jsonv2.WithUnmarshalers(selectRows))
 	if visitErr != nil {
 		return report.Report{}, visitErr
 	}

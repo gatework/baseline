@@ -73,6 +73,9 @@ func (s *networkSource) readPeer(ctx context.Context, d device.Device) (string, 
 func (s *networkSource) fromObservation(mode cache.Mode, obs archive.Observation, err error) (string, report.Source, error) {
 	src := report.Source{Environment: s.environment, Status: backup.StatusAvailable}
 	src.BatchID = obs.BatchID
+	if proof := obs.Proof(); proof != nil && proof.Failure == "" && proof.Digest == obs.Digest && proof.ObservedAt.Equal(obs.RecordedAt) {
+		src.TimeBasis = report.TimeObservation
+	}
 	if mode == cache.ModeOffline && obs.Cached && !obs.RecordedAt.IsZero() && s.now != nil {
 		age := s.now().Sub(obs.RecordedAt)
 		src.Stale = age < 0 || age > s.peerTTL

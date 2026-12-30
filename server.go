@@ -61,6 +61,12 @@ type Server struct {
 	Line        int   `json:"line,omitempty"` // configuration line, for evidence
 }
 
+// Serves reports whether an AAA endpoint handles function. An unqualified
+// endpoint is shared across all functions in its group.
+func (s Server) Serves(function string) bool {
+	return s.Function == "" || s.Function == function
+}
+
 // Ordered returns the servers in effective order: explicit primaries
 // first, then secondaries, then the rest in configured order. The sort is
 // stable, so servers of one rank keep their configured order.
@@ -115,7 +121,7 @@ type ServerGroup struct {
 func (g ServerGroup) For(function string) []Server {
 	var out []Server
 	for _, s := range g.Servers {
-		if s.Function == "" || s.Function == function {
+		if s.Serves(function) {
 			out = append(out, s)
 		}
 	}

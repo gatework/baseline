@@ -123,3 +123,15 @@ func detect(text string) string {
 	}
 	return ""
 }
+
+// ConflictingDialect checks known inventory keys before applying vendor defaults. Use
+// the same registry as the caller, including any explicit assessment aliases.
+// An unknown key leaves the ordinary platform or text fallback available.
+func (r *Registry) ConflictingDialect(d device.Device) bool {
+	if d.Vendor == "" || d.Platform == "" {
+		return false
+	}
+	vendor, knownVendor := r.For(device.Device{Vendor: d.Vendor}, "")
+	platform, knownPlatform := r.For(device.Device{Platform: d.Platform}, "")
+	return knownVendor && knownPlatform && vendor.Vendor() != platform.Vendor()
+}

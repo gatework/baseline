@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/gatework/netops/v2/assess"
 	"github.com/gatework/netops/v2/cache"
@@ -15,6 +16,11 @@ import (
 // Outcomes records explicit assessment objects for comparison. An object
 // absent from the next check is never inferred to have passed.
 func (r Report) Outcomes(collection string) ([]assess.Observation, error) {
+	return r.OutcomesAt(collection, time.Now())
+}
+
+// OutcomesAt evaluates each device against the same comparison time.
+func (r Report) OutcomesAt(collection string, at time.Time) ([]assess.Observation, error) {
 	var out []assess.Observation
 	for i := range r.Devices {
 		d := &r.Devices[i]
@@ -23,7 +29,7 @@ func (r Report) Outcomes(collection string) ([]assess.Observation, error) {
 		if d.Source.Digest.Valid() {
 			ref = evidence.ObservationID(collection, key, 0)
 		}
-		verified := d.Source.VerifiedForClosure() && d.Error == ""
+		verified := d.Source.VerifiedForClosureAt(at) && d.Error == ""
 		statuses := d.CheckStatuses(r.Checks)
 		findings := make(map[assess.RuleID][]Result)
 		for _, v := range d.Results {

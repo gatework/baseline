@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 
+	"github.com/gatework/baseline/internal/cli"
+
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/inventory"
 	op "github.com/gatework/netops/v2/operator"
@@ -14,6 +16,7 @@ import (
 // file on every call. The derived key index only covers one immutable
 // inventory and never retains a request's access decisions or observations.
 type catalogReaders struct {
+	reports   cli.ReportIndex
 	inventory inventory.FileReader
 	snapshots snapshot.SetReader
 

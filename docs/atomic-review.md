@@ -25,11 +25,15 @@
 
 ### 模型应该怎样调用
 
-无采集权限且有完整读取范围时可见 11 项。受限身份可见更少。HTTP 的 `environment` 由服务固定。客户端每次连接以实际的 `tools/list` 及其中的输入输出 Schema 为准。CLI 用 `netops describe baseline.assess --json` 查看单项契约。
+在 baseline-ai 目录中，拥有完整读取范围的身份可见 15 项，显式授权单设备补采后可见 16 项。受限身份可见更少。HTTP 的 `environment` 由服务固定。客户端每次连接以实际的 `tools/list` 及其中的输入输出 Schema 为准。CLI 用 `netops describe baseline.assess --json` 查看单项契约。
 
 | MCP 工具 | 主要输入 | 模型可以采用的结论 |
 | --- | --- | --- |
 | `baseline_rules` | 可选 `rule`、`topic`、`platform` | 按专项和平台可巡检能力筛选，返回规则依据与默认严重度。最终风险取实际生效策略 |
+| `baseline_report_list` | 报告目录或最新两份固定报告 | 由 `next_actions` 传递固定引用。检查损坏或缺失提示 |
+| `baseline_risk_compare` | 两份固定报告引用 | 查新增、持续、待核实的风险和可比分母，后一次通过仍需单项复验 |
+| `baseline_device_resolve` | 已授权环境内的设备线索 | 选取唯一设备键，候选不唯一时请用户选择 |
+| `baseline_sources` | 设备键，可携带原问题上下文 | 区分巡检和复验来源，按可用性与时间排序，不能用文件时间销项 |
 | `baseline_current` | 可选设备和维度 | 当前观测状态和缺口。不要把回退来源当成本次成功 |
 | `baseline_collections` | 可选 `before` | 已有批次与时间 |
 | `baseline_members` | `collection_id` 或 `snapshot_id` | 找到该次证据中的设备键。成员清单按权限包含设备标识 |
@@ -43,6 +47,15 @@
 | `baseline_refresh_one` | 唯一 `device_key` | 另需 `collect`，只在用户明确要求时读取一台的配置。批量走受控任务 |
 
 固定证据是一个快照或一个批次。两个 ID 不能同时传入。报告传环境 `artifacts/` 下相对名称，单个文件或完整分片目录均可。优先用正式报告作稳定的风险列表。针对同一快照重新评估会使用当前策略，不能替代历史结论。
+
+### 让客户端从问题走到证据
+
+- 首次连接逐页读取 `tools/list`，直到没有 `nextCursor`。目录分页与业务结果的 `next_offset` 相互独立。遵循服务端暴露的操作、权限和参数，按 `next_actions` 的 `operation` 与工具元数据匹配。行内 `next_step` 只描述建议。
+- 交接时用 `report.list` 取得报告引用。用户明确要求最近两份且范围、完整性和顺序可判定时，`latest=true` 才建议比较。遇到同刻、坏分片、范围变化或不足两份时先处理提示。两份报告使用 `risk.compare`，单设备原报告与另一份配置使用 `compare`。先读设备规则对的可比分母，再读新增和持续风险。可比为零不能声称无风险。
+- 用 `findings` 按规则、站点、平台或设备分组。从固定报告结果取得 `group_ref`，保留相同 `report_ref` 和原设备、规则条件，下钻到 `findings` 或 `gaps`。切换筛选应从第一页开始。问题的 `state` 和最低 `severity` 影响行与 `total`，`summary` 和 `status` 反映筛选前的范围。
+- 动态评估把 `assessment_ref` 连同固定证据、设备、规则传给后续查询。策略、来源可靠性、对象或豁免变化会要求重新评估。自定义规则已移除时重新查询规则目录。每个工具的 `revision` 只用于自身分页。多个证据候选的 `requires_choice` 表示需要选择，禁止默认代选。缺证时保留原报告与问题引用回到 `sources`。
+- `assess`、`findings`、`gaps` 可选 `view=compact`，默认每页 10 行。单设备页可共享 `device_key` 与 `evidence_ref`，优先读取行内值，缺失时读取页头。需要策略细节时使用默认完整视图或单项诊断。判断业务恢复还须遵循 `runtime_review`，仅有配置修复不能证明服务恢复。端口联查需要固定配置、运行批次与同一设备的对象键。
+- 当前演进无需迁移存储。回退客户端时重新发现目录，丢弃缓存的游标、评估引用与分组引用，历史报告继续按原版本读取。
 
 ### 调用示例与读取顺序
 
@@ -66,7 +79,7 @@ netops evidence baseline.finding.recheck --report audit --device-key "$KEY" --fi
 1. 解析 `structuredContent` 或 CLI 的单份 JSON。核对 `schema=gatework.operation.v2`、`operation`、`result_version=1` 和 `status`。CLI 的 `findings` 可返回 3，`partial` 可返回 1。先检查 `issues`，不能仅凭退出码丢弃部分结果。
 2. 规则、评估、风险、诊断、缺证、比较和复验读取 `result.summary` 与 `result.rows`。区分 `open`、`waived`、`gaps`。证据不存在时可能返回 `result=null` 和 `evidence_unavailable`。不能把空页、缺证或未知值解释为全部合规。
 3. 用 `device_key`、`object_key`、`finding_id` 关联记录，保留原报告、`revision`、`evidence_ref` 和策略依据。ID 是不透明值。行号只供定位。对单项诊断，`fact` 仅在允许且有把握时提供，例如 `{"property":"utc_offset","expected":"+08:00","observed":"+07:00"}`。不从缺失字段猜测原文。最多给 16 个去重行号，更多行在本机复核。
-4. 每页默认 20 条，上限 100 条，结构化响应预算 64 KiB。上述七个查询和 `baseline.current` 沿用相同输入，把 `next_offset` 作为下一页的 `offset` 并附 `revision`。遇到 `revision_changed` 从头读取。批次清单使用 `next_before` 按结束时间和批次 ID 倒序续查，迟到的历史批次可能在后续页出现。固定批次或快照的成员、固定批次模型回放使用自身的 `next_offset`，同一轮保持批次、表和解析器版本不变。不要按实际返回条数自行推算下一页。
+4. 每页默认 20 条，上限 100 条，结构化响应预算 64 KiB。支持偏移量的查询和 `baseline.current` 沿用相同输入，把 `next_offset` 作为下一页的 `offset` 并附 `revision`。遇到 `revision_changed` 从头读取。批次清单使用 `next_before` 按结束时间和批次 ID 倒序续查，迟到的历史批次可能在后续页出现。固定批次或快照的成员、固定批次模型回放使用自身的 `next_offset`，同一轮保持批次、表和解析器版本不变。不要按实际返回条数自行推算下一页。
 5. 有缺口先查 `issues` 和 `next_actions`，可选择其他固定证据。只有后次证据经核验、时间严格更晚、独立且对象和策略可比，才可能得到 `config_resolved`。复验回执中的 `service_recovery=not_verified` 必须保留，业务恢复另验。
 
 ### 复验与版本迁移

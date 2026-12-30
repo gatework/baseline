@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,9 +16,9 @@ import (
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/collection"
 	"github.com/gatework/netops/v2/device"
-	"github.com/gatework/netops/v2/term"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/remediate"
 	"github.com/gatework/baseline/report"
@@ -58,6 +59,9 @@ func (a *app) repairRecheck() *cobra.Command {
 			return workflow.ErrNoTargets
 		}
 		saved.Devices = slices.DeleteFunc(saved.Devices, func(d report.Device) bool { return len(d.Results) == 0 })
+		if err := a.restoreTimes(cmd.Context(), saved.Devices); err != nil {
+			return err
+		}
 		sink := newReceiptSink(len(saved.Devices), a.scratchDir)
 		defer sink.close()
 		if err := a.recheckRows(cmd, opt, saved, sink); err != nil {
@@ -78,10 +82,12 @@ func (a *app) repairRecheck() *cobra.Command {
 
 func printRecheck(w io.Writer, rows []remediate.RecheckReceipt) error {
 	for _, r := range rows {
-		if _, err := fmt.Fprintf(w, "%s %s %s %s %s %s %s %s %s %s 原有=%d 未结=%d 豁免=%d\n",
-			term.SingleLine(r.Device), term.SingleLine(string(r.Rule)), term.SingleLine(r.Subject.String()), term.SingleLine(r.ObjectKey),
-			term.SingleLine(r.Port), term.SingleLine(r.Binding), term.SingleLine(r.Deviation), term.SingleLine(r.Endpoint), r.State, r.Reason,
-			r.PriorCount, r.OpenCount, r.WaivedCount); err != nil {
+		reason := "-"
+		if r.Reason != "" {
+			reason = reasonText(r.Reason) + " (" + sanitize(r.Reason) + ")"
+		}
+		object := cmp.Or(r.Port, r.ObjectKey, r.Subject.String())
+		if _, err := fmt.Fprintf(w, "%s  %s  %s  %s (%s)  %s  %d/%d/%d\n", sanitize(r.Device), sanitize(string(r.Rule)), sanitize(object), verificationText(r.State), sanitize(r.State), reason, r.PriorCount, r.OpenCount, r.WaivedCount); err != nil {
 			return runError(err)
 		}
 	}
@@ -207,4 +213,40 @@ func reviewedTargets(reviewed map[string]bool) func([]device.Device) error {
 		}
 		return nil
 	}
+}
+
+func (a *app) buildReview(ctx context.Context) (*bootstrap.App, error) {
+	cfg, err := a.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Pinned == nil {
+		return a.buildLoaded(ctx, cfg)
+	}
+	history, err := a.reviewHistory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return history.BuildReviewSnapshot(ctx, cfg, a.env.Now())
+}
+
+func (a *app) reviewHistory(ctx context.Context) (bootstrap.History, error) {
+	dir, name, inv, err := a.snapshotInventory(ctx)
+	if err != nil || inv == nil {
+		return bootstrap.History{}, err
+	}
+	h := bootstrap.History{Environment: name, Snapshots: dir, DatabaseRoot: a.runtimeEnv().DatabaseTarget(name), Members: inv}
+	return h.WithNaming(*a.resolved)
+}
+
+// Unavailable local history leaves the source unqualified. Cancellation must
+// still abort the operation, including during inventory resolution.
+func (a *app) restoreTimes(ctx context.Context, rows []report.Device) error {
+	var history bootstrap.History
+	if slices.ContainsFunc(rows, func(d report.Device) bool {
+		return (d.Source.TimeBasis == "" || d.Source.TimeBasis == report.TimeObservation) && (d.Source.Snapshot.Valid() || d.Source.BatchID != "")
+	}) {
+		history, _ = a.reviewHistory(ctx)
+	}
+	return history.RestoreTimes(ctx, rows)
 }

@@ -19,6 +19,9 @@ import (
 func printRepairPlan(cmd *cobra.Command, p remediate.Plan) {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "计划 %s\n", p.Digest)
+	if p.ReportDigest != "" {
+		fmt.Fprintf(out, "原报告摘要 %s\n", p.ReportDigest)
+	}
 	for i, w := range p.Waves {
 		fmt.Fprintf(out, "批次 %d  %s\n", i+1, term.SingleLine(strings.Join(w, ", ")))
 	}
@@ -33,10 +36,16 @@ func printRepairPlan(cmd *cobra.Command, p remediate.Plan) {
 		for _, a := range d.Actions {
 			resource, reason := describeAction(a)
 			fmt.Fprintf(out, "  %s  %s  %s  %s  %v\n", a.Status, term.SingleLine(fmt.Sprint(a.Rules)), resource, reason, a.Lines)
+			for _, f := range a.Findings {
+				fmt.Fprintf(out, "    问题  %s  对象  %s\n", term.SingleLine(f.Finding), term.SingleLine(f.Object))
+			}
 			for _, s := range a.Stages {
 				fmt.Fprintf(out, "    %s  验证 %s\n", term.SingleLine(s.Name), term.SingleLine(s.Verify))
 				for _, c := range s.Commands {
-					fmt.Fprintf(out, "      %s\n", term.SingleLine(c.Text))
+					fmt.Fprintf(out, "      %s\n", term.SingleLine(c.Display()))
+				}
+				for _, c := range s.Rollback {
+					fmt.Fprintf(out, "      回退  %s\n", term.SingleLine(c.Display()))
 				}
 			}
 		}
@@ -54,11 +63,16 @@ func printRepairCapabilities(cmd *cobra.Command, rows []bootstrap.RepairCapabili
 	}
 }
 
-func printDeployment(cmd *cobra.Command, r deploy.Report) {
+func printDeployment(cmd *cobra.Command, r deploy.Report, environment string) {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "执行 %s  计划 %s  %s  %s\n", term.SingleLine(r.Run), term.SingleLine(r.Plan), term.SingleLine(r.Operation), term.SingleLine(r.Status))
+	if r.Operation == deploy.ManualRegistration && r.Status == deploy.Registered {
+		args := []string{"change", "--verify", r.Run, "--environment", environment}
+		fmt.Fprintf(out, "人工整改已登记，未连接设备。待人工执行并获准在线复验后核对配置、业务和持久化。运行状态请独立联查。\n在线复验  %s %s\n", cliPrefix(), term.ShellCommand(args))
+		return
+	}
 	if r.Origin != "" {
-		fmt.Fprintln(out, "原下发", term.SingleLine(r.Origin))
+		fmt.Fprintln(out, "原执行或登记", term.SingleLine(r.Origin))
 	}
 	if r.Failure != "" {
 		fmt.Fprintln(out, "失败原因", term.SingleLine(string(r.Failure)))

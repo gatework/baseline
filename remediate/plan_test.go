@@ -36,7 +36,7 @@ func sample(tb testing.TB) (report.Report, map[string]*baseline.Posture) {
 		tb.Fatal(err)
 	}
 	dev := device.Device{ID: "access-1", Mgmt: netip.MustParseAddr("192.0.2.11"), Vendor: "h3c"}
-	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{Origin: cache.SourceCollected, Identity: cache.IdentityMatched, CapturedAt: time.Unix(100, 0), Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}
+	d := report.Device{Device: dev, Vendor: "comware", Source: report.Source{TimeBasis: report.TimeObservation, Origin: cache.SourceCollected, Identity: cache.IdentityMatched, CapturedAt: time.Unix(100, 0), Status: backup.StatusAvailable, Digest: doc.RawDigest()}, Coverage: evidence.Coverage{}.With(baseline.FacetSNMP, evidence.StatusComplete)}
 	var checks []report.Check
 	for _, id := range []assess.RuleID{"snmp.community_acl", "snmp.default_community"} {
 		checks = append(checks, report.Check{ID: id, Requires: []evidence.Dimension{baseline.FacetSNMP}})
@@ -48,6 +48,9 @@ func sample(tb testing.TB) (report.Report, map[string]*baseline.Posture) {
 		ref := evidence.SourceRef{Device: dev.ID, Command: "configuration", Digest: doc.RawDigest(), Line: 38}
 		d.Results = append(d.Results, report.Result{Finding: assess.Finding{Rule: id, Subject: sub, Evidence: []evidence.SourceRef{ref}}})
 	}
+	// The declaration is read-only, but write permission was checked.
+	checks = append(checks, report.Check{ID: "snmp.write_community", Requires: []evidence.Dimension{baseline.FacetSNMP}})
+	d.Rules = append(d.Rules, assess.RuleOutcome{Rule: "snmp.write_community", State: assess.RuleRan})
 	return report.Report{SchemaVersion: report.SchemaVersion, Checks: checks, Devices: []report.Device{d}}, map[string]*baseline.Posture{dev.ID: {Device: dev, Config: doc}}
 }
 
@@ -89,6 +92,47 @@ func TestReviewedCommunity(t *testing.T) {
 	plan.Devices[0].Actions[0].Stages[0].Commands[0].Text = "other"
 	if !errors.Is(plan.Validate(), remediate.ErrInvalid) {
 		t.Fatal("edited commands accepted")
+	}
+}
+
+func TestPlanRejectsMismatchedModelBeforeRendering(t *testing.T) {
+	t.Parallel()
+
+	// A shared template may produce identical bytes across different devices
+	// or logical views. Matching the inventory key alone cannot bind a model.
+	for name, change := range map[string]func(*device.Device){
+		"address":  func(d *device.Device) { d.Mgmt = netip.MustParseAddr("192.0.2.12") },
+		"view":     func(d *device.Device) { d.Labels = map[string]string{"view": "other"} },
+		"platform": func(d *device.Device) { d.Platform = "ios" },
+		"owner":    func(d *device.Device) { d.ExecutionOwner = "other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rep, models := sample(t)
+			model := models[rep.Devices[0].Device.ID]
+			model.Version = "other-version"
+			change(&model.Device)
+
+			render := func(remediate.RenderInput) remediate.RenderResult {
+				t.Error("renderer reached with an unrelated model")
+				return remediate.RenderResult{Status: remediate.Manual}
+			}
+			plan, err := remediate.Build(&rep, rep, models, render)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.Devices) != 1 || len(plan.Waves) != 0 {
+				t.Fatal("expected one unscheduled device")
+			}
+			d := plan.Devices[0]
+			if d.Version != "" || d.StateDigest != "" {
+				t.Error("unrelated model metadata retained")
+			}
+			if len(d.Actions) != 1 || d.Actions[0].Status != remediate.Blocked ||
+				d.Actions[0].Reason != "source_model_mismatch" {
+				t.Fatal("mismatched model was not blocked")
+			}
+		})
 	}
 }
 
@@ -333,5 +377,20 @@ func TestPlanDigestIncludesOnlyReviewedBatches(t *testing.T) {
 	p.Collections[0] = "another"
 	if !errors.Is(p.Validate(), remediate.ErrInvalid) {
 		t.Fatal("substituted batch accepted")
+	}
+}
+
+func TestIncompleteCommunityReviewDoesNotRender(t *testing.T) {
+	t.Parallel()
+	rep, models := sample(t)
+	// The omitted outcome had no open finding, but the migration would still
+	// replace the complete declaration, including its access mode.
+	rep.Devices[0].Rules = rep.Devices[0].Rules[:2]
+	plan, err := remediate.Build(nil, rep, models, func(remediate.RenderInput) remediate.RenderResult {
+		t.Fatal("rendered migration with incomplete permission review")
+		return remediate.RenderResult{}
+	})
+	if err != nil || len(plan.Devices) != 1 || len(plan.Devices[0].Actions) != 1 || plan.Devices[0].Actions[0].Status != remediate.Blocked {
+		t.Fatalf("incomplete community review: %v", err)
 	}
 }

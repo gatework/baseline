@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/baseline"
+	"github.com/gatework/baseline/internal/workflow"
 	"github.com/gatework/baseline/report"
 )
 
@@ -28,15 +29,11 @@ func (a *app) coverageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "coverage", Short: shortCoverage, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			xs, selected, err := a.extract(cmd)
+			devices, selected, err := extractRows(cmd, a, workflow.Extracted.DeviceResult)
 			if err != nil {
 				return err
 			}
-			devices := make([]report.Device, 0, len(xs))
-			for _, x := range xs {
-				devices = append(devices, x.DeviceResult())
-			}
-			rep := report.New(a.env.Now(), nil, devices)
+			rep := report.Report{Devices: devices}
 			out := bufio.NewWriter(cmd.OutOrStdout())
 			facets := baseline.Facets()
 			rows := rep.Coverage(facets)
@@ -44,7 +41,7 @@ func (a *app) coverageCmd() *cobra.Command {
 				return err
 			}
 			if a.json {
-				return incompleteExtraction(xs)
+				return incompleteExtraction(devices)
 			}
 			c := selected.Source
 			fmt.Fprintf(out, textSource, c.Selected, c.Available, c.Missing, c.Invalid, c.Conflicts)
@@ -79,7 +76,7 @@ func (a *app) coverageCmd() *cobra.Command {
 			if err := out.Flush(); err != nil {
 				return runError(err)
 			}
-			return incompleteExtraction(xs)
+			return incompleteExtraction(devices)
 		},
 	}
 }

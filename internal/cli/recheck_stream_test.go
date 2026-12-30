@@ -259,3 +259,51 @@ func TestLinkedOversizeRecheckGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestReportOutcomesValidatedBeforeProjection(t *testing.T) {
+	t.Parallel()
+	sel, err := device.ParseSelector("id=a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, second string
+		invalid      bool
+	}{
+		{"extra", "unselected", false},
+		{"duplicate", "clock.timezone", true},
+		{"missing_id", "", true},
+	} {
+		body := fmt.Sprintf(`{"schema":"gatework.operation.v2","operation":"baseline.report","result_version":1,"status":"ok","result":{"schema_version":6,"devices":[{"device":{"id":"a"}},{"device":{"id":"b"},"rules":[{"rule":"clock.timezone","state":"disabled"},{"rule":"%s","state":"ran"}]}],"checks":[{"id":"clock.timezone"}]}}`, tc.second)
+		_, full := decodeReport(t.Context(), strings.NewReader(body), &reportBinding{})
+		_, selected := decodeSelected(t.Context(), strings.NewReader(body), maxReportBytes, &reportBinding{}, sel.Match)
+		_, recheck := decodeRecheckReport(t.Context(), strings.NewReader(body), sel, nil, &reportBinding{})
+		for name, got := range map[string]error{"full": full, "selected": selected, "recheck": recheck} {
+			issue, ok := term.IssueOf(got)
+			if tc.invalid && (!ok || issue.Code != "invalid_report_rules") || !tc.invalid && got != nil {
+				t.Errorf("%s/%s: %v", tc.name, name, got)
+			}
+		}
+	}
+}
+
+func TestReportReadsHonorCancellationAtBothBoundaries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const data = `{"schema":"gatework.operation.v2","operation":"baseline.report","result_version":1,"status":"ok","result":{"schema_version":6,"checks":[{"id":"ntp.servers"}],"devices":[{"device":{"id":"a"}}]}}`
+	path := filepath.Join(dir, "report.json")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := openReportContext(ctx, path, &reportBinding{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled report: %v", err)
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	p := reportProjection{visit: func(report.Device, []report.Check) error { cancel(); return nil }}
+	if _, err := p.decode(ctx, strings.NewReader(data), maxReportBytes, &reportBinding{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled final visit: %v", err)
+	}
+}

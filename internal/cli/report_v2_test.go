@@ -15,7 +15,7 @@ func TestReportV2ReplayContract(t *testing.T) {
 	t.Parallel()
 	const valid = `{"schema":"gatework.operation.v2","operation":"baseline.check","result_version":1,"status":"ok","result":{"schema_version":6,"devices":[],"checks":[{"id":"ntp.servers"}]}}`
 	history := strings.Replace(valid, `"schema_version":6`, `"schema_version":5`, 1)
-	if _, err := decodeReport(strings.NewReader(history), &reportBinding{historical: true}); err != nil {
+	if _, err := decodeReport(t.Context(), strings.NewReader(history), &reportBinding{historical: true}); err != nil {
 		t.Fatalf("historical explanation: %v", err)
 	}
 	if _, err := decodeRecheckReport(t.Context(), strings.NewReader(history), device.Selector{}, nil, &reportBinding{}); err == nil {

@@ -68,9 +68,15 @@ func (s ruleScope) wired() bool {
 	return len(s.selected) == 0 || slices.Contains(s.selected, "nac.ports") || slices.Contains(s.selected, "nac.dot1x")
 }
 
-// EndHost consumes confirmed links in the edge and VLAN 1 rules.
+// NeedsPeers reports whether evaluating these rules can use archived peers.
+// An empty selection means the complete catalog, including link corroboration.
+func NeedsPeers(ids []assess.RuleID) bool {
+	scope := ruleScope{selected: ids}
+	return scope.wired() || slices.Contains(ids, "iface.edge") || slices.Contains(ids, "iface.vlan1")
+}
+
 func (s ruleScope) topology() bool {
-	return s.wired() || !s.excluded["iface.edge"] || !s.excluded["iface.vlan1"]
+	return NeedsPeers(s.selected)
 }
 
 func (r *Runner) ruleScope(ids []assess.RuleID) (ruleScope, error) {

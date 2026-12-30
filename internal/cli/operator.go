@@ -11,6 +11,9 @@ import (
 	ncli "github.com/gatework/netops/v2/cli"
 )
 
+// NativeCommands includes local report files, which are never linked operations.
+func NativeCommands() *cobra.Command { return (&app{}).root() }
+
 // OperatorCommands returns a fresh command tree for operation discovery.
 func OperatorCommands() *cobra.Command { return (&app{env: Env{linked: true}}).root() }
 

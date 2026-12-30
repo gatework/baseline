@@ -28,6 +28,9 @@ func (a *App) Remediation(ctx context.Context, sel device.Selector, ids []assess
 		return remediate.Plan{}, err
 	}
 	if saved != nil {
+		if saved.StandardDigest != "" && (a.Policy == nil || saved.StandardDigest != a.Policy.Digest()) {
+			return remediate.Plan{}, errors.New("正式策略版本已变化，请重新检查并审阅问题范围")
+		}
 		s, err = s.Reviewed(saved.Devices, sel)
 		if err != nil {
 			return remediate.Plan{}, err

@@ -24,15 +24,24 @@ func nacRules() []Rule {
 		domainRule{assess.Check(meta("nac.domain", titleNACDomain, assess.SeverityMedium, assess.CategoryConfiguration, f,
 			assess.Text("domain", "")), nacDomain)},
 		assess.Check(meta("nac.method", titleNACMethod, assess.SeverityLow, assess.CategorySecurity, f,
-			assess.Text("method", "eap")), func(in Input) []assess.Finding {
-			p := in.Model
-			want := in.Params.Text("method")
-			if !p.NAC.Dot1x || want == "" || strings.EqualFold(p.NAC.Method, want) {
-				return nil
-			}
-			return []assess.Finding{found(p, device(p).Child("nac", "method"), p.NAC.Line, fixNAC, detailMethod, p.NAC.Method, want)}
-		}),
+			assess.Text("method", "eap")), nacMethod),
 	}
+}
+
+func nacMethod(in Input) []assess.Finding {
+	p := in.Model
+	want := in.Params.Text("method")
+	got := p.NAC.Method
+	if !p.NAC.Dot1x || want == "" || strings.EqualFold(got, want) {
+		return nil
+	}
+	f := found(p, device(p).Child("nac", "method"), p.NAC.Line, fixNAC, detailMethod, got, want)
+	f.Expected, f.Actual = want, got
+	reason := "mismatched"
+	if got == "" {
+		reason = "missing"
+	}
+	return []assess.Finding{withReason(f, reason)}
 }
 
 // interfaceRule enumerates the same scope for assessment and later comparison.
@@ -64,7 +73,19 @@ func interfaceRules() []Rule {
 	}
 }
 
+// A named peer with a concrete remote port needs independent corroboration.
+// A generic description alone does not turn a local check into a peer check.
+func requiresPeer(i baseline.Interface) bool {
+	return i.Link.Kind == baseline.LinkHint && i.Link.Peer != "" && i.Link.RemotePort != ""
+}
+
 func exclusion(i baseline.Interface, applies func(baseline.Interface) bool, exempt []string) string {
+	if requiresPeer(i) && !applies(i) {
+		i.Link = baseline.PortLink{}
+		if applies(i) && !anyGlob(exempt, i.Description) {
+			return "peer_unverified"
+		}
+	}
 	switch {
 	case !applies(i):
 		return "outside_scope"
@@ -253,9 +274,12 @@ func nacDomain(in Input) []assess.Finding {
 				sub = device(p).Child("nac-domain", b.Domain)
 			}
 			f := found(p, sub, 0, fixNAC, detailDomain, b.Domain, want)
+			reason := "mismatched"
 			if b.Domain == "" {
 				f.Detail = fmt.Sprintf(detailDomainUnset, want)
+				reason = "missing"
 			}
+			f = withReason(f, reason)
 			f.Expected, f.Actual = want, cmp.Or(b.Domain, valueUnset)
 			i = len(out)
 			byDomain[key] = i

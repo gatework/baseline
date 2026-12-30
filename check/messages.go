@@ -120,20 +120,21 @@ const (
 )
 
 const (
-	valueConfigured    = "已配置"
-	valueUnset         = "未配置"
-	paramOrder         = "可选 strict、primary、any"
-	paramOffset        = "需要带正负号的 UTC 偏移，如 +08:00"
-	paramCount         = "需要可表示的非负整数"
-	paramTimeout       = "需要可表示的正整数分钟数"
-	paramProtocol      = "可选 tacacs、radius 或空值"
-	paramMethod        = "可选 eap、pap、chap 或空值"
-	paramDeployment    = "可选 consistent、required 或 off"
-	paramGlob          = "通配模式无效"
-	paramEmptyList     = "需要至少一个有效的期望值"
-	paramEmptyItem     = "列表项必须是非空字符串"
-	paramDuplicateHost = "服务器地址重复"
-	paramVLAN          = "VLAN 应为 1 至 4094 的十进制编号"
+	valueConfigured       = "已配置"
+	valueUnset            = "未配置"
+	paramOrder            = "可选 strict、primary、any"
+	paramOffset           = "需要带正负号的 UTC 偏移，如 +08:00"
+	paramCount            = "需要可表示的非负整数"
+	paramTimeout          = "需要可表示的正整数分钟数"
+	paramProtocol         = "可选 tacacs、radius 或空值"
+	paramMethod           = "可选 eap、pap、chap 或空值"
+	paramDeployment       = "可选 consistent、required 或 off"
+	paramGlob             = "通配模式无效"
+	paramEmptyList        = "需要至少一个有效的期望值"
+	paramEmptyItem        = "列表项必须是非空字符串"
+	paramDuplicateHost    = "服务器地址重复"
+	paramExclusiveMinimum = "仅允许清单内服务器时，清单数量不能少于最低要求"
+	paramVLAN             = "VLAN 应为 1 至 4094 的十进制编号"
 )
 
 const (

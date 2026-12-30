@@ -14,11 +14,15 @@ type scopedRule interface {
 }
 
 func (r *Runner) recordObjects(d *report.Device, p *baseline.Posture, policy assess.Policy) {
-	byRule := make(map[assess.RuleID][]report.Result)
-	for _, result := range d.Results {
-		id := result.Finding.Rule
-		byRule[id] = append(byRule[id], result)
+	byRule := make(map[assess.RuleID][]int)
+	for i := range d.Results {
+		id := d.Results[i].Finding.Rule
+		byRule[id] = append(byRule[id], i)
 	}
+	// Reuse only the temporary index. Each rule owns its output slice, even
+	// when other rules name the same interfaces, accounts or services.
+	var scope objectScope
+	visit := scope.visit
 	for _, result := range d.Rules {
 		if result.State != assess.RuleRan {
 			continue
@@ -31,53 +35,66 @@ func (r *Runner) recordObjects(d *report.Device, p *baseline.Posture, policy ass
 		if d.Objects == nil {
 			d.Objects = make(map[assess.RuleID][]report.Object)
 		}
-		d.Objects[result.Rule] = scopeMembers(scoped, p, policy.Rules[result.Rule], byRule[result.Rule])
+		scope.objects = []report.Object{}
+		clear(scope.index)
+		scoped.VisitObjects(p, policy.Rules[result.Rule], visit)
+		for _, i := range byRule[result.Rule] {
+			finding := &d.Results[i]
+			if !scope.markFinding(finding) {
+				// A finding without a matching member means the scope is incomplete.
+				scope.objects = append(scope.objects, report.Object{
+					Subject: report.FindingObjectKey(finding.Finding),
+					Status:  report.StatusIncomplete,
+					Reason:  "unmatched_finding",
+				})
+			}
+		}
+		d.Objects[result.Rule] = scope.objects
 	}
 }
 
-func scopeMembers(rule scopedRule, p *baseline.Posture, policy assess.RulePolicy, results []report.Result) []report.Object {
-	objects := []report.Object{}
-	index := make(map[string]int)
-	rule.VisitObjects(p, policy, func(path assess.Subject, line int, skip string) {
-		text, _ := path.MarshalText()
-		subject := string(text)
-		if i, duplicate := index[subject]; duplicate {
-			objects[i].Status, objects[i].Reason = report.StatusIncomplete, "duplicate_object"
-			return
-		}
-		o := report.Object{Subject: subject, Line: line, Status: report.StatusPass}
-		if skip != "" {
-			o.Status, o.Reason = report.StatusNotApplicable, skip
-		} else if path.Key() == "" {
-			o.Status, o.Reason = report.StatusIncomplete, "missing_identity"
-		}
-		index[subject] = len(objects)
-		objects = append(objects, o)
-	})
-	for _, result := range results {
-		if !markFinding(objects, index, result) {
-			// A finding without a matching member means the scope is incomplete.
-			objects = append(objects, report.Object{Subject: report.FindingObjectKey(result.Finding), Status: report.StatusIncomplete, Reason: "unmatched_finding"})
-		}
-	}
-	return objects
+type objectScope struct {
+	objects []report.Object
+	index   map[string]int
 }
 
-func markFinding(objects []report.Object, index map[string]int, result report.Result) bool {
+func (s *objectScope) visit(path assess.Subject, line int, skip string) {
+	text, _ := path.MarshalText()
+	subject := string(text)
+	if i, duplicate := s.index[subject]; duplicate {
+		s.objects[i].Status, s.objects[i].Reason = report.StatusIncomplete, "duplicate_object"
+		return
+	}
+	o := report.Object{Subject: subject, Line: line, Status: report.StatusPass}
+	if skip == "peer_unverified" {
+		o.Status, o.Reason = report.StatusIncomplete, skip
+	} else if skip != "" {
+		o.Status, o.Reason = report.StatusNotApplicable, skip
+	} else if path.Key() == "" {
+		o.Status, o.Reason = report.StatusIncomplete, "missing_identity"
+	}
+	if s.index == nil {
+		s.index = make(map[string]int)
+	}
+	s.index[subject] = len(s.objects)
+	s.objects = append(s.objects, o)
+}
+
+func (s *objectScope) markFinding(result *report.Result) bool {
 	matched := true
 	for _, part := range result.Deviations() {
-		i, ok := index[part.ObjectKey]
+		i, ok := s.index[part.ObjectKey]
 		if !ok {
 			matched = false
 			continue
 		}
-		if objects[i].Status == report.StatusIncomplete {
+		if s.objects[i].Status == report.StatusIncomplete {
 			continue
 		}
 		if result.Open() {
-			objects[i].Status = report.StatusFail
-		} else if objects[i].Status != report.StatusFail {
-			objects[i].Status = report.StatusWaived
+			s.objects[i].Status = report.StatusFail
+		} else if s.objects[i].Status != report.StatusFail {
+			s.objects[i].Status = report.StatusWaived
 		}
 	}
 	return matched

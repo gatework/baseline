@@ -19,9 +19,9 @@ const (
 	flagFailOn    = "存在不低于该严重级的未豁免问题时以退出码 3 结束"
 	flagWorkers   = "并发设备数"
 	flagQuorum    = "形成共识所需的设备占比"
-	flagDraft     = "草案策略输出文件（- 为标准输出）"
+	flagDraft     = "独立试算草案文件（- 为标准输出），不继承正式策略的全部设置"
 	flagTopic     = "仅执行指定专项，可重复或用逗号分隔（用 baseline checks --topics 查看）"
-	checkExamples = `  baseline check --collect
+	checkExamples = `  baseline check --offline
   baseline check --topic snmp
   baseline check --select hostname=LAB1-10-SW01 --topic aaa
   baseline check --check service.ssh_acl --details
@@ -29,16 +29,18 @@ const (
 	flagNoSettings = "仅跳过可选模块设置，保留环境配置与凭据"
 	flagJSON       = "输出版本化 JSON"
 
-	textCoverage    = "厂商\t设备\t%s\n"
-	textIssues      = "\n%s 未识别的管理语句（按出现次数）：\n"
-	textIssueRow    = "  %6d  %s\n"
-	textDistTitle   = "\n%s（%s） 适用 %d，有配置 %d（其中混合 %d），未配置 %d，未知 %d，不支持 %d，共识 %s（%.0f%%）\n"
-	textDistRow     = "  %5d  %s  例：%s\n"
-	textNoConsensus = "无"
-	textDraftSaved  = "\n草案策略已写入 %s\n"
-	textCheckMeta   = "%s\n  标题：%s\n  默认严重级：%s  类别：%s\n  依赖维度：%s\n"
-	textParam       = "  参数 %s（%s）\n"
-	textResolved    = "\n设备 %s 生效：启用=%t 严重级=%s 层=%s\n  参数：%s\n"
+	textCoverage        = "厂商\t设备\t%s\n"
+	textIssues          = "\n%s 未识别的管理语句（按出现次数）：\n"
+	textIssueRow        = "  %6d  %s\n"
+	textReferenceValues = "  仅供参考（计入未知，不参与共识）"
+	textDistTitle       = "\n%s（%s） 适用 %d，有配置 %d（其中混合 %d），未配置 %d，未知 %d，不支持 %d，共识 %s（%.0f%%）\n"
+	textDistRow         = "  %5d  %s  例：%s\n"
+	textNoConsensus     = "无"
+	textDraftSaved      = "\n草案策略已写入 %s\n"
+	textDraftScope      = "这是独立试算草案。仅为所选设备保留最低数量要求，不继承排他限制、豁免等其他设置。请用 check --impact 复核。若只改一个站点或设备，请用 standard preview。"
+	textCheckMeta       = "%s\n  标题：%s\n  默认严重级：%s  类别：%s\n  依赖维度：%s\n"
+	textParam           = "  参数 %s（%s）\n"
+	textResolved        = "\n设备 %s 生效：启用=%t 严重级=%s 层=%s\n  参数：%s\n"
 
 	errPrefix       = "错误："
 	errUsageHint    = "（运行 baseline --help 查看用法）"
@@ -190,3 +192,23 @@ const (
 const msgUnboundSource = "密钥来源尚未绑定。可以导出模板，下发或复验前需指定密钥来源并重新生成计划。"
 
 const errRecheckScope = "所选检查项超出已保存报告的范围"
+
+const (
+	shortStatus        = "离线查看当前范围的优先问题、证据缺口和到期豁免"
+	shortWaivers       = "按当前清单核对正式豁免范围与到期日，包含未触发的豁免"
+	textStandardStatus = "环境 %s  正式标准 %s  证据 %s\n"
+	textStatusDates    = "观测时间 %s 至 %s  过期配置 %d 台  仅供参考 %d 台\n"
+	textStatusWaivers  = "范围内豁免  已到期 %d 条  7 天内到期 %d 条\n"
+	textWaivers        = "环境 %s  范围 %d 台  共 %d 条豁免（设备数为声明范围，含未触发项）\n"
+)
+
+var impactLabels = map[string]string{
+	"cleared_by_policy": "仅因标准变化而通过", "introduced": "新增偏差", "requirement_changed": "要求改变",
+	"scope_changed": "适用范围改变", "waiver_changed": "豁免改变", "definition_changed": "规则定义改变",
+	"deviations_changed": "偏差对象改变", "severity_changed": "严重度改变", "persistent": "持续偏差",
+	"incomparable": "不可比较", "waiver_added": "新增豁免", "deployment_relaxed": "降低部署要求",
+	"exclusive_removed": "允许额外服务", "lower_severity": "降低严重度", "maximum_raised": "延长超时上限",
+	"minimum_lowered": "降低最小值", "order_relaxed": "放宽顺序", "previous_failure_cleared": "原偏差被放过",
+	"rule_removed": "移除检查", "scope_reduced": "缩小检查范围",
+	"required_server_removed": "移除原必需服务器", "endpoint_constraints_removed": "移除原端点要求",
+}

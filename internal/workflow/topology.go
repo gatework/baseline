@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -13,7 +14,6 @@ import (
 	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/v2/batch"
 	"github.com/gatework/netops/v2/cache"
-	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/store/backup"
 
@@ -21,49 +21,65 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
-type topologyScan struct {
-	index        linkIndex
-	mu           sync.Mutex
-	seen, needed map[string]bool
-	pending      []*Extracted
+type pendingDevice struct {
+	sample    *Extracted
+	remaining int
 }
 
-// Compute interface claims outside the lock. Only the shared endpoint
-// map and peer readiness depend on the order in which devices finish.
-func (s *topologyScan) record(x Extracted, i int) {
+type topologyScan struct {
+	index   linkIndex
+	mu      sync.Mutex
+	seen    map[string]bool
+	waiting map[string][]int // unresolved peer ID -> selected positions
+	pending []pendingDevice
+	ready   []int
+}
+
+// Compute claims outside the lock. The last peer to arrive schedules a
+// waiting device exactly once. No worker consumes another worker's sample.
+func (s *topologyScan) record(x Extracted, i int) bool {
 	local := linkIndex{names: s.index.names, ends: make(map[endpoint]description)}
-	var peers map[string]bool
-	if i >= 0 {
-		peers = make(map[string]bool)
-	}
-	local.observe(x, peers)
+	local.observe(x)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, desc := range local.ends {
-		if _, duplicate := s.index.ends[key]; duplicate {
+		if _, dup := s.index.ends[key]; dup {
 			desc = description{}
 		}
 		s.index.ends[key] = desc
 	}
 	if i < 0 {
-		return
+		return false
 	}
-	s.seen[x.Device.ID] = true
-	for id := range peers {
-		if !s.seen[id] {
-			s.needed[id] = true
-			s.pending[i] = &x
+	id := x.Device.ID
+	s.seen[id] = true
+	for _, j := range s.waiting[id] {
+		s.pending[j].remaining--
+		if s.pending[j].remaining == 0 {
+			s.ready = append(s.ready, j)
 		}
 	}
-	if s.pending[i] == nil {
-		s.index.resolve(x.Extraction.Posture)
+	delete(s.waiting, id)
+	for _, desc := range local.ends {
+		peer := desc.to.device
+		if peer != "" && !s.seen[peer] {
+			s.waiting[peer] = append(s.waiting[peer], i)
+			s.pending[i].remaining++
+		}
 	}
+	if s.pending[i].remaining != 0 {
+		// Only a deferred sample needs to outlive this call.
+		s.pending[i].sample = new(x)
+		return true
+	}
+	s.index.resolve(x.Extraction.Posture)
+	return false
 }
 
-func (s *topologyScan) archivedPeers(all []Target) []Target {
+func (s *topologyScan) archivedPeers(all []Target, selected map[string]bool) []Target {
 	var peers []Target
 	for _, t := range all {
-		if s.needed[t.Device.ID] && !s.seen[t.Device.ID] && t.Source.Status == backup.StatusAvailable && t.ReadArchived != nil {
+		if len(s.waiting[t.Device.ID]) != 0 && !selected[t.Device.ID] && t.Source.Status == backup.StatusAvailable && t.ReadArchived != nil {
 			t.Read = t.ReadArchived
 			peers = append(peers, t)
 		}
@@ -71,71 +87,114 @@ func (s *topologyScan) archivedPeers(all []Target) []Target {
 	return peers
 }
 
-// checkTargets evaluates a configuration as soon as its named peers are known.
-// Only devices still awaiting reciprocal evidence retain their parsed configuration.
-func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, events batch.Events[report.Device], evaluate func(context.Context, int, Extracted) report.Device) ([]report.Device, error) {
-	scan := topologyScan{index: newLinkIndex(all), seen: make(map[string]bool), needed: make(map[string]bool), pending: make([]*Extracted, len(selected))}
-	readEvents, deferred := pendingEvents(events)
-	results, err := runTargets(ctx, selected, r.o, readEvents, func(ctx context.Context, i int) report.Device {
-		x := r.extract(ctx, selected[i])
-		scan.record(x, i)
-		if scan.pending[i] != nil {
-			return report.Device{}
+// Keep batch's validation over the entire selection before splitting it.
+// A failed selected read must never trigger a second archive read.
+func readableIDs(selected []Target, width int) (map[string]bool, error) {
+	selectedIDs := make(map[string]bool, len(selected))
+	for _, t := range selected {
+		if t.Source.Status != backup.StatusAvailable {
+			continue
 		}
-		return evaluate(ctx, i, x)
-	}, func(i int, code string) report.Device {
-		scan.pending[i] = nil
-		return evaluate(ctx, i, r.unavailable(selected[i], code))
-	})
-	if peers := scan.archivedPeers(all); err == nil && len(peers) > 0 {
+		if len(selected) > width {
+			if err := t.Device.Validate(); err != nil {
+				return nil, fmt.Errorf("%w: %w", batch.ErrInvalid, err)
+			}
+			if selectedIDs[t.Device.ID] {
+				return nil, fmt.Errorf("%w: duplicate device %s", batch.ErrInvalid, t.Device.ID)
+			}
+		}
+		selectedIDs[t.Device.ID] = true
+	}
+	return selectedIDs, nil
+}
+
+// checkTargets drains completed peer dependencies between bounded read
+// batches. A distant peer can still delay its own dependants, but unrelated
+// pairs release their postures while the rest of the fleet is being read.
+func (r *Runner) checkTargets(ctx context.Context, all, selected []Target, events batch.Events[report.Device], evaluate func(context.Context, int, Extracted) report.Device) ([]report.Device, error) {
+	width := max(32, 4*cmp.Or(r.o.Workers, batch.DefaultWorkers))
+	selectedIDs, err := readableIDs(selected, width)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	scan := topologyScan{index: newLinkIndex(all), seen: make(map[string]bool), waiting: make(map[string][]int), pending: make([]pendingDevice, len(selected))}
+	readEvents, finish := pendingEvents(events)
+	results := make([]report.Device, len(selected))
+	// No worker is mutating the endpoint index during a drain.
+	drain := func(positions []int) error {
+		var waiting []Target
+		active := positions[:0]
+		for _, i := range positions {
+			if scan.pending[i].sample != nil {
+				waiting = append(waiting, selected[i])
+				active = append(active, i)
+			}
+		}
+		if len(active) == 0 {
+			return nil
+		}
+		rows, err := runTargets(ctx, waiting, r.o, finish, func(ctx context.Context, j int) report.Device {
+			i := active[j]
+			x := scan.pending[i].sample
+			scan.index.resolve(x.Extraction.Posture)
+			return evaluate(ctx, i, *x)
+		}, func(j int, code string) report.Device {
+			i := active[j]
+			return evaluate(ctx, i, r.unavailable(selected[i], code))
+		})
+		for j, i := range active {
+			results[i] = rows[j]
+			scan.pending[i].sample = nil
+		}
+		return err
+	}
+	for start := 0; start < len(selected); start += width {
+		group := selected[start:min(start+width, len(selected))]
+		rows, readErr := runTargets(ctx, group, r.o, readEvents, func(ctx context.Context, j int) report.Device {
+			i := start + j
+			x := r.extract(ctx, selected[i])
+			if scan.record(x, i) {
+				return report.Device{}
+			}
+			return evaluate(ctx, i, x)
+		}, func(j int, code string) report.Device {
+			i := start + j
+			scan.pending[i].sample = nil
+			return evaluate(ctx, i, r.unavailable(selected[i], code))
+		})
+		copy(results[start:], rows)
+		if readErr != nil {
+			cancel()
+		}
+		drainErr := drain(scan.ready)
+		err = cmp.Or(err, readErr, drainErr)
+		scan.ready = scan.ready[:0]
+		if err != nil {
+			cancel()
+		}
+	}
+	if peers := scan.archivedPeers(all, selectedIDs); err == nil && len(peers) > 0 {
 		_, err = runTargets(ctx, peers, r.o, batch.Events[struct{}]{}, func(ctx context.Context, i int) struct{} {
 			scan.record(r.extract(ctx, peers[i]), -1)
 			return struct{}{}
 		}, func(int, string) struct{} { return struct{}{} })
 	}
-	var waiting []Target
-	var positions []int
 	for i, x := range scan.pending {
-		if x != nil {
-			waiting = append(waiting, selected[i])
-			positions = append(positions, i)
+		if x.sample != nil {
+			scan.ready = append(scan.ready, i)
 		}
 	}
-	if len(waiting) == 0 {
-		return results, err
-	}
-	// The index is immutable now. Resolve independent pending devices under
-	// the same cancellation and panic boundary as the first wave.
-	var finish batch.Events[report.Device]
-	if events.Finished != nil {
-		finish.Finished = func(res batch.Result[report.Device]) {
-			first := deferred[res.Device.ID]
-			res.Started = first.Started
-			res.Duration += first.Duration
-			events.Finished(res)
-		}
-	}
-	rows, finishErr := runTargets(ctx, waiting, r.o, finish, func(ctx context.Context, j int) report.Device {
-		i := positions[j]
-		x := scan.pending[i]
-		scan.pending[i] = nil
-		scan.index.resolve(x.Extraction.Posture)
-		return evaluate(ctx, i, *x)
-	}, func(j int, code string) report.Device {
-		i := positions[j]
-		return evaluate(ctx, i, r.unavailable(selected[i], code))
-	})
-	for j, i := range positions {
-		results[i] = rows[j]
-	}
-	return results, errors.Join(err, finishErr)
+	return results, errors.Join(err, drain(scan.ready))
 }
 
 // pendingEvents holds finish events for devices awaiting peer evidence until
 // evaluation produces the report delivered to both progress and the caller.
-func pendingEvents(events batch.Events[report.Device]) (batch.Events[report.Device], map[string]batch.Result[report.Device]) {
+func pendingEvents(events batch.Events[report.Device]) (batch.Events[report.Device], batch.Events[report.Device]) {
+	var finish batch.Events[report.Device]
 	if events.Finished == nil {
-		return events, nil
+		return events, finish
 	}
 	deferred := make(map[string]batch.Result[report.Device])
 	notify := events.Finished
@@ -146,7 +205,14 @@ func pendingEvents(events batch.Events[report.Device]) (batch.Events[report.Devi
 		}
 		notify(result)
 	}
-	return events, deferred
+	finish.Finished = func(res batch.Result[report.Device]) {
+		first := deferred[res.Device.ID]
+		delete(deferred, res.Device.ID)
+		res.Started = first.Started
+		res.Duration += first.Duration
+		notify(res)
+	}
+	return events, finish
 }
 
 // endpoint uses the immutable inventory ID and the shared interface comparison key.
@@ -162,76 +228,93 @@ type description struct {
 	ref         evidence.SourceRef
 }
 
+type peerName struct {
+	id, name string
+}
+
 type linkIndex struct {
-	names map[string]device.Device // an empty ID marks an ambiguous inventory alias
+	names map[string]peerName      // an empty ID marks an ambiguous inventory alias
 	ends  map[endpoint]description // an empty description marks a duplicate interface
 }
 
 func newLinkIndex(all []Target) linkIndex {
-	idx := linkIndex{names: make(map[string]device.Device), ends: make(map[endpoint]description)}
-	for _, t := range all {
-		name := strings.ToLower(t.Device.Name)
+	idx := linkIndex{names: make(map[string]peerName, len(all)), ends: make(map[endpoint]description)}
+	for i := range all {
+		d := &all[i].Device
+		peer := peerName{id: d.ID, name: d.Name}
+		name := strings.ToLower(d.Name)
+		idx.addName(name, peer)
 		short, _, fqdn := strings.Cut(name, ".")
-		idx.addName(name, t.Device)
-		if _, err := netip.ParseAddr(name); fqdn && err != nil {
-			idx.addName(short, t.Device)
+		if !fqdn {
+			continue
+		}
+		if _, err := netip.ParseAddr(name); err != nil {
+			idx.addName(short, peer)
 		}
 	}
 	return idx
 }
 
-func (idx linkIndex) addName(name string, d device.Device) {
+func (idx linkIndex) addName(name string, d peerName) {
 	if name == "" {
 		return
 	}
 	if _, exists := idx.names[name]; exists {
-		idx.names[name] = device.Device{}
+		idx.names[name] = peerName{}
 		return
 	}
 	idx.names[name] = d
 }
 
-func (idx linkIndex) observe(x Extracted, needed map[string]bool) {
+func (idx linkIndex) observe(x Extracted) {
 	p := x.Extraction.Posture
 	if p == nil || p.NAC.Wired != baseline.WiredSwitch {
 		return
 	}
+	trusted := corroborates(x.Source, x.AssessedAt) && x.Extraction.Coverage.Complete(baseline.FacetInterface) &&
+		(p.Hostname == "" || idx.names[strings.ToLower(p.Hostname)].id == x.Device.ID)
+	for i := range p.Interfaces {
+		port := &p.Interfaces[i]
+		if port.Description == "" || port.Kind != baseline.InterfacePhysical && port.Kind != baseline.InterfaceAggregate {
+			continue
+		}
+		link, to := idx.claim(p.Device.ID, *port)
+		if port.Link.Kind == "" {
+			port.Link = link
+		}
+		if !trusted || to.device == "" || to.port == "" || port.DescriptionLine <= 0 {
+			continue
+		}
+		local := endpoint{p.Device.ID, profiles.Interfaces().Key(port.Name)}
+		ref := evidence.SourceRef{Device: x.Device.ID, Command: "configuration", Digest: x.Source.Digest, Line: port.DescriptionLine}
+		idx.ends[local] = description{batchID: x.Source.BatchID, observed: x.Source.CapturedAt, environment: x.Source.Environment, snapshot: x.Source.Snapshot, to: to, name: strings.Clone(port.Name), ref: ref}
+	}
+	if len(idx.ends) == 0 {
+		return
+	}
+	// A second spelling, even without a description, invalidates a claim.
+	// Count only endpoints with a claim instead of retaining every port.
+	seen := make(map[string]bool, len(idx.ends))
 	for i := range p.Interfaces {
 		port := &p.Interfaces[i]
 		if port.Kind != baseline.InterfacePhysical && port.Kind != baseline.InterfaceAggregate {
 			continue
 		}
 		local := endpoint{p.Device.ID, profiles.Interfaces().Key(port.Name)}
-		if _, duplicate := idx.ends[local]; duplicate {
-			idx.ends[local] = description{}
+		if _, ok := idx.ends[local]; !ok {
 			continue
 		}
-		link, to := idx.claim(p.Device, *port)
-		if port.Link.Kind == "" {
-			port.Link = link
+		if seen[local.port] {
+			delete(idx.ends, local)
 		}
-		// A differently named configuration cannot corroborate the inventory endpoint.
-		if !corroborates(x.Source) || p.Hostname != "" && idx.names[strings.ToLower(p.Hostname)].ID != x.Device.ID {
-			to = endpoint{}
-		}
-		ref := evidence.SourceRef{Device: x.Device.ID, Command: "configuration", Digest: x.Source.Digest, Line: port.DescriptionLine}
-		idx.ends[local] = description{batchID: x.Source.BatchID, observed: x.Source.CapturedAt, environment: x.Source.Environment, snapshot: x.Source.Snapshot, to: to, name: port.Name, ref: ref}
-		if needed != nil && to.device != "" && to.port != "" {
-			needed[to.device] = true
-		}
+		seen[local.port] = true
 	}
 }
 
-// An undated or failed sample may supply a hint, never an exemption. A
-// pinned import only corroborates a peer from that same historical snapshot.
-func corroborates(s report.Source) bool {
-	if s.Status != backup.StatusAvailable || s.Incomplete() || s.CapturedAt.IsZero() || !s.Digest.Valid() {
-		return false
-	}
-	if !s.Origin.Available() {
-		return false
-	}
-	return s.Identity == cache.IdentityMatched || s.Snapshot.Valid() && s.Identity == "" && s.Origin == cache.SourceStored
+// A pinned import only corroborates a peer from that same historical snapshot.
+// Reuse and weak times can still yield hints but cannot exempt an interface.
+func corroborates(s report.Source, at time.Time) bool {
+	return s.RecommendationEligible(at) && (s.Identity == cache.IdentityMatched || s.Snapshot.Valid() && s.Identity == "" && s.Origin == cache.SourceStored)
 }
 
 // A description must identify exactly one inventory peer and one port. Keep
@@ -240,22 +323,22 @@ func corroborates(s report.Source) bool {
 var descriptionWords = regexp.MustCompile(`[[:alnum:]./-]+`)
 var portSpelling = regexp.MustCompile(`(?i)^[a-z0-9-]*[a-z][a-z-]*\s*[0-9]+(?:[/:-][0-9]+)*$`)
 
-func (idx linkIndex) claim(local device.Device, p baseline.Interface) (baseline.PortLink, endpoint) {
+func (idx linkIndex) claim(localID string, p baseline.Interface) (baseline.PortLink, endpoint) {
 	if p.Description == "" {
 		return baseline.PortLink{}, endpoint{}
 	}
-	var peer device.Device
+	var peer peerName
 	var remote string
 	ambiguous, hint := false, false
 	words := descriptionWords.FindAllString(p.Description, -1)
 	for i := 0; i < len(words); i++ {
 		w := words[i]
 		if d, known := idx.names[strings.ToLower(w)]; known {
-			if d.ID == local.ID {
+			if d.id == localID {
 				continue
 			}
 			hint = true
-			ambiguous = ambiguous || d.ID == "" || peer.ID != "" && peer.ID != d.ID
+			ambiguous = ambiguous || d.id == "" || peer.id != "" && peer.id != d.id
 			peer = d
 			continue
 		}
@@ -273,11 +356,11 @@ func (idx linkIndex) claim(local device.Device, p baseline.Interface) (baseline.
 		return baseline.PortLink{}, endpoint{}
 	}
 	link := baseline.PortLink{Kind: baseline.LinkHint, Line: cmp.Or(p.DescriptionLine, p.Line)}
-	if ambiguous || peer.ID == "" {
+	if ambiguous || peer.id == "" {
 		return link, endpoint{}
 	}
-	link.Peer, link.RemotePort = peer.Name, remote
-	return link, endpoint{peer.ID, profiles.Interfaces().Key(remote)}
+	link.Peer, link.RemotePort = peer.name, remote
+	return link, endpoint{peer.id, profiles.Interfaces().Key(remote)}
 }
 
 func (idx linkIndex) resolve(p *baseline.Posture) {
@@ -287,10 +370,13 @@ func (idx linkIndex) resolve(p *baseline.Posture) {
 	groups := make(map[string]baseline.PortLink)
 	for i := range p.Interfaces {
 		port := &p.Interfaces[i]
+		if port.DescriptionLine <= 0 && port.Kind != baseline.InterfaceAggregate {
+			continue
+		}
 		local := endpoint{p.Device.ID, profiles.Interfaces().Key(port.Name)}
 		a := idx.ends[local]
 		b := idx.ends[a.to]
-		if !port.Link.Confirmed() && a.ref.Line > 0 && b.ref.Line > 0 && b.to == local && a.environment == b.environment && a.snapshot == b.snapshot && a.observed.Sub(b.observed).Abs() <= 5*time.Minute {
+		if !port.Link.Confirmed() && a.ref.Line > 0 && b.ref.Line > 0 && b.to == local && a.environment == b.environment && a.snapshot == b.snapshot && a.batchID == b.batchID && a.observed.Sub(b.observed).Abs() <= 5*time.Minute {
 			port.Link = baseline.PortLink{Kind: baseline.LinkReciprocal, Peer: port.Link.Peer, RemotePort: b.name,
 				Line: a.ref.Line, PeerEvidence: &b.ref, PeerCapturedAt: b.observed, PeerBatchID: b.batchID}
 		}

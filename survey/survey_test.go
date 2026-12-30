@@ -30,8 +30,8 @@ func sample(name, region, site string, ntp []string, domain string) survey.Sampl
 	for _, facet := range baseline.Facets() {
 		coverage = coverage.With(facet, evidence.StatusComplete)
 	}
-	return survey.Sample{Device: device.Device{Name: name, Site: site, Labels: map[string]string{"region": region}},
-		Posture: p, Coverage: coverage}
+	return survey.Sample{Device: device.Device{ID: name, Name: name, Site: site, Labels: map[string]string{"region": region}},
+		Posture: p, Coverage: coverage, RecommendationEligible: true}
 }
 
 func fleet() []survey.Sample {
@@ -49,7 +49,8 @@ func fleet() []survey.Sample {
 
 func build(t *testing.T, samples []survey.Sample, quorum float64) survey.Survey {
 	t.Helper()
-	s, err := survey.Build(samples, quorum)
+	// The original regional fixtures deliberately include single-device sites.
+	s, err := (survey.Options{MinSamples: 1}).Build(samples, quorum)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,5 +361,52 @@ func TestTrapConsensusExcludesDisabledSNMP(t *testing.T) {
 	}
 	if _, ok := survey.Observed(off.Posture, off.Coverage)[id]; ok {
 		t.Fatal("disabled SNMP reported a trap observation")
+	}
+}
+
+func TestReferenceValuesAreNeverVotes(t *testing.T) {
+	t.Parallel()
+	strong := sample("A", "lab", "lab1", []string{"192.0.2.1"}, "")
+	weak := sample("B", "lab", "lab1", []string{"192.0.2.1"}, "")
+	weak.RecommendationEligible = false
+	for _, rows := range [][]survey.Sample{{strong, weak}, {weak}} {
+		s := build(t, rows, 0.6)
+		for _, scope := range []string{"global", "region=lab", "site=lab1"} {
+			d, ok := s.Lookup("ntp.servers", scope)
+			if !ok || d.Eligible != len(rows) || d.Unknown != 1 || d.Observed != len(rows)-1 || d.Reached || d.Share >= 0.6 || len(d.ReferenceValues) != 1 || d.ReferenceValues[0].Count != 1 || d.ReferenceValues[0].Devices[0] != "B" {
+				t.Fatalf("%s used a reference as a vote: %+v", scope, d)
+			}
+		}
+		draft, err := s.Draft()
+		if err != nil || strings.Contains(string(draft), "ntp.servers") {
+			t.Fatalf("draft included a reference: %s %v", draft, err)
+		}
+	}
+}
+
+func TestObservedRulesSkipsUnrequestedAndDisabled(t *testing.T) {
+	t.Parallel()
+	s := sample("A", "lab", "lab1", []string{"192.0.2.1"}, "lab")
+	values := survey.ObservedRules(s.Posture, s.Coverage, []assess.RuleOutcome{{Rule: "ntp.servers", State: assess.RuleRan}, {Rule: "nac.domain", State: assess.RuleDisabled}})
+	if len(values) != 1 || !slices.Equal(values["ntp.servers"], []string{"192.0.2.1"}) {
+		t.Fatalf("observed %+v", values)
+	}
+	if v := survey.ObservedRules(s.Posture, s.Coverage, nil); len(v) > 0 {
+		t.Fatalf("no rule ran: %+v", v)
+	}
+}
+
+func TestDuplicateDeviceCannotBreakTie(t *testing.T) {
+	t.Parallel()
+	a := sample("a", "west", "W1", []string{"192.0.2.1"}, "")
+	b := sample("b", "west", "W1", []string{"192.0.2.2"}, "")
+	a.Device.ID, b.Device.ID = "one", "two"
+	again := a
+	again.Device.Name = "renamed"
+	if _, err := survey.Build([]survey.Sample{a, b, again}, 0.6); !errors.Is(err, survey.ErrDuplicateDevice) {
+		t.Fatalf("duplicate ID accepted: %v", err)
+	}
+	if _, err := survey.BuildObservations([]survey.Observation{survey.Measure(a), survey.Measure(again)}, 0.6); !errors.Is(err, survey.ErrDuplicateDevice) {
+		t.Fatalf("duplicate measurement accepted: %v", err)
 	}
 }

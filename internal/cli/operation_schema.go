@@ -22,6 +22,20 @@ func OperationSchema(id, effect string) map[string]any {
 	if effect == "operator_cli" {
 		return op.HandoffSchema()
 	}
+	switch id {
+	case "status":
+		return op.ResultSchemaFor[managementStatus]()
+	case "waivers":
+		return op.ResultSchemaFor[waiverList]()
+	case "standard.show":
+		return op.ResultSchemaFor[StandardShow]()
+	case "standard.suggest":
+		return op.ResultSchemaFor[StandardSuggestions]()
+	case "standard.preview", "standard.save":
+		return op.ResultSchemaFor[StandardPreview]()
+	case "policy.impact":
+		return op.ResultSchemaFor[PolicyImpact]()
+	}
 	action, _, _ := strings.Cut(id, ".")
 	switch action {
 	case "check", "report":

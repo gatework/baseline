@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -15,7 +16,7 @@ import (
 	"github.com/gatework/baseline/report"
 )
 
-func renderSummary(out io.Writer, rep report.Report, s report.Summary, o checkOptions) error {
+func renderSummary(ctx context.Context, out io.Writer, rep report.Report, s report.Summary, o checkOptions) error {
 	renderDeviceTotals(out, rep, s)
 	renderHealth(out, rep, s, o)
 	if w := s.Wired; w != nil {
@@ -23,7 +24,7 @@ func renderSummary(out io.Writer, rep report.Report, s report.Summary, o checkOp
 		fmt.Fprintf(out, textWiredReady, w.ReadyDevices, w.ReadyPorts)
 	}
 	renderPortSummary(out, rep.Devices)
-	fmt.Fprintf(out, "未豁免问题 %d 项　已豁免 %d 项\n", s.OpenFindings, s.WaivedFindings)
+	fmt.Fprintf(out, "原始发现　未豁免问题 %d 项　已豁免 %d 项\n", s.OpenFindings, s.WaivedFindings)
 	expired := map[string]bool{}
 	for _, d := range rep.Devices {
 		for _, w := range d.ExpiredWaivers {
@@ -37,25 +38,12 @@ func renderSummary(out io.Writer, rep report.Report, s report.Summary, o checkOp
 		if err := renderDetails(out, rep, o.limit); err != nil {
 			return err
 		}
-	} else if err := renderPriorities(out, rep); err != nil {
+	} else if err := renderOverview(ctx, out, rep, o); err != nil {
 		return err
 	}
 	renderFailures(out, rep, o.details)
 	renderRuleErrors(out, rep, o.details)
-	if !o.details && (len(rep.Devices) > 1 || s.OpenFindings > 0) {
-		var hints []string
-		if len(rep.Devices) > 1 {
-			hints = append(hints, "按设备 --select 管理IP")
-		}
-		if len(o.topics)+len(o.checks) == 0 {
-			hints = append(hints, "按专项 --topic snmp")
-		}
-		hints = append(hints, "展开明细 --details")
-		if o.excel == "" {
-			hints = append(hints, "导出 --export 报告.xlsx")
-		}
-		fmt.Fprintln(out, "\n"+strings.Join(hints, "　"))
-	}
+
 	return nil
 }
 
@@ -129,21 +117,6 @@ func renderHealth(out io.Writer, rep report.Report, s report.Summary, o checkOpt
 	if partialFailures > 0 {
 		fmt.Fprintf(out, "已确认不合规且检查不完整的设备 %d 台\n", partialFailures)
 	}
-}
-
-func renderPriorities(out io.Writer, rep report.Report) error {
-	items := rep.Priorities()
-	if len(items) == 0 {
-		return nil
-	}
-	const limit = 5
-	fmt.Fprintf(out, "\n优先处理（按严重级、影响设备数，显示 %d / %d 个检查项）\n", min(len(items), limit), len(items))
-	t := term.NewTable("最高严重级", "设备数", "问题数", "检查内容", "检查项 ID")
-	for _, p := range items[:min(len(items), limit)] {
-		t.Add(p.Severity.String(), strconv.Itoa(p.Devices), strconv.Itoa(p.Findings), p.Check.Title, string(p.Check.ID))
-	}
-	_, err := t.Render(out, 0)
-	return err
 }
 
 func renderDetails(out io.Writer, rep report.Report, limit int) error {
