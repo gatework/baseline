@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -193,30 +194,7 @@ func observationGap(row assess.Observation, now time.Time, ttl time.Duration) st
 }
 
 func summarizePatrol(r *patrol.Report, a, b []assess.Observation, q patrol.Query, ttl time.Duration) {
-	r.Checked = len(b)
-	r.CheckCounts = make(map[string]int)
-	for _, row := range b {
-		r.CheckCounts[row.Status]++
-		if row.ObservedAt.After(r.ObservedAt) && !row.ObservedAt.After(q.Now) {
-			r.ObservedAt = row.ObservedAt
-		}
-	}
-	// Compare omits unchanged passes. They still require fresh evidence.
-	eligible := 0
-	for _, row := range b {
-		if excludedDecision(row.Status) {
-			continue
-		}
-		eligible++
-		if row.Status == "pass" {
-			if gap := observationGap(row, q.Now, ttl); gap != "" {
-				r.Gaps = append(r.Gaps, gap)
-			}
-		}
-	}
-	if len(b) > 0 && eligible == 0 {
-		r.Gaps = append(r.Gaps, "no_applicable_checks")
-	}
+	recordCoverage(r, b, q.Now, ttl)
 	for _, t := range assess.Compare(a, b) {
 		appendTransition(r, t.Current(q.Now, ttl), q, ttl)
 	}
@@ -289,10 +267,16 @@ func appendTransition(r *patrol.Report, t assess.Transition, q patrol.Query, ttl
 }
 
 func transitionItem(r *patrol.Report, t assess.Transition, q patrol.Query, row *assess.Observation, status, summary string) patrol.Item {
-	item := patrol.Item{DeviceKey: row.DeviceKey, ObjectKey: report.ObjectID(q.Environment, row.DeviceKey, row.Subject),
+	item := patrol.Item{Identity: row.DeviceKey + "\x00" + row.Subject, Layer: "configuration", Dimensions: []string{"configuration"},
+		Unobserved: row.ObservationID == "" || row.ObservedAt.IsZero(), ObservedAt: row.ObservedAt, Verify: verifyBaseline(row.Rule),
+		DeviceKey: row.DeviceKey, ObjectKey: report.ObjectID(q.Environment, row.DeviceKey, row.Subject),
 		CheckStatus: row.Status, Reason: t.Reason, Subject: row.DeviceKey + " / " + row.Subject, Rule: row.Rule,
 		Status: status, Severity: row.Severity, Summary: summary, Change: t.State, Impact: 1, Unit: "对象"}
-	if t.Before != nil && t.After != nil && t.Before.Status == "fail" && excludedDecision(row.Status) && t.Before.ObservationID != "" {
+	if status == "unknown" {
+		item.Gaps = []string{cmp.Or(t.Reason, "object_unobserved")}
+		item.Change = "incomparable"
+	}
+	if t.Before != nil && t.After != nil && t.Before.ObservationID != "" && (q.Review || t.Before.Status == "fail" && excludedDecision(row.Status)) {
 		item.Evidence = append(item.Evidence, t.Before.ObservationID)
 	}
 	if row.ObservationID != "" {

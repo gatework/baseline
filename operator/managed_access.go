@@ -12,7 +12,7 @@ func managedAccess(ops []native.Operation) []native.Operation {
 		{Effect: "plan", Permission: "plan+save+sensitive_read", Scope: "environment", Names: "standard.save"},
 		{Effect: "plan", Permission: "plan+save", Scope: "environment", Names: "change.export check.trial.export check.export report.export survey.draft"},
 		{Effect: "read", Permission: "read", Scope: "environment", Names: "collect.preview current collections members cache.status capabilities checks coverage snapshot.list"},
-		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "status waivers standard.show standard.suggest standard.preview patrol policy.impact model cache.import.preview change.show change.show_file check.trial check explain recheck report settings.import.preview settings.show settings.validate snapshot.show survey"},
+		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "status waivers standard.show standard.suggest standard.preview patrol review policy.impact model cache.import.preview change.show change.show_file check.trial check explain recheck report settings.import.preview settings.show settings.validate snapshot.show survey"},
 		{Effect: "verify", Permission: "verify", Scope: "receipt", Names: "change.verify"},
 	})
 }

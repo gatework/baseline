@@ -16,7 +16,7 @@ func ReadPatrol(ctx context.Context, q patrol.Query) (patrol.Report, error) {
 
 func withPatrol(s scope, items []operator.Operation) []operator.Operation {
 	if s.bound {
-		return patrol.Bind(items, "baseline", ReadPatrol, cmp.Or(s.environment, "default"))
+		return patrol.BindWithReview(items, "baseline", ReadPatrol, cmp.Or(s.environment, "default"))
 	}
-	return patrol.Bind(items, "baseline", ReadPatrol)
+	return patrol.BindWithReview(items, "baseline", ReadPatrol)
 }

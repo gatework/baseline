@@ -27,12 +27,18 @@ import (
 func TestAtomicCatalog(t *testing.T) {
 	t.Parallel()
 	for _, catalog := range [][]op.Operation{AtomicOperations(), AtomicOperationsForEnvironment("lab", t.TempDir())} {
-		if len(catalog) != 19 {
+		if len(catalog) != 20 {
 			t.Fatalf("tools %d", len(catalog))
 		}
 		reg, err := op.NewRegistry(catalog)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(catalog, func(i op.Operation) bool {
+			grant, bound := i.ManagedAccess()
+			return i.ID == "baseline.review" && i.Effect == "read" && grant == "sensitive_read" && bound == "environment"
+		}) {
+			t.Fatal("baseline review must require full sensitive access")
 		}
 		for _, item := range catalog {
 			permission, scope := item.ManagedAccess()

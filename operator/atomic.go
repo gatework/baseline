@@ -72,7 +72,7 @@ func atomicCatalog(s scope) []op.Operation {
 	items = append(items, governanceOperations(s)...)
 	return op.DeclareAccess(withPatrol(s, items), []op.AccessGroup{
 		{Effect: "read", Permission: "read", Scope: "environment", Names: "rules collections members current"},
-		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "patrol report.list risk.compare device.resolve sources model assess findings diagnose gaps compare finding.recheck standard.explain finding.repair_preview"},
+		{Effect: "read", Permission: "sensitive_read", Scope: "environment", Names: "patrol review report.list risk.compare device.resolve sources model assess findings diagnose gaps compare finding.recheck standard.explain finding.repair_preview"},
 		{Effect: "collect", Permission: "collect", Scope: "observation", Names: "refresh.one"},
 	})
 }

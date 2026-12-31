@@ -173,9 +173,6 @@ func (a *app) validateFlags(cmd *cobra.Command, _ []string) error {
 	if impact, _ := cmd.Flags().GetBool("impact"); impact {
 		ncli.SetResultSchema(cmd, "baseline.policy.impact.v1")
 	}
-	if err := validatePatrolFlags(cmd); err != nil {
-		return err
-	}
 	collect, _ := cmd.Flags().GetBool("collect")
 	if err := a.validatePolicySource(cmd, collect); err != nil {
 		return err
@@ -224,11 +221,16 @@ func (a *app) root() *cobra.Command {
 	root.MarkFlagsMutuallyExclusive("settings", "no-settings")
 	root.MarkFlagsMutuallyExclusive("snapshot", "live")
 	root.AddCommand(a.statusCmd(), a.waiversCmd(), a.standardCmd())
-	root.AddCommand(a.settingsCommand(), patrol.Command("baseline", ReadPatrol, a.runtimeEnv()))
+	duty := patrol.Command("baseline", ReadPatrol, a.runtimeEnv())
+	review := patrol.ReviewCommand("baseline", ReadPatrol, a.runtimeEnv())
+	for _, cmd := range []*cobra.Command{duty, review} {
+		ncli.ExcludeInheritedFlags(cmd, "settings", "no-settings", "env-file", "snapshot", "policy", "select", "exclude", "parallel", "live")
+	}
+	root.AddCommand(a.settingsCommand(), duty, review)
 	root.AddCommand(a.changeCmd(), a.repairRecheck(), a.repairCapabilities(), a.cacheCmd(cachecmd.Command), a.cacheCmd(cachecmd.Snapshots), a.collectCmd(), a.checkCmd("check"), a.checkCmd("report"), a.coverageCmd(), a.surveyCmd(), a.explainCmd(), a.checksCmd())
 	(ncli.Workflows{
 		Query:    []string{"status", "standard", "waivers", "checks", "coverage", "explain", "capabilities"},
-		Inspect:  []string{"patrol", "check", "issues", "survey", "report"},
+		Inspect:  []string{"patrol", "review", "check", "issues", "survey", "report"},
 		Collect:  []string{"collect"},
 		Evidence: []string{"cache", "snapshot"},
 		Change:   []string{"change", "recheck"},
@@ -464,17 +466,6 @@ func runError(err error) error {
 
 func writeResult(cmd *cobra.Command, value any) error {
 	return runError(ncli.WriteCommandResult(cmd, value, nil))
-}
-
-func validatePatrolFlags(cmd *cobra.Command) error {
-	if cmd.Name() == "patrol" {
-		for _, name := range []string{"settings", "no-settings", "env-file", "snapshot", "policy", "select", "exclude", "parallel", "live"} {
-			if cmd.Flags().Changed(name) {
-				return usageError("patrol 不支持 --%s，按范围查看请使用 %s status", name, cliPrefix())
-			}
-		}
-	}
-	return nil
 }
 
 func (a *app) validatePolicySource(cmd *cobra.Command, collect bool) error {
