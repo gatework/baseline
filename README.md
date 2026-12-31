@@ -4,6 +4,8 @@
 
 [从基线偏差到标准化配置](docs/configuration-governance.md)介绍如何核对生效标准、预览关联整改、按问题签发计划和试算候选策略。
 
+用 `baseline review --before "$OLD" --after "$NEW" --json` 或具备敏感读取权限的 MCP `baseline_review` 查看配置核验和排除原因。豁免、停用、对象消失均不能证明原违规已修复。即使配置复验通过，运行和业务仍须独立核验。
+
 `baseline patrol --change persistent --failures-only` 查看仍未通过的整改项。用 `--detail` 核对规则和来源。缺少可比常规回执时用 `--before`、`--after` 指定两个采集批次。离线复核不修改原评估，MCP 的 `baseline_patrol` 需要敏感读取权限。
 
 [值班排查与复验](docs/issues.md)介绍如何固定本班报告、按风险筛选、单列缺证并验证配置修复。
