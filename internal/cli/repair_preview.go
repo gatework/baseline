@@ -303,7 +303,7 @@ func (a *app) repairPreviewCmd() *cobra.Command {
 			if err != nil {
 				return runError(err)
 			}
-			return result.write(cmd, a.json)
+			return result.write(cmd, a.json, req.Archive.Report.Environment)
 		},
 	}
 	f := cmd.Flags()
@@ -339,7 +339,7 @@ var reviewReasons = map[string]string{
 	"ntp_activation_review":         "首次配置时间源时需一并审查 NTP 服务开关",
 }
 
-func (r *RepairAssessment) write(cmd *cobra.Command, machine bool) error {
+func (r *RepairAssessment) write(cmd *cobra.Command, machine bool, environment string) error {
 	status := "ok"
 	if r.State == "blocked" || r.SourcePartial {
 		status = "partial"
@@ -375,7 +375,13 @@ func (r *RepairAssessment) write(cmd *cobra.Command, machine bool) error {
 			fmt.Fprintln(out, "回退  需人工制定并验证回退方法")
 		}
 		fmt.Fprintf(out, "复验  使用新的独立配置证据核验，业务状态另验  %s\n", r.Verification[1])
-		if r.ScopeDigest != "" {
+		if from, _ := cmd.Flags().GetString("from"); from != "" && r.State == "manual_design" && !r.SourcePartial && len(r.Required) > 0 {
+			args := append([]string{"issues", "track"}, r.Required...)
+			args = append(args, "--from", from, "--ticket", "TICKET_ID", "--environment", environment)
+			fmt.Fprintf(out, textFieldTrack, cliPrefix(), term.ShellCommand(args))
+		} else if r.ScopeDigest != "" && validReportName(from) && !cmd.Flags().Changed("targets") && len(r.Required) > 0 {
+			fmt.Fprintf(out, textSinglePlanReview, reviewedPlanCommand(environment, from, r.ScopeDigest, r.Required))
+		} else if r.ScopeDigest != "" {
 			fmt.Fprintf(out, "签发计划时须逐项指定以上所有 --finding-id，并核对 --scope-sha256 %s\n", r.ScopeDigest)
 		}
 	}

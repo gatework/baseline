@@ -143,7 +143,7 @@ func TestPlanAfterCatalogProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	batch, ok := data["result"].(repairPage)
-	if !ok || batch.ScopeDigest == "" || batch.Devices != 1 || batch.Ready != 1 || len(batch.Required) != 2 {
+	if !ok || len(batch.Actions) != 1 || batch.Actions[0].Count != len(batch.Rows) || batch.ScopeDigest == "" || batch.Devices != 1 || batch.Ready != 1 || len(batch.Required) != 2 {
 		t.Fatalf("batch: %.900v", data)
 	}
 	args := fields{"environment": "lab", "report_ref": ref, "finding_ids": ids}
@@ -154,5 +154,20 @@ func TestPlanAfterCatalogProjection(t *testing.T) {
 	result, err := plan.Invoke(t.Context(), args)
 	if err != nil || result["status"] != "ok" {
 		t.Fatalf("plan after projection: %.450v %v", result, err)
+	}
+}
+
+func TestCountRepairsAcrossPages(t *testing.T) {
+	t.Parallel()
+	rows := make([]cli.RepairItem, 12)
+	for i := range rows {
+		rows[i].Rule = "ntp.servers"
+		rows[i].Change = "reconcile_endpoints"
+	}
+	rows[10].Change = "align_source_interface"
+	rows[11].Rule = "syslog.servers"
+	counts := countRepairs(rows)
+	if len(counts) != 3 || counts[0].Count != 10 || counts[1].Change != rows[10].Change || counts[2].Rule != rows[11].Rule {
+		t.Fatal(counts)
 	}
 }

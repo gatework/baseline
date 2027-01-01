@@ -19,8 +19,9 @@ import (
 )
 
 type previousRequirements struct {
-	Groups  []previousParameters `json:"groups"`
-	Omitted int                  `json:"omitted_devices"`
+	stepParams string               // Rebuilt from public parameters only, never persisted.
+	Groups     []previousParameters `json:"groups"`
+	Omitted    int                  `json:"omitted_devices"`
 }
 type previousParameters struct {
 	Devices int    `json:"devices"`
@@ -47,6 +48,15 @@ func (e *standardEdit) previous(ctx context.Context, app *bootstrap.App, targets
 	}
 	known := app.Catalog.IDs()
 	before := new(previousRequirements)
+	// Do not copy raw operator input into the next command. A missing or
+	// private field suppresses replay of the whole set, never just that field.
+	if len(defaults) == len(requested) {
+		raw, err := json.Marshal(requested)
+		if err != nil {
+			return nil, runError(err)
+		}
+		before.stepParams = string(raw)
+	}
 	room := 64 << 10
 	for _, target := range targets {
 		if err := ctx.Err(); err != nil {

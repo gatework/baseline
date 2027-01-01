@@ -2,16 +2,16 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/gatework/netops/v2/assess"
-	nboot "github.com/gatework/netops/v2/bootstrap"
+	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
 	"github.com/gatework/netops/v2/term"
@@ -43,26 +43,31 @@ func verifyStandardMembers(inventory, selected []device.Device, exact bool) erro
 }
 
 type standardTrial struct {
-	before   *previousRequirements
-	preview  StandardPreview
-	change   string
-	document standardDocument
-	updated  []byte
+	edit        standardEdit
+	evaluatedOn string
+	before      *previousRequirements
+	preview     StandardPreview
+	change      string
+	document    standardDocument
+	updated     []byte
 }
 
-func (a *app) previewStandard(cmd *cobra.Command, o standardOptions) error {
+func (a *app) previewStandard(cmd *cobra.Command, o standardOptions, prior *standardRecord) error {
 	save := cmd.Name() == "save"
 	if save && (!validReportName(o.name) || !evidence.Digest(o.confirm).Valid()) {
-		return usageError("保存需要有效的 --name 及 --confirm 完整试算摘要")
+		return usageError(textStandardDraftHelp)
 	}
-	if !policy.ExactScope(o.Scope) || len(a.read.Select) != 1 || len(a.read.Exclude) > 0 || o.Check == "" {
+	if prior == nil && (!policy.ExactScope(o.Scope) || len(a.read.Select) != 1 || len(a.read.Exclude) > 0 || o.Check == "") {
 		return usageError("请指定一个 --check 和一个精确的 --select site=站点 或 --select id=设备，不能使用 --exclude")
+	}
+	if cmd.Flags().Changed("review-plan") && len(o.ReviewPlans) == 0 {
+		return usageError(textPlanDigestRequired)
 	}
 	if o.Recommendation == "" && (cmd.Flags().Changed("quorum") || cmd.Flags().Changed("min-samples") || cmd.Flags().Changed("exact-endpoints")) {
 		return usageError("样本条件仅用于复核 --recommendation")
 	}
 	ctx := cmd.Context()
-	trial, err := a.standardTrial(ctx, o.standardEdit)
+	trial, err := a.standardTrial(ctx, o.standardEdit, standardPreviewVersion, prior)
 	if err != nil {
 		return err
 	}
@@ -78,12 +83,11 @@ func (a *app) previewStandard(cmd *cobra.Command, o standardOptions) error {
 			return usageError("所选范围证据不足，无法保存候选，请核对快照后重新试算")
 		}
 		p.Name = o.name
-		o.Environment = p.Environment
-		if err := a.saveStandard(ctx, p, o.standardEdit, trial); err != nil {
+		if err := a.saveStandard(ctx, p, trial); err != nil {
 			return err
 		}
 	}
-	if err := a.writeStandardPreview(cmd, p, o.Scope, save); err != nil {
+	if err := a.writeStandardPreview(cmd, p, &trial, prior); err != nil {
 		return err
 	}
 	if p.Impact.Partial {
@@ -92,37 +96,50 @@ func (a *app) previewStandard(cmd *cobra.Command, o standardOptions) error {
 	return nil
 }
 
-func (a *app) writeStandardPreview(cmd *cobra.Command, p StandardPreview, scope string, save bool) error {
+func writeStandardChange(w io.Writer, p *StandardPreview, expires string) {
+	p.Before.write(w)
+	if p.Change != "" {
+		fmt.Fprintf(w, textStandardTrialTarget, standardTarget(p.Before.target(), expires))
+	}
+	if !p.PlansReviewed {
+		fmt.Fprintln(w, textStandardPlansUnchecked)
+	}
+}
+
+func (a *app) writeStandardPreview(cmd *cobra.Command, p StandardPreview, trial *standardTrial, prior *standardRecord) error {
+	save := p.Name != ""
 	if a.json {
-		if err := writeResult(cmd, p); err != nil {
-			return err
+		if prior != nil {
+			return writeResult(cmd, prior.recalculation(p, trial.evaluatedOn))
 		}
-	} else {
-		w := cmd.OutOrStdout()
-		fmt.Fprintf(w, "离线试算  环境 %s  范围 %s  检查项 %s\n", p.Environment, term.SingleLine(scope), p.Check)
-		p.Before.write(w)
-		if p.Change != "" {
-			fmt.Fprintf(w, "目标 %s\n", term.SingleLine(p.Change))
+		return writeResult(cmd, p)
+	}
+	w := cmd.OutOrStdout()
+	if prior != nil {
+		prior.recalculation(p, trial.evaluatedOn).write(w)
+	}
+	fmt.Fprintf(w, textStandardTrialHeader, p.Environment, term.SingleLine(p.Scope), p.Check)
+	writeStandardChange(w, &p, trial.edit.Expires)
+	if err := p.Impact.write(cmd, "table"); err != nil {
+		return err
+	}
+	switch {
+	case !a.localStandards():
+		return nil
+	case save:
+		if p.Impact.NextOffset > 0 || p.Impact.NextLayerOffset > 0 {
+			fmt.Fprintln(w, textStandardReviewPages)
 		}
-		if save && (p.Impact.NextOffset > 0 || p.Impact.NextLayerOffset > 0) {
-			fmt.Fprintf(w, "后续页请使用 standard show --name %s 及下方续页参数。\n", p.Name)
-		}
-		if err := p.Impact.write(cmd, "table"); err != nil {
-			return err
-		}
-		switch {
-		case save:
-			fmt.Fprintf(w, "已保存候选 %s，正式标准未变。先用 standard show --name 核对范围和目标，人工发布时提供候选摘要 %s 和审批工单。\n", p.Name, p.CandidateDigest)
-		case p.Impact.Partial:
-			fmt.Fprintln(w, "证据不足，请核对快照后重新试算。")
-		default:
-			fmt.Fprintf(w, "确认后，沿用范围及参数执行 standard save --name 名称 --confirm %s\n", p.PreviewDigest)
-		}
+		fmt.Fprintf(w, textStandardSavedReview, p.Name, standardStep(p.Environment, "show", "--name", p.Name))
+	case p.Impact.Partial:
+		fmt.Fprintln(w, textStandardTrialIncomplete)
+	default:
+		return a.writeDraftStep(cmd.Context(), w, trial)
 	}
 	return nil
 }
 
-func (a *app) standardTrial(ctx context.Context, e standardEdit) (standardTrial, error) {
+func (a *app) standardTrial(ctx context.Context, e standardEdit, version int, prior *standardRecord) (standardTrial, error) {
 	var out standardTrial
 	if !policy.ExactScope(e.Scope) || e.Snapshot != a.snapshotID || !evidence.Digest(e.Snapshot).Valid() {
 		return out, usageError("请核对固定快照及精确范围")
@@ -157,7 +174,7 @@ func (a *app) standardTrial(ctx context.Context, e standardEdit) (standardTrial,
 	if err != nil {
 		return out, err
 	}
-	body, err := e.adjust(ctx, formal, filter, selection.Devices(), out.document.policy, at)
+	body, err := e.adjust(ctx, formal, filter, selection.Devices(), out.document.policy, at, prior)
 	if err != nil {
 		return out, err
 	}
@@ -175,7 +192,14 @@ func (a *app) standardTrial(ctx context.Context, e standardEdit) (standardTrial,
 		}
 		return out, usageError("参数不适用，请用 standard show 核对类型和约束。切换 servers 与 endpoints 时须显式清空另一项")
 	}
-	out.preview, err = e.compare(ctx, formal, trial, selection, at, out.document)
+	out.evaluatedOn = at.Format(time.DateOnly)
+	out.edit = e
+	// A persisted suggestion is always re-resolved from its reference. Only
+	// the private review summary retains the resolved target for comparison.
+	if out.edit.Recommendation != "" {
+		out.edit.Params = ""
+	}
+	out.preview, err = a.compareStandard(ctx, e, impactQuery{formal: formal, trial: trial, at: at}, selection, version, out.document)
 	if err == nil {
 		err = out.describe(ctx, e, formal, selection.Devices(), at, a.localStandards())
 	}
@@ -197,8 +221,12 @@ func (a *app) standardSelection(ctx context.Context, app *bootstrap.App, filter 
 	return selection, verifyStandardMembers(ds, selection.Devices(), true)
 }
 
-func (e *standardEdit) adjust(ctx context.Context, app *bootstrap.App, filter device.Selector, targets []device.Device, body []byte, at time.Time) ([]byte, error) {
+func (e *standardEdit) adjust(ctx context.Context, app *bootstrap.App, filter device.Selector, targets []device.Device, body []byte, at time.Time, prior *standardRecord) ([]byte, error) {
 	if e.Waiver != "" {
+		// An existing ID may now refer to a different subject.
+		if prior != nil && prior.Formal != app.Policy.Digest() {
+			return nil, ncli.WithIssue(usageError(textWaiverReviewAgain), "waiver", "standard_changed")
+		}
 		if e.Params != "" || e.Recommendation != "" {
 			return nil, usageError("豁免续期不能同时修改检查参数")
 		}
@@ -213,10 +241,13 @@ func (e *standardEdit) adjust(ctx context.Context, app *bootstrap.App, filter de
 		if err != nil {
 			return nil, err
 		}
+		if prior != nil {
+			e.Recommendation = e.renewRecommendation(refs, prior.Formal)
+		}
 		raw = refs[evidence.Digest(e.Recommendation)]
 		e.Params = raw
 		if raw == "" {
-			return nil, usageError("建议已变化或未达标，请核对快照、范围、样本条件后重新 suggest")
+			return nil, ncli.WithIssue(usageError(textConsensusReviewAgain), "recommendation", "recommendation_changed")
 		}
 	}
 	params, err := policy.LiteralParameters(raw)
@@ -231,25 +262,32 @@ func (e *standardEdit) adjust(ctx context.Context, app *bootstrap.App, filter de
 	return policy.WithScopedParameters(body, e.Scope, e.Check, raw)
 }
 
-func (e *standardEdit) compare(ctx context.Context, formal, trial *bootstrap.App, selection workflow.Selection, at time.Time, source standardDocument) (StandardPreview, error) {
+func (a *app) compareStandard(ctx context.Context, e standardEdit, q impactQuery, selection workflow.Selection, version int, source standardDocument) (StandardPreview, error) {
 	var out StandardPreview
 	ids := []assess.RuleID{assess.RuleID(e.Check)}
 	// Wired access rules can change each other's applicability.
 	if workflow.NeedsPeers(ids) {
 		ids = []assess.RuleID{"nac.ports", "nac.dot1x", "iface.edge", "iface.vlan1"}
 	}
-	q := impactQuery{formal: formal, trial: trial, environment: e.Environment, snapshot: e.Snapshot, ids: ids, at: at, focus: assess.RuleID(e.Check)}
+	q.environment, q.snapshot, q.ids, q.focus = e.Environment, e.Snapshot, ids, assess.RuleID(e.Check)
+	if len(e.ReviewPlans) > 0 {
+		plans, err := a.impactPlans(ctx, e.Environment, e.ReviewPlans)
+		if err != nil {
+			return out, err
+		}
+		q.plans = plans
+	}
 	impact, err := q.run(ctx, selection)
 	if err != nil {
 		return out, err
 	}
-	intent, err := json.Marshal(e)
+	confirm, err := e.previewDigest(version, source.identity(), impact.Revision)
 	if err != nil {
-		return out, nboot.FieldError("params")
+		return out, err
 	}
-	confirm := evidence.NewHasher("baseline/standard-preview/v1").String("intent", string(intent)).
-		String("source", string(source.identity())).String("impact", string(impact.Revision)).Sum()
-	return StandardPreview{Environment: e.Environment, Snapshot: e.Snapshot, Check: e.Check, Devices: impact.Devices, StandardDigest: formal.Policy.Digest(), CandidateDigest: trial.Policy.Digest(), PreviewDigest: confirm, Impact: impact}, nil
+	return StandardPreview{Environment: e.Environment, Snapshot: e.Snapshot, Check: e.Check, Devices: impact.Devices,
+		StandardDigest: q.formal.Policy.Digest(), CandidateDigest: q.trial.Policy.Digest(), PreviewDigest: confirm,
+		Impact: impact, PlansReviewed: len(impact.Plans) > 0}, nil
 }
 
 // reviewStandard lets the local approver inspect an AI-prepared proposal
@@ -259,37 +297,18 @@ func (a *app) reviewStandard(cmd *cobra.Command, o standardOptions) error {
 		return usageError("审阅已保存候选时只需 --name，不能重新指定快照或范围")
 	}
 	ctx := cmd.Context()
-	_, env, _, err := a.snapshotInventory(ctx)
+	record, history, err := a.namedStandard(ctx, o.name)
 	if err != nil {
 		return err
 	}
-	base, err := a.standardPath(env, o.name)
-	if err != nil {
-		return err
-	}
-	var record standardRecord
-	if err := a.readStandardRecord(ctx, base+".json", &record); err != nil {
-		return err
-	}
-	if record.Name != o.name || record.Edit.Environment != env {
-		return usageError("候选名称或环境不一致")
-	}
-	history, err := a.standardVersion(ctx, base, record)
-	if err != nil {
-		return err
-	}
-	if history.State != "draft" {
+	if o.saved || history.State != "draft" {
 		return a.showStandardHistory(cmd, o, history)
 	}
-	a.snapshotID = record.Edit.Snapshot
-	trial, err := a.standardTrial(ctx, record.Edit)
+	trial, err := a.reviewedTrial(ctx, record)
 	if err != nil {
 		return err
 	}
 	p := trial.preview
-	if p.PreviewDigest != record.Preview || p.StandardDigest != record.Formal || p.CandidateDigest != record.Candidate || p.Impact.Partial {
-		return usageError("候选依据已变化，请重新试算")
-	}
 	p.Name = o.name
 	if record.Saved != nil {
 		p.SavedAt, p.SavedBy = record.Saved.At, record.Saved.By
@@ -300,7 +319,11 @@ func (a *app) reviewStandard(cmd *cobra.Command, o standardOptions) error {
 	if a.json {
 		return writeResult(cmd, p)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "待发布候选 %s  环境 %s  范围 %s  检查项 %s  目标 %s\n", p.Name, p.Environment, term.SingleLine(p.Scope), p.Check, term.SingleLine(p.Change))
-	p.Before.write(cmd.OutOrStdout())
-	return p.Impact.write(cmd, "table")
+	fmt.Fprintf(cmd.OutOrStdout(), textStandardReviewHeader, p.Name, p.Environment, term.SingleLine(p.Scope), p.Check)
+	writeStandardChange(cmd.OutOrStdout(), &p, record.Edit.Expires)
+	if err := p.Impact.write(cmd, "table"); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), textStandardAudit, p.CandidateDigest)
+	return runError(err)
 }

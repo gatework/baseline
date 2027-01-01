@@ -170,17 +170,7 @@ func (s *nativeSession) Apply(ctx context.Context, lines []change.Command) (depl
 
 func readbackPorts(out *deploy.OpenSession, aliases map[string]string) {
 	registry := vendors.New(aliases)
-	out.Fingerprint = func(ctx context.Context, d device.Device, text string) (evidence.Digest, error) {
-		x, ok := registry.For(d, text)
-		if !ok {
-			return "", errors.New("deploy: unknown platform")
-		}
-		doc, err := config.Parse(ctx, text, x.Dialect(), parse.Limits{})
-		if err != nil {
-			return "", err
-		}
-		return remediate.StateFingerprint(ctx, d, doc)
-	}
+	out.Fingerprint = readbackFingerprint(registry)
 	out.Communities = func(ctx context.Context, d device.Device, text string) ([]baseline.Community, error) {
 		x, ok := registry.For(d, text)
 		if !ok {
@@ -198,5 +188,25 @@ func readbackPorts(out *deploy.OpenSession, aliases map[string]string) {
 			return nil, errors.New("deploy: incomplete community evidence")
 		}
 		return ex.Posture.SNMP.Communities, nil
+	}
+}
+
+// ReadbackFingerprint applies the same platform normalization used by a
+// deployment when comparing a retained observation with the device readback.
+func ReadbackFingerprint(ctx context.Context, d device.Device, text string, aliases map[string]string) (evidence.Digest, error) {
+	return readbackFingerprint(vendors.New(aliases))(ctx, d, text)
+}
+
+func readbackFingerprint(registry *vendors.Registry) func(context.Context, device.Device, string) (evidence.Digest, error) {
+	return func(ctx context.Context, d device.Device, text string) (evidence.Digest, error) {
+		x, ok := registry.For(d, text)
+		if !ok {
+			return "", errors.New("deploy: unknown platform")
+		}
+		doc, err := config.Parse(ctx, text, x.Dialect(), parse.Limits{})
+		if err != nil {
+			return "", err
+		}
+		return remediate.StateFingerprint(ctx, d, doc)
 	}
 }

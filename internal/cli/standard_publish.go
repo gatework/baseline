@@ -21,12 +21,14 @@ import (
 )
 
 type standardRecord struct {
-	Name      string          `json:"name"`
-	Edit      standardEdit    `json:"edit"`
-	Formal    evidence.Digest `json:"formal"`
-	Candidate evidence.Digest `json:"candidate"`
-	Preview   evidence.Digest `json:"preview"`
-	Saved     *standardSave   `json:"saved,omitempty"`
+	Name           string          `json:"name"`
+	Edit           standardEdit    `json:"edit"`
+	Formal         evidence.Digest `json:"formal"`
+	Candidate      evidence.Digest `json:"candidate"`
+	Preview        evidence.Digest `json:"preview"`
+	Saved          *standardSave   `json:"saved,omitempty"`
+	PreviewVersion int             `json:"preview_version,omitempty"`
+	EvaluatedOn    string          `json:"evaluated_on,omitempty"`
 }
 
 type standardBackup struct {
@@ -50,7 +52,7 @@ func (a *app) standardPath(env, name string) (string, error) {
 	return path, nil
 }
 
-func (a *app) saveStandard(ctx context.Context, p StandardPreview, e standardEdit, trial standardTrial) error {
+func (a *app) saveStandard(ctx context.Context, p StandardPreview, trial standardTrial) error {
 	base, err := a.standardPath(p.Environment, p.Name)
 	if err != nil {
 		return err
@@ -59,8 +61,11 @@ func (a *app) saveStandard(ctx context.Context, p StandardPreview, e standardEdi
 	if err != nil {
 		return err
 	}
-	record := standardRecord{Name: p.Name, Edit: e, Formal: p.StandardDigest, Candidate: p.CandidateDigest, Preview: p.PreviewDigest,
-		Saved: &standardSave{By: actor, At: a.env.Now().UTC(), Change: trial.change, Before: trial.before, Devices: p.Devices, Affected: p.Impact.AffectedDevices, Relaxations: p.Impact.Relaxations, Exceptions: p.Impact.ExceptionChanges, Counts: p.Impact.Counts, Applicability: p.Impact.Applicability}}
+	record := standardRecord{Name: p.Name, Edit: trial.edit, Formal: p.StandardDigest, Candidate: p.CandidateDigest, Preview: p.PreviewDigest,
+		PreviewVersion: standardPreviewVersion, EvaluatedOn: trial.evaluatedOn,
+		Saved: &standardSave{By: actor, At: a.env.Now().UTC(), Change: trial.change, Before: trial.before, Devices: p.Devices,
+			Affected: p.Impact.AffectedDevices, Relaxations: p.Impact.Relaxations, Exceptions: p.Impact.ExceptionChanges,
+			Counts: p.Impact.Counts, Applicability: p.Impact.Applicability, Plans: p.Impact.Plans}}
 	return installStandard(ctx, base+".json", record)
 }
 
@@ -170,14 +175,9 @@ func (a *app) publishStandard(cmd *cobra.Command, o standardOptions) error {
 }
 
 func (a *app) installCandidate(ctx context.Context, base string, receipt StandardPublication, r standardRecord) error {
-	a.snapshotID = r.Edit.Snapshot
-	trial, err := a.standardTrial(ctx, r.Edit)
+	trial, err := a.reviewedTrial(ctx, r)
 	if err != nil {
 		return err
-	}
-	p := trial.preview
-	if p.PreviewDigest != r.Preview || p.StandardDigest != r.Formal || p.CandidateDigest != r.Candidate || p.Impact.Partial {
-		return usageError("试算依据已变化，请核对正式标准、设备、快照和评估日期后重新试算")
 	}
 	s := trial.document
 	if err := s.writable(a.runtimeEnv()); err != nil {

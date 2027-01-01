@@ -68,6 +68,7 @@ type StandardPreview struct {
 	CandidateDigest evidence.Digest       `json:"candidate_sha256"`
 	PreviewDigest   evidence.Digest       `json:"preview_sha256"`
 	Impact          PolicyImpact          `json:"impact"`
+	PlansReviewed   bool                  `json:"plans_reviewed"`
 	Name            string                `json:"name,omitempty"`
 	Scope           string                `json:"local_scope,omitempty"`
 	Change          string                `json:"local_change,omitempty"`
@@ -89,27 +90,30 @@ type StandardPublication struct {
 
 type standardOptions struct {
 	standardEdit
-	name, confirm, ticket string
-	rollback              bool
-	page                  checkOptions
+	name, confirm, ticket, from string
+	rollback, saved             bool
+	page                        checkOptions
 }
 
 // standardEdit is the replayable intent saved privately under the environment.
 // Keep the formal document and its sensitive parameters out of this record.
 type standardEdit struct {
-	Environment    string  `json:"environment"`
-	Snapshot       string  `json:"snapshot"`
-	Scope          string  `json:"scope"`
-	Check          string  `json:"check"`
-	Params         string  `json:"params,omitempty"`
-	Recommendation string  `json:"recommendation,omitempty"`
-	Quorum         float64 `json:"quorum"`
-	MinSamples     int     `json:"min_samples"`
-	Exact          bool    `json:"exact_endpoints"`
-	Waiver         string  `json:"waiver,omitempty"`
-	Owner          string  `json:"owner,omitempty"`
-	Reason         string  `json:"reason,omitempty"`
-	Expires        string  `json:"expires,omitempty"`
+	Environment    string          `json:"environment"`
+	Snapshot       string          `json:"snapshot"`
+	Scope          string          `json:"scope"`
+	Check          string          `json:"check"`
+	Params         string          `json:"params,omitempty"`
+	Recommendation string          `json:"recommendation,omitempty"`
+	Quorum         float64         `json:"quorum"`
+	MinSamples     int             `json:"min_samples"`
+	Exact          bool            `json:"exact_endpoints"`
+	Waiver         string          `json:"waiver,omitempty"`
+	Owner          string          `json:"owner,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
+	Expires        string          `json:"expires,omitempty"`
+	ReviewPlans    []string        `json:"review_plans,omitempty"`
+	From           string          `json:"from,omitempty"`
+	FromPreview    evidence.Digest `json:"from_preview,omitempty"`
 }
 
 func (a *app) standardCmd() *cobra.Command {
@@ -158,10 +162,16 @@ func (a *app) runStandard(cmd *cobra.Command, o standardOptions) error {
 		return a.reviewStandard(cmd, o)
 	}
 	if name == "show" {
+		if o.saved {
+			return usageError(textStandardSavedName)
+		}
 		if cmd.Flags().Changed("offset") || cmd.Flags().Changed("layer-offset") || cmd.Flags().Changed("revision") || cmd.Flags().Changed("limit") {
 			return usageError("仅在审阅候选 --name 时支持试算续页")
 		}
 		return a.showStandard(cmd, filter, o.Check)
+	}
+	if cmd.Flags().Changed("from") {
+		return a.recalculateStandard(cmd, o)
 	}
 	o.Snapshot = a.snapshotID
 	if err := ncli.ValidateSnapshotID(o.Snapshot); err != nil {
@@ -174,7 +184,7 @@ func (a *app) runStandard(cmd *cobra.Command, o standardOptions) error {
 	if name == "suggest" {
 		return a.suggestStandard(cmd, filter, o.standardEdit)
 	}
-	return a.previewStandard(cmd, o)
+	return a.previewStandard(cmd, o, nil)
 }
 
 func (a *app) standardFlags(cmd *cobra.Command, name string, o *standardOptions) {
@@ -193,6 +203,7 @@ func (a *app) standardFlags(cmd *cobra.Command, name string, o *standardOptions)
 	}
 	if name == "show" && a.localStandards() {
 		f.StringVar(&o.name, "name", "", "本机审阅候选，发布后可回看变更内容、工单和回退记录")
+		f.BoolVar(&o.saved, "saved", false, flagStandardSaved)
 	}
 	if name != "publish" {
 		f.StringVar(&o.Check, "check", "", "一个检查项 ID，如 ntp.servers")
@@ -206,6 +217,8 @@ func (a *app) standardFlags(cmd *cobra.Command, name string, o *standardOptions)
 		f.StringVar(&o.Params, "params", "", "只修改指定参数的 JSON 对象，范围限单个 site= 或 id=")
 		f.StringVar(&o.Recommendation, "recommendation", "", "同一范围的建议摘要，替代 --params")
 		if a.localStandards() {
+			f.StringVar(&o.from, "from", "", flagRecalculateDraft)
+			f.StringSliceVar(&o.ReviewPlans, "review-plan", nil, flagStandardPlanReview)
 			f.StringVar(&o.Waiver, "waiver", "", "续期的现有单条豁免 ID")
 			f.StringVar(&o.Owner, "owner", "", "豁免责任人")
 			f.StringVar(&o.Reason, "reason", "", "续期理由")

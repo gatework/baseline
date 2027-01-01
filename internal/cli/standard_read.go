@@ -189,10 +189,7 @@ func (e *standardEdit) recommendations(ctx context.Context, app *bootstrap.App, 
 				out.Recommendations = append(out.Recommendations, row)
 				continue
 			}
-			row.Reference = evidence.NewHasher("baseline/recommendation/v1").String("environment", e.Environment).
-				String("snapshot", e.Snapshot).String("scope", e.Scope).String("formal", string(out.StandardDigest)).
-				String("rule", key.Check).String("params", raw).Int("minimum", int64(e.MinSamples)).
-				String("quorum", fmt.Sprint(e.Quorum)).Bool("exact", e.Exact).Sum()
+			row.Reference = e.recommendationDigest(key.Check, raw, out.StandardDigest)
 			params[row.Reference] = raw
 		} else if d.Reached {
 			row.Reason = "exact_scope_required"
@@ -203,6 +200,24 @@ func (e *standardEdit) recommendations(ctx context.Context, app *bootstrap.App, 
 		return out, nil, usageError("该检查项不支持调查建议，请用 standard show 查看正式要求")
 	}
 	return out, params, nil
+}
+
+func (e *standardEdit) recommendationDigest(rule, raw string, formal evidence.Digest) evidence.Digest {
+	return evidence.NewHasher("baseline/recommendation/v1").String("environment", e.Environment).
+		String("snapshot", e.Snapshot).String("scope", e.Scope).String("formal", string(formal)).
+		String("rule", rule).String("params", raw).Int("minimum", int64(e.MinSamples)).
+		String("quorum", fmt.Sprint(e.Quorum)).Bool("exact", e.Exact).Sum()
+}
+
+// Rebind only a currently eligible suggestion that reproduces the original
+// reference under the old formal policy. Never reuse the saved display text.
+func (e *standardEdit) renewRecommendation(refs map[evidence.Digest]string, formal evidence.Digest) string {
+	for ref, raw := range refs {
+		if e.recommendationDigest(e.Check, raw, formal) == evidence.Digest(e.Recommendation) {
+			return string(ref)
+		}
+	}
+	return ""
 }
 
 func recommendationParameters(d survey.Distribution) (string, error) {
@@ -294,8 +309,12 @@ func (a *app) suggestStandard(cmd *cobra.Command, filter device.Selector, e stan
 		fmt.Fprintf(w, "建议范围 %d 台  要求至少 %d 票且占适用设备 %.1f%%\n", out.Devices, out.MinSamples, out.Quorum*100)
 		for _, row := range out.Recommendations {
 			fmt.Fprintf(w, "%s  支持 %d / %d  缺证 %d  %s  %s\n", row.Check, row.Support, row.Eligible, row.Unknown, term.SingleLine(row.Value), suggestionReason(row.Reason))
-			if row.Reference.Valid() {
-				fmt.Fprintf(w, "  试算时使用 --check %s --recommendation %s，沿用本次快照、范围和样本条件。\n", row.Check, row.Reference)
+			if row.Reference.Valid() && a.localStandards() {
+				edit := e
+				edit.Check, edit.Recommendation = row.Check, string(row.Reference)
+				if args := edit.stepArgs(nil); len(args) != 0 {
+					fmt.Fprintf(w, textStandardPreviewStep, standardStep(e.Environment, "preview", args...))
+				}
 			}
 		}
 		if !policy.ExactScope(e.Scope) {

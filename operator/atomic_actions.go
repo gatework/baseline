@@ -227,7 +227,7 @@ func (c *invocation) statusActions(doc, args fields) {
 	if s.Pending != nil {
 		if s.Pending.Next > 0 {
 			scope["pending"], scope["group_ref"], scope["offset"] = true, s.Pending.Ref, s.Pending.Next
-			copyStatusFields(scope, args, "since", "until", "limit")
+			copyStatusFields(scope, args, "since", "until", "reason", "limit")
 			out = append(out, readAction("status", "", scope))
 		}
 	} else if s.Detail != nil {
