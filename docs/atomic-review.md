@@ -25,10 +25,11 @@
 
 ### 模型应该怎样调用
 
-在 baseline-ai 目录中，拥有完整读取范围的身份可见 15 项，显式授权单设备补采后可见 16 项。受限身份可见更少。HTTP 的 `environment` 由服务固定。客户端每次连接以实际的 `tools/list` 及其中的输入输出 Schema 为准。CLI 用 `netops describe baseline.assess --json` 查看单项契约。
+个人 stdio 的 `baseline-ai` 目录默认可见 4 项，授予 `sensitive_read` 后可见 18 项，再显式授权 `collect` 补采单台后可见 19 项。受限身份可见更少。HTTP 的 `environment` 由服务固定。客户端每次连接以实际的 `tools/list` 及其中的输入输出 Schema 为准。CLI 用 `netops describe baseline.assess --json` 查看单项契约。
 
 | MCP 工具 | 主要输入 | 模型可以采用的结论 |
 | --- | --- | --- |
+| `baseline_patrol` | 已授权范围内的巡检条件 | 先看证据缺口与风险，沿用返回的巡检引用查询原问题 |
 | `baseline_rules` | 可选 `rule`、`topic`、`platform` | 按专项和平台可巡检能力筛选，返回规则依据与默认严重度。最终风险取实际生效策略 |
 | `baseline_report_list` | 报告目录或最新两份固定报告 | 由 `next_actions` 传递固定引用。检查损坏或缺失提示 |
 | `baseline_risk_compare` | 两份固定报告引用 | 查新增、持续、待核实的风险和可比分母，后一次通过仍需单项复验 |
@@ -42,9 +43,13 @@
 | `baseline_findings` | 正式报告，或设备键和固定证据 | 按严重度降序、未结优先、设备、规则、对象和问题键稳定排序。豁免项保留 `open=false` |
 | `baseline_gaps` | 与 findings 相同 | 独立的 `dimensions`、`reason_code`、`recoverable`、`recovery` 和 `next_step`，缺证和违规可同时存在 |
 | `baseline_diagnose` | 原输入、设备键和 `finding_id` | 单对象、规则、策略摘要、行号和可验证的结构化事实 |
+| `baseline_standard_explain` | 设备键、规则及正式报告或固定证据 | 区分报告记录的要求和按当前标准算出的要求 |
+| `baseline_finding_repair_preview` | 正式报告、设备键与问题 ID | 预览整改目标、关联范围、阻塞原因与复验条件，不签发计划 |
 | `baseline_compare` | 原报告、设备键、另一份固定证据 | 前后观测差异。仅有 `observed_pass` 不能销项 |
 | `baseline_recheck` | 同上，可指定 `finding_id` | 原子目录的操作 ID 为 `baseline.finding.recheck`。只对原报告未结项判定 |
 | `baseline_refresh_one` | 唯一 `device_key` | 另需 `collect`，只在用户明确要求时读取一台的配置。批量走受控任务 |
+
+通过统一入口查询 [`baseline.status` 的待验设备与人工交接](pending.md)。该操作不在独立的 `baseline-ai` 目录中。
 
 固定证据是一个快照或一个批次。两个 ID 不能同时传入。报告传环境 `artifacts/` 下相对名称，单个文件或完整分片目录均可。优先用正式报告作稳定的风险列表。针对同一快照重新评估会使用当前策略，不能替代历史结论。
 
@@ -100,7 +105,7 @@ baseline recheck --offline --receipts "$ART/receipts" --offset "$OFFSET" --revis
 
 ## 三、验收、迁移和剩余风险
 
-- 离线合成验收覆盖 CLI、stdio 与回环 HTTP 的 30 个业务场景。双传输比较结构化结果和证据，校验旧分页、错误身份、非法输入、缺证、单项诊断及前后状态。运行 `python3 -B net-mcp/scripts/verify-baseline-ai.py --load`，工作区 `bin/` 下需要对应的 `net-mcp`、`baseline`。
+- v0.28.0 离线合成验收覆盖 CLI、stdio 与回环 HTTP 的 52 个业务场景。双传输比较结构化结果和证据，校验旧分页、错误身份、非法输入、缺证、单项诊断及前后状态。运行 `python3 -B net-mcp/scripts/verify-baseline-ai.py --check-time-basis --load --rounds 1`，工作区 `bin/` 下需要对应的 `net-mcp`、`baseline`。
 - `python3 -B baseline/scripts/verify-fleet.py` 测量单节点 1,000 台、48,000 物理口，含冷导入、两规则巡检、55 规则大报告、末台复查和并发问答。早期测试全报告 71,691,960 字节、9 片。大报告单设备读取仍会完整检查其他行，适合固定结果审阅。高频单设备评估优先指定快照或批次。[样本及耗时](domain-review.md)。
 - 早期 200 台 `BenchmarkFleet/all`，同一机器、`GOMAXPROCS=4`、每组 15 轮共 3 组。v0.22.0 与本次中位数分别为 23,455,000 和 8,835,013 B/op，分配次数从 141,393 降到 62,119。耗时中位数从 66.09 到 80.78 ms。共享机器负载波动大，尚无整体加速结论。上线前应在目标主机独占负载下重测。
 - 发布候选联调在同一台共享 macOS ARM64 主机上，每轮单独生成 1,000 台、每台 48 口的 Comware 合成设备。10 轮冷导入的 P95 为 27.43 秒，55 项离线巡检和分片发布 P95 为 1.75 秒，发布进程峰值 335.2 MiB。每轮 8 个客户端各查 5 台固定快照设备，合计 400 次，取每轮 P95 的最大值为 109.27 毫秒。P95 取最近秩。前一轮相同规模曾测到 36.29 秒、2.69 秒和 489.17 毫秒，宿主负载有变化，不按比例推算目标主机收益。

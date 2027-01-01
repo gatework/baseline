@@ -48,9 +48,13 @@ var (
 	errIncomplete     = errors.New("cli: some devices could not be checked")
 )
 
+// ClockInspector decodes pinned observations for a local unified CLI invocation.
+type ClockInspector = bootstrap.ClockInspector
+
 // Env is the process environment of a run.
 type Env struct {
 	foregroundCollection bool
+	InspectClock         ClockInspector
 
 	linked bool // Caller owns result delivery. Local artifacts are unavailable.
 	// OperatorEnvironment binds a linked request to the service environment.

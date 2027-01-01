@@ -18,6 +18,7 @@ import (
 
 	domain "github.com/gatework/baseline/internal/bootstrap"
 	"github.com/gatework/baseline/internal/cli"
+	"github.com/gatework/baseline/survey"
 	"github.com/gatework/netops/v2/bootstrap"
 	ncli "github.com/gatework/netops/v2/cli"
 	"github.com/gatework/netops/v2/evidence"
@@ -106,9 +107,25 @@ func (c *invocation) standardOptions(args fields) error {
 				return err
 			}
 			args["params"] = string(body)
+			// Some MCP clients materialize schema defaults even for literal
+			// edits. Keep non-default sampling options for CLI rejection.
+			dropSamplingDefault(args, "quorum", 0.6)
+			dropSamplingDefault(args, "min-samples", survey.DefaultMinSamples)
+			if args["exact-endpoints"] == false {
+				delete(args, "exact-endpoints")
+			}
 		}
 	}
 	return nil
+}
+
+func dropSamplingDefault(args fields, key string, want float64) {
+	switch v := args[key].(type) {
+	case float64, int, int64, json.Number:
+		if n, err := strconv.ParseFloat(fmt.Sprint(v), 64); err == nil && n == want {
+			delete(args, key)
+		}
+	}
 }
 
 func (c *invocation) selectEnvironment(ctx context.Context, args fields) error {

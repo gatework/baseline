@@ -2,6 +2,8 @@
 
 从 `baseline status` 查看当前范围的优先问题。修改要求用 `baseline standard preview`，修复设备用 `baseline issues repair-preview`。详见[调整标准与整改设备](docs/standard-workflow.md)。
 
+用 `baseline status --pending` 查询[待验设备](docs/pending.md)。只有工单号时，运行 `baseline change --show-ticket CHG-23` 查本环境全部原登记，包括已验收和离开当前清单的设备。需要现场设计的整改可[关联工单并人工验收](docs/field-acceptance.md)。NTP 复验后用统一 CLI [核对运行证据](docs/runtime-acceptance.md)。集成方可参阅[只读查询与人工交接](docs/motor-acceptance.md)。
+
 [从基线偏差到标准化配置](docs/configuration-governance.md)介绍如何核对生效标准、预览关联整改、按问题签发计划和试算候选策略。
 
 用 `baseline review --before "$OLD" --after "$NEW" --json` 或具备敏感读取权限的 MCP `baseline_review` 查看配置核验和排除原因。豁免、停用、对象消失均不能证明原违规已修复。即使配置复验通过，运行和业务仍须独立核验。

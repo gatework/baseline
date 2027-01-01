@@ -93,6 +93,9 @@ func (a *app) issuesCmd() *cobra.Command {
 		}
 		group.AddCommand(cmd)
 	}
+	if a.localStandards() {
+		group.AddCommand(a.fieldCommand(false), a.fieldCommand(true))
+	}
 	group.AddCommand(a.issueReportsCmd(), a.issueHandoffCmd(), a.issueSourcesCmd(), a.repairPreviewCmd())
 	return group
 }

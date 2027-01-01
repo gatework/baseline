@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/term"
 
@@ -17,12 +18,15 @@ import (
 )
 
 type changeTracking struct {
-	Registrations int             `json:"registrations"`
-	Pending       int             `json:"pending"`
-	Complete      int             `json:"complete"`
-	Partial       bool            `json:"partial"`
-	TotalGroups   int             `json:"total_groups"`
-	Groups        []trackingGroup `json:"groups"`
+	Registrations  int             `json:"registrations"`
+	Pending        int             `json:"pending"`
+	Complete       int             `json:"complete"`
+	ManualAccepted int             `json:"manual_accepted"`
+	PendingDevices int             `json:"pending_devices"`
+	PendingRows    int             `json:"pending_rows"`
+	Partial        bool            `json:"partial"`
+	TotalGroups    int             `json:"total_groups"`
+	Groups         []trackingGroup `json:"groups"`
 }
 
 type trackingGroup struct {
@@ -36,48 +40,105 @@ type trackingGroup struct {
 
 func (a *app) trackChanges(ctx context.Context, environment string, ds []device.Device, at time.Time, page *pendingPage) *changeTracking {
 	filter := progressFilter{env: environment, at: at, selected: make(map[string]device.Device, len(ds))}
+	if page != nil {
+		filter.ticket = page.ticket
+	}
 	for _, d := range ds {
 		filter.selected[d.ID] = d
 	}
-	pending := map[string]bool{}
-	type members struct {
-		ids     map[string]bool
-		example string
+	t := newTracking(environment, a.localStandards(), page)
+	partial := a.walkProgress(ctx, filter, t.add)
+	return t.summary(partial)
+}
+
+type trackedRegistration struct {
+	id     string
+	manual bool
+}
+
+type trackingMembers struct {
+	ids     map[string]bool
+	example string
+}
+
+type trackingProjection struct {
+	environment string
+	local       bool
+	page        *pendingPage
+	pending     map[trackedRegistration]bool
+	devices     map[string]bool
+	rows        int
+	groups      map[trackingGroup]*trackingMembers
+}
+
+func newTracking(environment string, local bool, page *pendingPage) *trackingProjection {
+	return &trackingProjection{
+		environment: environment, local: local, page: page,
+		pending: map[trackedRegistration]bool{}, devices: map[string]bool{}, groups: map[trackingGroup]*trackingMembers{},
 	}
-	groups := map[trackingGroup]*members{}
-	opaque := !a.localStandards()
-	partial := a.walkProgress(ctx, filter, func(d device.Device, v manualProgress) {
-		page.add(d, v, !opaque)
-		pending[v.Registration] = pending[v.Registration] || v.Reason != "verified"
-		site := issues.DeviceGroup("site", opaque, environment, "", &report.Device{Device: d})
-		key := trackingGroup{Site: site, Date: v.RegisteredAt.UTC().Format(time.DateOnly), Reason: v.Reason, Next: v.Next}
-		if v.RegisteredAt.IsZero() {
-			key.Date = "unknown"
+}
+
+func closedProgress(reason string) bool {
+	return reason == "verified" || reason == "manual_accepted"
+}
+
+// Filter once for the overview and the pending detail. A single registration
+// can cover several devices. Any pending member keeps that registration open.
+func (t *trackingProjection) add(d device.Device, v manualProgress) {
+	date := v.RegisteredAt.UTC().Format(time.DateOnly)
+	if v.RegisteredAt.IsZero() {
+		date = "unknown"
+	}
+	if p := t.page; p != nil && (date < p.Since || p.Until != "" && date > p.Until || p.Reason != "" && p.Reason != v.Reason) {
+		return
+	}
+	id := trackedRegistration{v.Registration, v.Manual}
+	pending := !closedProgress(v.Reason)
+	t.pending[id] = t.pending[id] || pending
+	deviceKey := cache.DeviceKey(d, d.Labels["view"])
+	if pending {
+		t.devices[deviceKey] = true
+		t.rows++
+		if t.page != nil {
+			t.page.add(deviceKey, d.Name, date, v)
 		}
-		g := groups[key]
-		if g == nil {
-			g = &members{ids: map[string]bool{}}
-			groups[key] = g
-		}
-		g.ids[d.ID] = true
-		if !opaque {
-			g.example = cmp.Or(g.example, v.Registration)
-		}
-	})
-	if !partial && len(pending) == 0 {
+	}
+	site := issues.DeviceGroup("site", !t.local, t.environment, "", &report.Device{Device: d})
+	key := trackingGroup{Site: site, Date: date, Reason: v.Reason, Next: v.Next}
+	g := t.groups[key]
+	if g == nil {
+		g = &trackingMembers{ids: map[string]bool{}}
+		t.groups[key] = g
+	}
+	g.ids[deviceKey] = true
+	if t.local {
+		g.example = cmp.Or(g.example, v.Registration)
+	}
+}
+
+func (t *trackingProjection) summary(partial bool) *changeTracking {
+	if !partial && len(t.pending) == 0 && t.page == nil {
 		return nil
 	}
-	s := &changeTracking{Registrations: len(pending), Partial: partial, TotalGroups: len(groups), Groups: []trackingGroup{}}
-	for _, p := range pending {
-		if p {
+	s := &changeTracking{Registrations: len(t.pending), Partial: partial, TotalGroups: len(t.groups),
+		Groups: []trackingGroup{}, PendingRows: t.rows, PendingDevices: len(t.devices)}
+	for id, pending := range t.pending {
+		switch {
+		case pending:
 			s.Pending++
-		} else {
+		case id.manual:
+			s.ManualAccepted++
+		default:
 			s.Complete++
 		}
 	}
-	keys := slices.SortedFunc(maps.Keys(groups), compareTracking)
+	if t.page != nil {
+		t.page.DistinctDevices, t.page.DistinctRegistrations = s.PendingDevices, s.Pending
+		t.page.finish(t.local, s.Partial)
+	}
+	keys := slices.SortedFunc(maps.Keys(t.groups), compareTracking)
 	for _, key := range keys[:min(20, len(keys))] {
-		g := groups[key]
+		g := t.groups[key]
 		key.Devices, key.Registration = len(g.ids), g.example
 		s.Groups = append(s.Groups, key)
 	}
@@ -85,17 +146,19 @@ func (a *app) trackChanges(ctx context.Context, environment string, ds []device.
 }
 
 func compareTracking(a, b trackingGroup) int {
-	if (a.Reason == "verified") != (b.Reason == "verified") {
-		if a.Reason == "verified" {
+	if closedProgress(a.Reason) != closedProgress(b.Reason) {
+		if closedProgress(a.Reason) {
 			return 1
 		}
 		return -1
 	}
-	return cmp.Or(cmp.Compare(a.Date, b.Date), cmp.Compare(a.Site, b.Site), cmp.Compare(a.Reason, b.Reason))
+	return cmp.Or(cmp.Compare(a.Date, b.Date), cmp.Compare(a.Site, b.Site), cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Next, b.Next))
 }
 
 var progressLabels = map[string]string{
 	"verified":                "适用项目已复验",
+	"manual_pending":          textFieldPending,
+	"manual_accepted":         textFieldAccepted,
 	"receipt_unverified":      "回执待核对",
 	"policy_changed":          "正式标准已变化，请重新审阅",
 	"inventory_changed":       "设备身份或站点有变化，请重新审阅",
@@ -107,18 +170,19 @@ var progressLabels = map[string]string{
 	"verification_incomplete": "复验尚未完整",
 }
 
-func (s *changeTracking) render(out io.Writer) {
+func (s *changeTracking) render(out io.Writer, environment string) {
 	if s == nil {
 		return
 	}
-	fmt.Fprintf(out, "人工整改登记 %d，待验 %d，已完成 %d（按登记日期 UTC）\n", s.Registrations, s.Pending, s.Complete)
+	fmt.Fprintf(out, textTrackingSummary, s.Registrations, s.Complete, s.ManualAccepted)
+	fmt.Fprintf(out, textTrackingPending, s.PendingDevices, s.Pending, s.PendingRows)
 	if s.Partial {
 		fmt.Fprintln(out, "验收历史读取不完整，请按原登记号核对。")
 	}
 	for _, g := range s.Groups {
 		fmt.Fprintf(out, "  %s  %s  %d 台  %s\n", term.SingleLine(g.Site), g.Date, g.Devices, progressLabels[g.Reason])
 		if g.Registration != "" {
-			fmt.Fprintf(out, "    查看一条  %s change --show %s\n", cliPrefix(), g.Registration)
+			fmt.Fprintf(out, textTrackingExample, showChangeCommand(environment, g.Registration))
 		}
 	}
 	if s.TotalGroups > len(s.Groups) {

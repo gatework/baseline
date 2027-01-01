@@ -15,15 +15,24 @@ import (
 
 // Main runs one baseline invocation.
 func Main(args []string) int {
+	return MainWithClock(args, nil)
+}
+
+// ClockInspector evaluates two fixed local members using the suite's offline decoder.
+type ClockInspector = cli.ClockInspector
+
+// MainWithClock accepts the unified CLI's inspector for explicit runtime verification.
+// Standalone and remotely linked operations do not receive that authority.
+func MainWithClock(args []string, inspect ClockInspector) int {
 	return ncli.RunAppProcessArgs("baseline", args, Commands, nil, func(ctx context.Context) int {
-		return run(ctx, args)
+		return run(ctx, args, inspect)
 	})
 }
 
-func run(ctx context.Context, args []string) int {
+func run(ctx context.Context, args []string, inspect ClockInspector) int {
 	home, _ := os.UserHomeDir()
 	return cli.Run(ctx, args, cli.Env{
-		Stdout: os.Stdout, Stderr: os.Stderr, Environ: bootstrap.Environ(os.Environ()), Home: home,
+		InspectClock: inspect, Stdout: os.Stdout, Stderr: os.Stderr, Environ: bootstrap.Environ(os.Environ()), Home: home,
 	})
 }
 

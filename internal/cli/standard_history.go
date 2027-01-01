@@ -35,21 +35,26 @@ type standardSave struct {
 	Exceptions    int                   `json:"exception_changes"`
 	Counts        map[string]int        `json:"counts"`
 	Applicability ImpactApplicability   `json:"applicability"`
+	Plans         []PlanImpact          `json:"plans,omitempty"`
 }
 
 type standardVersion struct {
 	*standardSave
-	Environment string               `json:"environment"`
-	Name        string               `json:"name"`
-	State       string               `json:"state"`
-	Scope       string               `json:"local_scope"`
-	Check       string               `json:"check"`
-	Snapshot    string               `json:"snapshot_id"`
-	Previous    evidence.Digest      `json:"previous_sha256"`
-	Candidate   evidence.Digest      `json:"candidate_sha256"`
-	Preview     evidence.Digest      `json:"preview_sha256"`
-	Published   *StandardPublication `json:"publication,omitempty"`
-	RolledBack  *StandardPublication `json:"rollback,omitempty"`
+	expires       string
+	Environment   string               `json:"environment"`
+	Name          string               `json:"name"`
+	State         string               `json:"state"`
+	Scope         string               `json:"local_scope"`
+	Check         string               `json:"check"`
+	Snapshot      string               `json:"snapshot_id"`
+	Previous      evidence.Digest      `json:"previous_sha256"`
+	Candidate     evidence.Digest      `json:"candidate_sha256"`
+	Preview       evidence.Digest      `json:"preview_sha256"`
+	EvaluatedOn   string               `json:"evaluated_on,omitempty"`
+	From          string               `json:"from,omitempty"`
+	PlansReviewed bool                 `json:"plans_reviewed"`
+	Published     *StandardPublication `json:"publication,omitempty"`
+	RolledBack    *StandardPublication `json:"rollback,omitempty"`
 }
 
 func (a *app) standardActor(ctx context.Context) (string, error) {
@@ -106,8 +111,9 @@ func (a *app) readPublication(ctx context.Context, base string, r standardRecord
 }
 
 func (a *app) standardVersion(ctx context.Context, base string, r standardRecord) (standardVersion, error) {
-	v := standardVersion{Environment: r.Edit.Environment, Name: r.Name, Scope: r.Edit.Scope, Check: r.Edit.Check, Snapshot: r.Edit.Snapshot,
-		Previous: r.Formal, Candidate: r.Candidate, Preview: r.Preview, standardSave: r.Saved, State: "draft"}
+	v := standardVersion{expires: r.Edit.Expires, Environment: r.Edit.Environment, Name: r.Name, Scope: r.Edit.Scope, Check: r.Edit.Check, Snapshot: r.Edit.Snapshot,
+		Previous: r.Formal, Candidate: r.Candidate, Preview: r.Preview, standardSave: r.Saved, State: "draft",
+		EvaluatedOn: r.EvaluatedOn, From: r.Edit.From, PlansReviewed: len(r.Edit.ReviewPlans) > 0}
 	var err error
 	v.Published, err = a.readPublication(ctx, base, r, false)
 	if err != nil {
@@ -155,7 +161,10 @@ func (v standardVersion) write(w io.Writer, detail bool) {
 		fmt.Fprintf(w, "  保存 %s  操作人 %s  涉及 %d 台  受影响 %d 台  放宽 %d 项  豁免变化 %d 条\n", v.At.Local().Format(time.DateTime), term.SingleLine(v.By), v.Devices, v.Affected, v.Relaxations, v.Exceptions)
 		if detail {
 			v.Before.write(w)
-			fmt.Fprintf(w, "  变更 %s\n", term.SingleLine(v.Change))
+			fmt.Fprintf(w, "  变更 %s\n", standardTarget(v.Change, v.expires))
+			for _, plan := range v.Plans {
+				fmt.Fprintf(w, textReviewedPlanImpact, term.SingleLine(plan.Digest), plan.Affected, plan.Unknown)
+			}
 		}
 	}
 	for _, event := range []*StandardPublication{v.Published, v.RolledBack} {
@@ -169,6 +178,15 @@ func (v standardVersion) write(w io.Writer, detail bool) {
 		fmt.Fprintf(w, "  %s %s  操作人 %s  工单 %s\n", action, event.EffectiveAt.Local().Format(time.DateTime), term.SingleLine(event.Actor), term.SingleLine(event.Ticket))
 	}
 	if detail {
+		if v.From != "" {
+			fmt.Fprintf(w, textOriginalDraft, term.SingleLine(v.From))
+		}
+		if v.EvaluatedOn != "" {
+			fmt.Fprintf(w, textDraftDate, term.SingleLine(v.EvaluatedOn))
+		}
+		if !v.PlansReviewed {
+			fmt.Fprintln(w, textStandardPlansUnchecked)
+		}
 		fmt.Fprintf(w, "  原标准 %s  候选 %s\n  历史记录仅供核对，当前要求请用 standard show 查看。\n", v.Previous, v.Candidate)
 	}
 }
@@ -189,7 +207,7 @@ func (a *app) standardHistory(cmd *cobra.Command, o standardOptions) error {
 		return usageError("历史按本机环境查询，不指定快照或选择器，每页 1–100 条，起点须非负")
 	}
 	ctx := cmd.Context()
-	_, env, _, err := a.snapshotInventory(ctx)
+	env, err := a.standardEnvironment(ctx)
 	if err != nil {
 		return err
 	}
@@ -224,19 +242,27 @@ func (a *app) standardHistory(cmd *cobra.Command, o standardOptions) error {
 	return nil
 }
 
-func (a *app) readVersions(ctx context.Context, env string) ([]standardVersion, error) {
-	rows := []standardVersion{}
+func (a *app) standardEntries(env string) (string, []os.DirEntry, error) {
 	placeholder, err := a.standardPath(env, "history")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	dir := filepath.Dir(placeholder)
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return rows, nil
+		return dir, []os.DirEntry{}, nil
 	}
 	if err != nil {
-		return nil, runError(err)
+		return "", nil, runError(err)
+	}
+	return dir, files, nil
+}
+
+func (a *app) readVersions(ctx context.Context, env string) ([]standardVersion, error) {
+	rows := []standardVersion{}
+	dir, files, err := a.standardEntries(env)
+	if err != nil {
+		return nil, err
 	}
 	for _, file := range files {
 		name, ok := strings.CutSuffix(file.Name(), ".json")

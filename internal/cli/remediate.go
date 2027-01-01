@@ -46,6 +46,8 @@ func (a *app) remediationStateFor(env string) string {
 }
 
 type changeOptions struct {
+	clock                                  clockOptions
+	showTicket                             string
 	plan                                   bool
 	show, register, apply, verify, confirm string
 	export, inventory                      string
@@ -73,6 +75,10 @@ func (a *app) changeCmd() *cobra.Command {
 				return a.resumePlan(cmd, o.repair.resume, o.repair.output)
 			case o.plan:
 				return a.buildRepairPlan(cmd, o.repair)
+			case o.clock.registration != "":
+				return a.verifyClock(cmd, o.clock)
+			case o.showTicket != "":
+				return a.showTicket(cmd, o.showTicket)
 			case o.show != "":
 				return a.showRepair(cmd, o.show, o.export)
 			case o.register != "":
@@ -88,6 +94,9 @@ func (a *app) changeCmd() *cobra.Command {
 	f.BoolVar(&o.plan, "plan", false, "生成逐设备修复计划")
 	f.StringVar(&o.show, "show", "", "审阅计划摘要、导出目录或执行记录 `REF`")
 	if !a.env.linked && a.env.OperatorEnvironment == "" {
+		o.clock.flags(cmd)
+		f.StringVar(&o.showTicket, "show-ticket", "", flagShowTicket)
+		cmd.Example += "\n  " + cliPrefix() + " change --show-ticket CHG-23"
 		f.StringVar(&o.register, "register-manual", "", "登记纯人工计划 `PLAN_ID` 以供复验，不连接设备")
 		cmd.Example += "\n  baseline change --register-manual PLAN_ID --confirm DIGEST --ticket TICKET_ID"
 	}
@@ -107,19 +116,26 @@ func (a *app) changeCmd() *cobra.Command {
 	f.StringVarP(&o.repair.output, "output", "o", "", "保存计划的目录")
 	f.StringSliceVar(&o.repair.scope.topics, "topic", nil, flagTopic)
 	f.StringSliceVar(&o.repair.scope.checks, "check", nil, "选择检查项，可重复或用逗号分隔")
+	return changeActions(cmd)
+}
+
+func changeActions(cmd *cobra.Command) *cobra.Command {
+	f := cmd.Flags()
 	if f.Lookup("register-manual") == nil {
 		cmd.MarkFlagsMutuallyExclusive("plan", "show", "apply", "verify")
 		ncli.DescribeChangeActions(cmd, nil, []string{"confirm", "ticket"})
 		return cmd
 	}
-	actions := []string{"plan", "show", "register-manual", "apply", "verify"}
+	actions := []string{"plan", "show", "show-ticket", "register-manual", "apply", "verify", "verify-runtime"}
 	cmd.MarkFlagsMutuallyExclusive(actions...)
 	for _, action := range actions {
 		rule := ncli.FlagContract{OneRequired: actions}
 		switch action {
 		case "register-manual", "apply":
 			rule.Effect, rule.Requires = "operator", []string{"confirm", "ticket"}
-		case "show":
+		case "verify-runtime":
+			rule.Effect = "operator"
+		case "show", "show-ticket":
 			rule.Effect = "read"
 		default:
 			rule.Effect = action
@@ -139,11 +155,20 @@ func (o *changeOptions) validate(cmd *cobra.Command, args []string) error {
 	if err := cmd.ValidateFlagGroups(); err != nil {
 		return usageError("%s", err)
 	}
+	if err := o.clock.validate(cmd); err != nil {
+		return err
+	}
+	if cmd.Flags().Changed("show-ticket") {
+		ncli.SetResultSchema(cmd, "baseline.change.show_ticket.v1")
+		if !validLocalTicket(cmd, o.showTicket) {
+			return usageError(textPendingTicketInvalid)
+		}
+	}
 	if o.register != "" {
 		ncli.SetResultSchema(cmd, "baseline.change.register_manual.v1")
 	}
-	if !o.plan && strings.TrimSpace(o.show) == "" && o.register == "" && o.apply == "" && o.verify == "" {
-		return usageError("请选择 --plan、--show REF、--register-manual PLAN_ID、--apply PLAN_ID 或 --verify ATTEMPT")
+	if !o.plan && o.showTicket == "" && strings.TrimSpace(o.show) == "" && o.register == "" && o.apply == "" && o.verify == "" && o.clock.registration == "" {
+		return usageError(textRemediationChoice)
 	}
 	if strings.HasPrefix(o.show, "-") {
 		return usageError("--show 需要计划摘要、导出目录或执行记录；目录名以 - 开头时请使用 ./ 前缀")
@@ -194,7 +219,8 @@ func (o *changeOptions) validateScope(cmd *cobra.Command) error {
 		{online, "inventory"},
 		{o.apply != "" || o.register != "", "confirm ticket"},
 		{!online, "offline"},
-		{o.show == "" && o.register == "", "env-file snapshot policy parallel"},
+		{o.showTicket == "" && o.show == "" && o.register == "" && o.clock.registration == "", "env-file snapshot policy parallel"},
+		{o.showTicket == "" && o.clock.registration == "", "settings no-settings"},
 	} {
 		if group.allowed {
 			continue
@@ -390,6 +416,11 @@ func (a *app) showRepair(cmd *cobra.Command, ref, export string) error {
 }
 
 func (a *app) showAttempt(cmd *cobra.Command, ref string) error {
+	if a.localStandards() && operator.ManagedActor(cmd.Context()) == "" {
+		if found, err := a.showExternal(cmd, ref); found || err != nil {
+			return err
+		}
+	}
 	r, err := deploy.Show(cmd.Context(), a.remediationState(), ref)
 	if err != nil {
 		return runError(err)

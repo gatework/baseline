@@ -91,12 +91,37 @@ func (r *assessmentRun) selectRepairs(ctx context.Context, root string) error {
 	return nil
 }
 
+type repairCount struct {
+	Rule   string `json:"rule"`
+	Change string `json:"change_kind"`
+	Count  int    `json:"count"`
+}
+
+// Count indivisible action sets across the complete reviewed selection, not
+// just the first page. Preserve first occurrence order in the fixed report.
+func countRepairs(rows []cli.RepairItem) []repairCount {
+	positions := map[[2]string]int{}
+	out := []repairCount{}
+	for _, row := range rows {
+		key := [2]string{row.Rule, row.Change}
+		pos, ok := positions[key]
+		if !ok {
+			pos = len(out)
+			positions[key] = pos
+			out = append(out, repairCount{Rule: row.Rule, Change: row.Change})
+		}
+		out[pos].Count++
+	}
+	return out
+}
+
 type repairPage struct {
 	cli.RepairBatch
-	Revision string `json:"revision"`
-	Next     int    `json:"next_offset,omitempty"`
-	Total    int    `json:"total"`
-	Offset   int    `json:"offset"`
+	Actions  []repairCount `json:"action_summary"`
+	Revision string        `json:"revision"`
+	Next     int           `json:"next_offset,omitempty"`
+	Total    int           `json:"total"`
+	Offset   int           `json:"offset"`
 }
 
 func (r *assessmentRun) previewBatch(ctx context.Context, args fields) (fields, error) {
@@ -119,7 +144,7 @@ func (r *assessmentRun) previewBatch(ctx context.Context, args fields) (fields, 
 	if r.Revision != "" && r.Revision != rev {
 		return nil, op.RevisionChanged()
 	}
-	p := repairPage{RepairBatch: b, Revision: rev, Total: len(b.Rows), Offset: r.Offset}
+	p := repairPage{RepairBatch: b, Actions: countRepairs(b.Rows), Revision: rev, Total: len(b.Rows), Offset: r.Offset}
 	// Do not turn a truncated list into authority to plan. Keep a readable
 	// paginated inventory for splitting a large group into explicit selections.
 	if len(b.Required) > 750 {
@@ -133,9 +158,7 @@ func (r *assessmentRun) previewBatch(ctx context.Context, args fields) (fields, 
 			p.Next = end
 			in := maps.Clone(args)
 			in["offset"], in["revision"] = end, rev
-			if args["finding_ids"] == nil {
-				next = append(next, readAction("finding.repair_preview", "", in))
-			}
+			next = append(next, readAction("finding.repair_preview", "", in))
 		}
 		status, notes := "ok", []fields{}
 		if p.ScopeDigest == "" {
@@ -149,6 +172,15 @@ func (r *assessmentRun) previewBatch(ctx context.Context, args fields) (fields, 
 		}
 		if len(raw) <= maxDocument {
 			return doc, ctx.Err()
+		}
+		// Large explicit selections may not fit twice. The immutable
+		// revision and offset still allow continuation with the original
+		// arguments. Never shorten the selection to fit a link.
+		if args["finding_ids"] != nil && len(next) > 0 {
+			doc["next_actions"] = []fields{}
+			if data, err := json.Marshal(doc); err == nil && len(data) <= maxDocument {
+				return doc, ctx.Err()
+			}
 		}
 		if length <= 1 {
 			return nil, op.ErrResult

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -55,12 +56,20 @@ func (s *managementStatus) ResultStatus() string {
 
 func (a *app) statusCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "status", Short: shortStatus, Args: cobra.NoArgs, RunE: a.showStatus}
-	cmd.Flags().Bool("pending", false, "按设备列出尚未完成验收的人工登记")
+	// The linked flag description is part of the reviewed operator schema.
+	pendingHelp := flagPendingOperator
+	if a.localStandards() {
+		pendingHelp = flagPendingList
+		cmd.Flags().String("ticket", "", flagPendingTicket)
+		cmd.Example = fmt.Sprintf("  %[1]s status --pending\n  %[1]s status --pending --ticket CHG-23\n  %[1]s status --pending --select site=LAB1 --reason manual_pending", cliPrefix())
+	}
+	cmd.Flags().Bool("pending", false, pendingHelp)
 	cmd.Flags().String("since", "", "待验登记开始日，UTC YYYY-MM-DD，含当日")
 	cmd.Flags().String("until", "", "待验登记结束日，UTC YYYY-MM-DD，含当日")
-	cmd.Flags().String("group-ref", "", "按原总览优先项展开，范围、标准或观测变化后失效")
-	cmd.Flags().Int("offset", 0, "指定优先项的明细偏移量")
-	cmd.Flags().Int("limit", 20, "每页 1–100 条优先项明细")
+	cmd.Flags().String("reason", "", flagPendingReason+strings.Join(PendingReasons(), "、")+"）")
+	cmd.Flags().String("group-ref", "", flagStatusGroup)
+	cmd.Flags().Int("offset", 0, flagStatusOffset)
+	cmd.Flags().Int("limit", 20, flagStatusLimit)
 	return cmd
 }
 
@@ -72,12 +81,22 @@ func (a *app) showStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	var page *pendingPage
+	f := cmd.Flags()
+	if pending, _ := f.GetBool("pending"); pending {
+		page = new(pendingPage)
+		if err := page.parse(cmd); err != nil {
+			return err
+		}
+	} else if f.Changed("ticket") || f.Changed("since") || f.Changed("until") || f.Changed("reason") {
+		return usageError(textPendingFilterRequired)
+	}
 	r, err := a.runCheck(cmd, checkOptions{}, sel, nil)
 	if err != nil {
 		return err
 	}
 	r.Summary = r.Report.Summary()
-	s, err := a.managementOverview(cmd, r)
+	s, err := a.managementOverview(cmd, r, page)
 	if err != nil {
 		return err
 	}
@@ -85,6 +104,8 @@ func (a *app) showStatus(cmd *cobra.Command, _ []string) error {
 		if err := writeResult(cmd, &s); err != nil {
 			return err
 		}
+	} else if s.Pending != nil {
+		s.renderPending(cmd, r.partial() || s.Stale > 0)
 	} else {
 		out := cmd.OutOrStdout()
 		fmt.Fprintf(out, textStandardStatus, term.SingleLine(cmp.Or(s.Environment, "本地")), s.Standard, cmp.Or(s.Snapshot, "当前备份"))
@@ -93,13 +114,9 @@ func (a *app) showStatus(cmd *cobra.Command, _ []string) error {
 		}
 		fmt.Fprintf(out, textStatusWaivers, s.Expired, s.Expiring)
 		s.renderSummary(out)
-		if s.Pending != nil {
-			s.Pending.render(out)
-			if s.Tracking != nil && s.Tracking.Partial {
-				fmt.Fprintln(out, "登记历史不完整，请按原登记号复核。")
-			}
-		} else {
-			s.Tracking.render(out)
+		s.Tracking.render(out, s.Environment)
+		if s.Tracking != nil && s.Tracking.Pending > 0 {
+			fmt.Fprintf(out, textPendingOpen, s.statusCommand(cmd, "--pending"))
 		}
 		if err := renderOverview(cmd.Context(), out, r.Report, checkOptions{nav: issueScopeArgs(cmd, checkOptions{})}); err != nil {
 			return runError(err)
@@ -114,7 +131,7 @@ func (a *app) showStatus(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func (a *app) managementOverview(cmd *cobra.Command, r checkResult) (managementStatus, error) {
+func (a *app) managementOverview(cmd *cobra.Command, r checkResult, page *pendingPage) (managementStatus, error) {
 	s := managementStatus{Environment: r.Environment, Standard: r.StandardDigest, Snapshot: cmp.Or(a.snapshotID, a.resolved.Snapshot),
 		Oldest: r.Evidence.Oldest, Newest: r.Evidence.Newest, Selected: r.Source.Selected, Available: r.Source.Available,
 		Partial: r.partial(), Summary: r.Summary, Priority: []priorityItem{}}
@@ -128,9 +145,7 @@ func (a *app) managementOverview(cmd *cobra.Command, r checkResult) (managementS
 			s.Reference++
 		}
 	}
-	if err := s.pendingOptions(cmd); err != nil {
-		return s, err
-	}
+	s.Pending = page
 	s.Tracking = a.trackChanges(cmd.Context(), s.Environment, ds, r.GeneratedAt, s.Pending)
 	s.Partial = s.Partial || s.Stale > 0 || (s.Tracking != nil && s.Tracking.Partial)
 	pol, err := a.resolved.CompiledPolicy(cmd.Context())

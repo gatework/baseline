@@ -218,6 +218,10 @@ func (b RepairBatch) write(cmd *cobra.Command, asJSON bool, req RepairRequest, o
 		}
 		for _, row := range b.Rows {
 			fmt.Fprintf(out, "第 %d 组　%s　%s　%s　关联 %d 项　%s\n", row.Group, labels[row.Device], row.Rule, reviewStateLabels[row.State], len(row.Required), cmp.Or(reviewReasons[row.Reason], repairReasons[row.Reason], row.Reason))
+			if row.State == "manual_design" && !b.SourcePartial && validReportName(o.from) && o.targets == "" && len(row.Required) != 0 {
+				review := issueCommand("repair-preview", row.Required[0], "--from", o.from, "--environment", req.History.Environment)
+				fmt.Fprintf(out, textBatchManualReview, review)
+			}
 		}
 		if next := b.command(o, req.History.Environment); next != "" {
 			fmt.Fprintln(out, "人工确认后可运行  "+next)
@@ -268,14 +272,20 @@ func (b RepairBatch) command(o repairPlanOptions, env string) string {
 		return ""
 	}
 	if b.ScopeDigest != "" {
-		args := []string{"change", "--plan", "--offline", "--environment", env, "--from", o.from, "--scope-sha256", b.ScopeDigest}
-		for _, id := range b.Required {
-			args = append(args, "--finding-id", id)
-		}
-		return cliPrefix() + " " + term.ShellCommand(args)
+		return reviewedPlanCommand(env, o.from, b.ScopeDigest, b.Required)
 	}
 	if rule, ok := strings.CutPrefix(o.group, "rule="); ok && b.Ready > 0 && b.SourcePartial && validReportName(o.from+"-ready") {
 		return cliPrefix() + " " + term.ShellCommand([]string{"check", "--offline", "--environment", env, "--ready-from", o.from, "--check", rule, "--save", o.from + "-ready"})
 	}
 	return ""
+}
+
+// A plan is scoped to every finding reviewed together. Only offer a command
+// when the named report alone is sufficient to reproduce that exact selection.
+func reviewedPlanCommand(env, reportName, scope string, findings []string) string {
+	args := []string{"change", "--plan", "--offline", "--environment", env, "--from", reportName, "--scope-sha256", scope}
+	for _, id := range findings {
+		args = append(args, "--finding-id", id)
+	}
+	return cliPrefix() + " " + term.ShellCommand(args)
 }

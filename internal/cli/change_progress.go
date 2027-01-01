@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"slices"
 	"time"
 
+	nboot "github.com/gatework/netops/v2/bootstrap"
 	"github.com/gatework/netops/v2/cache"
 	"github.com/gatework/netops/v2/device"
 	"github.com/gatework/netops/v2/evidence"
@@ -32,102 +34,167 @@ type manualProgress struct {
 	Config           bool      `json:"config_verified"`
 	Runtime          string    `json:"runtime"`
 	RuntimeOperation string    `json:"runtime_operation,omitempty"`
+	RuntimeReceipt   string    `json:"runtime_receipt_id,omitempty"`
+	Manual           bool      `json:"manual,omitempty"`
+	ticket           string    // Local queue label only. Never exported to JSON.
+	singleFinding    bool
 	runtimeKey       string
 	Business         string `json:"business"`
 	Persisted        bool   `json:"persisted"`
 }
 
 type progressFilter struct {
-	env, plan, registration, finding string
-	report                           evidence.Digest
-	selected                         map[string]device.Device
-	at                               time.Time
-	current                          func(device.Device) bool
-	log                              *journal.Journal
+	historyOnly                              bool
+	env, plan, registration, finding, ticket string
+	report                                   evidence.Digest
+	selected                                 map[string]device.Device
+	at                                       time.Time
+	current                                  func(device.Device) bool
+	layout                                   nboot.Env
+	standard                                 evidence.Digest
 }
 
 type progressVisitor func(device.Device, manualProgress)
 
-// Cap automatic queries. A truncated or inconsistent read is never shown as
-// complete. A specific plan can always be queried via change --show.
-const historyLimit = 256
-
-func (a *app) walkProgress(ctx context.Context, f progressFilter, visit progressVisitor) (partial bool) {
-	layout := a.runtimeEnv()
-	root := layout.DatabaseTarget(f.env)
+func (a *app) walkProgress(ctx context.Context, f progressFilter, visit progressVisitor) bool {
+	f.layout = a.runtimeEnv()
+	root := f.layout.DatabaseTarget(f.env)
 	if f.env == "" || root == "" {
 		return false
 	}
-	entries, err := envindex.ChangeHistory(ctx, root, f.env, "baseline", f.plan, historyLimit+1)
-	if err != nil {
-		return !errors.Is(err, fs.ErrNotExist)
+	known := a.bindProgress(ctx, &f)
+	if !known {
+		if !f.historyOnly || ctx.Err() != nil {
+			return true
+		}
+		// Local historical lookup may still identify a registration. Never
+		// project a current verification from an unresolvable inventory.
+		f.current = func(device.Device) bool { return false }
+		record := visit
+		visit = func(d device.Device, p manualProgress) {
+			p.block("scope_unverified", "review_plan")
+			record(d, p)
+		}
 	}
-	if len(entries) == 0 {
-		return false
-	}
-	if len(entries) > historyLimit {
-		partial = true
-		entries = entries[:historyLimit]
-	}
+	partial := a.walkExternal(ctx, f, visit)
+	path := a.remediationStateFor(f.env)
+	return f.walkPlans(ctx, root, path, visit) || partial || !known
+}
+
+func (a *app) bindProgress(ctx context.Context, f *progressFilter) bool {
 	cfg, err := a.settings(ctx)
 	if err != nil {
-		return true
+		return false
 	}
 	policy, err := cfg.CompiledPolicy(ctx)
 	if err != nil {
-		return true
+		return false
 	}
+	f.standard = policy.Digest()
 	_, env, inv, err := a.snapshotInventory(ctx)
 	if err != nil || inv == nil || env != f.env {
-		return true
+		return false
 	}
 	f.current = func(reviewed device.Device) bool {
 		d, ok := inv.ByAddr(reviewed.Mgmt)
 		return ok && matchesReviewedDevice(cfg.Classify(d), reviewed)
 	}
-	path := a.remediationStateFor(f.env)
-	f.log, err = journal.OpenExisting(ctx, path)
-	if err != nil {
-		return true
-	}
-	defer f.log.Close()
-	return f.walkPlans(ctx, path, policy.Digest(), entries, visit) || partial
+	return true
 }
 
-func (f progressFilter) walkPlans(ctx context.Context, path string, standard evidence.Digest, entries []envindex.ChangeEntry, visit progressVisitor) (partial bool) {
-	byPlan := make(map[string][]envindex.ChangeEntry)
-	var ids []string
-	for _, e := range entries {
-		if _, ok := byPlan[e.PlanID]; !ok {
-			ids = append(ids, e.PlanID)
-		}
-		byPlan[e.PlanID] = append(byPlan[e.PlanID], e)
+type attemptRef struct {
+	run, indexedStatus string
+}
+
+type planHistory struct {
+	attempts []attemptRef
+	partial  bool
+}
+
+// The environment index dates observations, not registrations. Reconcile its
+// lightweight references against the module journal before filtering by date.
+// A missing index row must not hide either an original registration or a
+// later interrupted verification. Do not expose a partial SQLite generation.
+func (f progressFilter) history(ctx context.Context, root, path string) (map[string]*planHistory, bool) {
+	type binding struct{ plan, id string }
+	index := map[binding]string{}
+	err := envindex.VisitChangeHistory(ctx, root, f.env, "baseline", f.plan, func(e envindex.ChangeEntry) error {
+		index[binding{e.PlanID, e.ID}] = e.Status
+		return nil
+	})
+	partial := err != nil && !errors.Is(err, fs.ErrNotExist)
+	if err != nil {
+		clear(index)
 	}
-	for _, id := range ids {
+	log, err := journal.OpenExisting(ctx, path)
+	if err != nil {
+		return nil, partial || len(index) != 0 || !errors.Is(err, fs.ErrNotExist)
+	}
+	defer log.Close()
+	plans := map[string]*planHistory{}
+	get := func(id string) *planHistory {
+		if plans[id] == nil {
+			plans[id] = new(planHistory)
+		}
+		return plans[id]
+	}
+	err = log.VisitAttempts(ctx, f.plan, func(plan, id string) error {
+		b := binding{plan, id}
+		h := get(plan)
+		status, ok := index[b]
+		if !ok {
+			h.partial = true
+		}
+		h.attempts = append(h.attempts, attemptRef{id, status})
+		delete(index, b)
+		return nil
+	})
+	if err != nil {
+		return nil, true
+	}
+	for b := range index {
+		get(b.plan).partial = true
+	}
+	return plans, partial
+}
+
+func (f progressFilter) walkPlans(ctx context.Context, root, path string, visit progressVisitor) bool {
+	plans, partial := f.history(ctx, root, path)
+	for _, id := range slices.Sorted(maps.Keys(plans)) {
 		if ctx.Err() != nil {
 			return true
 		}
-		rows := byPlan[id]
-		if !slices.ContainsFunc(rows, func(e envindex.ChangeEntry) bool { return e.Status == deploy.Registered }) {
-			continue
-		}
+		h := plans[id]
 		p, err := repairfile.ByDigest(ctx, path, id)
-		if err != nil || p.Environment != f.env || !deploy.ManualOnly(p) {
+		if err != nil || p.Environment != f.env {
 			partial = true
 			continue
 		}
 		if f.report != "" && (p.ReportDigest != f.report || !slices.Contains(p.SelectedFindings, f.finding)) {
 			continue
 		}
-		if !f.inspect(ctx, path, p, standard, rows, visit) {
+		if f.selected != nil && !slices.ContainsFunc(p.Devices, func(d remediate.DevicePlan) bool {
+			_, ok := f.selected[d.Device.ID]
+			return ok
+		}) {
+			continue
+		}
+		partial = partial || h.partial
+		if !deploy.ManualOnly(p) {
+			if slices.ContainsFunc(h.attempts, func(ref attemptRef) bool { return ref.indexedStatus == deploy.Registered }) {
+				partial = true
+			}
+			continue
+		}
+		if !f.inspect(ctx, path, p, h, visit) {
 			partial = true
 		}
 	}
 	return partial
 }
 
-func (f progressFilter) inspect(ctx context.Context, path string, p remediate.Plan, standard evidence.Digest, entries []envindex.ChangeEntry, visit progressVisitor) bool {
-	registrations, latest, valid := f.readProgressReports(ctx, path, p, entries)
+func (f progressFilter) inspect(ctx context.Context, path string, p remediate.Plan, history *planHistory, visit progressVisitor) bool {
+	registrations, latest, valid := f.readProgressReports(ctx, path, p, history)
 	origin, err := repairfile.IssuedOrigin(ctx, path, p.Digest, p.Environment)
 	valid = valid && err == nil && !origin.CredentialsUnbound && origin.Standard == p.StandardDigest
 	for _, r := range registrations {
@@ -135,6 +202,7 @@ func (f progressFilter) inspect(ctx context.Context, path string, p remediate.Pl
 			valid = false
 		}
 	}
+	complete := valid
 	for _, r := range registrations {
 		for _, d := range p.Devices {
 			if len(d.Actions) == 0 {
@@ -144,9 +212,15 @@ func (f progressFilter) inspect(ctx context.Context, path string, p remediate.Pl
 			if f.selected != nil && !selected {
 				continue
 			}
-			progress := registrationProgress(p, r, latest[r.Run], d, standard, valid)
+			progress := registrationProgress(p, r, latest[r.Run], d, f.standard, valid)
 			if !f.current(d.Device) || selected && !matchesReviewedDevice(current, d.Device) {
 				progress.block("inventory_changed", "review_plan")
+			}
+			if progress.Reason == "runtime_pending" {
+				progress.applyClockReceipt(ctx, path, p, d, latest[r.Run], f.at, f.layout)
+			}
+			if progress.Reason == "receipt_unverified" {
+				complete = false
 			}
 			if !selected {
 				current = d.Device
@@ -154,19 +228,21 @@ func (f progressFilter) inspect(ctx context.Context, path string, p remediate.Pl
 			visit(current, progress)
 		}
 	}
-	return valid
+	return complete
 }
 
-func (f progressFilter) readProgressReports(ctx context.Context, path string, p remediate.Plan, entries []envindex.ChangeEntry) (registrations []deploy.Report, latest map[string]deploy.Report, valid bool) {
-	count, err := f.log.AttemptCount(ctx, p.Digest)
-	// A later interrupted verification may be absent from the secondary index.
-	valid = err == nil && count == len(entries)
+func (f progressFilter) readProgressReports(ctx context.Context, path string, p remediate.Plan, history *planHistory) (registrations []deploy.Report, latest map[string]deploy.Report, valid bool) {
+	valid = !history.partial
 	latest = map[string]deploy.Report{}
-	for _, e := range entries {
-		r, err := deploy.Show(ctx, path, e.ID)
-		if err != nil || r.Plan != p.Digest || r.Status != e.Status || r.RecordedAt.After(f.at) {
+	registered := map[string]time.Time{}
+	for _, e := range history.attempts {
+		r, err := deploy.Show(ctx, path, e.run)
+		if err != nil || r.Plan != p.Digest || r.RecordedAt.After(f.at) {
 			valid = false
 			continue
+		}
+		if r.Status != e.indexedStatus {
+			valid = false
 		}
 		switch r.Operation {
 		case deploy.ManualRegistration:
@@ -174,11 +250,12 @@ func (f progressFilter) readProgressReports(ctx context.Context, path string, p 
 				valid = false
 				continue
 			}
-			if f.registration == "" || f.registration == r.Run {
-				registrations = append(registrations, r)
+			registered[r.Run] = r.RecordedAt
+			if (f.registration == "" || f.registration == r.Run) && (f.ticket == "" || f.ticket == r.Ticket) {
+				registrations = append(registrations, deploy.Report{Run: r.Run, RecordedAt: r.RecordedAt, Source: r.Source, Ticket: r.Ticket})
 			}
 		case "verify":
-			if r.RecordedAt.IsZero() {
+			if r.RecordedAt.IsZero() || r.Origin == "" {
 				valid = false
 				continue
 			}
@@ -189,9 +266,20 @@ func (f progressFilter) readProgressReports(ctx context.Context, path string, p 
 			if r.RecordedAt.After(prev.RecordedAt) {
 				latest[r.Origin] = r
 			}
+		default:
+			valid = false
 		}
 	}
-	return registrations, latest, valid
+	return registrations, latest, valid && validVerificationOrigins(registered, latest)
+}
+
+func validVerificationOrigins(registered map[string]time.Time, latest map[string]deploy.Report) bool {
+	for origin, r := range latest {
+		if at, ok := registered[origin]; !ok || !r.RecordedAt.After(at) {
+			return false
+		}
+	}
+	return true
 }
 
 func (v *manualProgress) block(reason, next string) {
@@ -199,9 +287,9 @@ func (v *manualProgress) block(reason, next string) {
 }
 
 func registrationProgress(plan remediate.Plan, r, check deploy.Report, d remediate.DevicePlan, standard evidence.Digest, valid bool) manualProgress {
-	v := manualProgress{Registration: r.Run, RegisteredAt: r.RecordedAt, Reason: "awaiting_verification", Next: "verify_change", Business: "not_verified", Runtime: "not_applicable"}
+	v := manualProgress{Registration: r.Run, ticket: r.Ticket, RegisteredAt: r.RecordedAt, Reason: "awaiting_verification", Next: "verify_change", Business: "not_verified", Runtime: "not_applicable"}
 	// An NTP business probe is independent of a paired runtime observation.
-	// The clock inspector currently produces an interactive result only.
+	// Only a separate, bound clock receipt can satisfy that requirement.
 	for _, action := range d.Actions {
 		if slices.ContainsFunc(action.Stages, func(s remediate.Stage) bool { return s.Verify == "ntp_sync" }) {
 			v.Runtime, v.RuntimeOperation = "not_verified", "netops.clock.check"

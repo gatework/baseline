@@ -106,7 +106,12 @@ func (s *managementStatus) bindPriorities(cmd *cobra.Command, r checkResult) err
 	}
 	s.Assessment = ref
 	if s.Pending != nil {
-		return s.Pending.bind(cmd, ref)
+		if err := s.Pending.bind(cmd, ref); err != nil {
+			return err
+		}
+		// The page belongs to the registrations. Keep the assessment count
+		// without treating its cursor as a configuration priority.
+		return s.projectPriority(cmd.Context(), r, nil, "", 0)
 	}
 	group, _ := cmd.Flags().GetString("group-ref")
 	offset, _ := cmd.Flags().GetInt("offset")

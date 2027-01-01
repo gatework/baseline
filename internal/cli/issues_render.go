@@ -226,7 +226,7 @@ func renderIssueDetail(out *strings.Builder, r *issueResult, nav []string) {
 			fmt.Fprint(out, "　"+reasonText(v.Reason))
 		}
 		fmt.Fprintf(out, "\n原观测  %s　新观测  %s\n业务恢复  未验证\n", showTime(v.Before.ObservedAt), showTime(v.After.ObservedAt))
-		renderRegistrationLinks(out, v)
+		renderRegistrationLinks(out, r.Environment, v)
 		if v.State == "config_resolved" {
 			fmt.Fprintln(out, "原问题已通过配置复验，业务恢复需查运行状态。")
 			if review := v.Review; review != nil {
@@ -236,6 +236,7 @@ func renderIssueDetail(out *strings.Builder, r *issueResult, nav []string) {
 					review.describe(out)
 				}
 			}
+			renderFieldRecheck(out, r.Environment, v)
 			return
 		}
 	} else if row.Open {

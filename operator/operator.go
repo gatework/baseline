@@ -48,7 +48,7 @@ func routes() []op.Route {
 	const standard = "snapshot check min-samples exact-endpoints"
 	const edit = standard + " select params recommendation"
 	routes := []op.Route{
-		{Path: "status", Effect: "read", Flags: "snapshot offset limit pending since until"},
+		{Path: "status", Effect: "read", Flags: "snapshot offset limit pending since until reason"},
 		{Path: "waivers", Effect: "read", Flags: "days state limit offset"},
 		{Path: "standard.show", Effect: "read", Flags: "snapshot check"},
 		{Path: "standard.suggest", Effect: "read", Flags: standard, Required: "snapshot"},
@@ -382,7 +382,8 @@ func declareGovernance(item *op.Operation, id string, props fields) {
 		props["group_ref"] = fields{"type": "string", "pattern": "^[a-f0-9]{64}$"}
 		props["limit"] = fields{"type": "integer", "minimum": 1, "maximum": 100}
 		props["offset"] = fields{"type": "integer", "minimum": 0}
-		item.InputSchema["dependentRequired"] = fields{"offset": []string{"group_ref"}, "since": []string{"pending"}, "until": []string{"pending"}}
+		props["reason"] = fields{"type": "string", "enum": domain.PendingReasons(), "description": "待验原因，仅配合 pending=true 使用"}
+		item.InputSchema["dependentRequired"] = fields{"offset": []string{"group_ref"}, "since": []string{"pending"}, "until": []string{"pending"}, "reason": []string{"pending"}}
 	case "waivers":
 		props["state"] = fields{"type": "string", "enum": []string{"all", "active", "expiring", "expired", "unmatched"}}
 		props["days"] = fields{"type": "integer", "minimum": 0, "maximum": 365, "default": 7}
